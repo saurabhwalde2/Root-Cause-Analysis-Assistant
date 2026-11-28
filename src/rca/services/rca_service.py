@@ -25,11 +25,11 @@ IST = ZoneInfo("Asia/Kolkata")
 
 
 class NotFound(LookupError):
-    pass
+    """The incident or run does not exist (HTTP 404)."""
 
 
 class Conflict(RuntimeError):
-    pass
+    """The request clashes with the current state, e.g. a duplicate incident (HTTP 409)."""
 
 
 class RCAService:
@@ -45,34 +45,36 @@ class RCAService:
     def list_incidents(self) -> list[dict]:
         return self.deps.repo.list_incidents()
 
-    def create_incident(self, inc: dict) -> dict:
+    def create_incident(self, incident: dict) -> dict:
+        """Store a new incident; its free text is masked before it reaches the database."""
         secret = self.deps.settings.require("pseudonym_secret").encode()
-        if self.deps.repo.get_incident(inc["incident_id"]):
-            raise Conflict(f"{inc['incident_id']} already exists")
+        if self.deps.repo.get_incident(incident["incident_id"]):
+            raise Conflict(f"{incident['incident_id']} already exists")
         masked = {
-            **inc,
-            "title": mask_text(inc["title"], secret)[0],
-            "symptom": mask_text(inc["symptom"], secret)[0],
+            **incident,
+            "title": mask_text(incident["title"], secret)[0],
+            "symptom": mask_text(incident["symptom"], secret)[0],
         }
         self.deps.repo.create_incident(masked)
         return masked
 
     # ------------------------------------------------------------------ runs
     def start_run(self, incident_id: str, run_mode: str | None = None, wait: bool = False) -> str:
+        """Start an analysis and return its run ID; `wait=True` runs it in this thread."""
         run_mode = run_mode or self.default_run_mode
         row = self.deps.repo.get_incident(incident_id)
         if row is None:
             raise NotFound(f"incident {incident_id} not found")
-        s = self.deps.settings
-        run_id = self.deps.repo.start_run(incident_id, run_mode, s.llm_model_default)
+        settings = self.deps.settings
+        run_id = self.deps.repo.start_run(incident_id, run_mode, settings.llm_model_default)
         initial = RCAState(
             run_id=run_id,
             run_mode=run_mode,
-            deadline_at=time.time() + s.run_deadline_s,
-            incident=build_incident(row, s),
+            deadline_at=time.time() + settings.run_deadline_s,
+            incident=build_incident(row, settings),
             budget=Budget(
-                max_llm_calls=s.llm_max_calls_per_run if self.deps.gateway else 0,
-                max_tokens=s.llm_max_tokens_per_run,
+                max_llm_calls=settings.llm_max_calls_per_run if self.deps.gateway else 0,
+                max_tokens=settings.llm_max_tokens_per_run,
             ),
         )
         if wait:
@@ -111,6 +113,7 @@ class RCAService:
         return run
 
     def review(self, run_id: str, review: HumanReview) -> dict:
+        """Resume a paused run with the review, or just record it if the run has finished."""
         run = self.get_run(run_id)
         if run["status"] == "awaiting_review":
             try:
@@ -131,32 +134,34 @@ class RCAService:
         return self.get_run(run_id)
 
     def sweep_orphans(self) -> int:
-        n = self.deps.repo.sweep_orphans(self.deps.settings.run_deadline_s)
-        if n:
-            log.warning("marked %d interrupted run(s) as failed", n)
-        return n
+        failed = self.deps.repo.sweep_orphans(self.deps.settings.run_deadline_s)
+        if failed:
+            log.warning("marked %d interrupted run(s) as failed", failed)
+        return failed
 
     def quota(self) -> dict:
-        s = self.deps.settings
-        limit = int(s.llm_rpd * s.llm_rpd_stop_fraction)
-        models = dict.fromkeys([s.llm_model_default, s.llm_model_fallback])
-        used = {m: self.deps.repo.requests_today(m) for m in models}
+        """Today's free-tier requests per model, and when the quota day resets."""
+        settings = self.deps.settings
+        limit = int(settings.llm_rpd * settings.llm_rpd_stop_fraction)
+        models = dict.fromkeys([settings.llm_model_default, settings.llm_model_fallback])
+        used = {model: self.deps.repo.requests_today(model) for model in models}
         now_pt = datetime.now(PACIFIC)
         reset = (now_pt + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
         return {
             "llm_enabled": self.deps.gateway is not None,
             "limit_per_model": limit,
             "used": used,
-            "left": {m: max(0, limit - u) for m, u in used.items()},
+            "left": {model: max(0, limit - count) for model, count in used.items()},
             "resets_at_ist": reset.astimezone(IST).strftime("%Y-%m-%d %H:%M IST"),
             "checked_at": datetime.now(UTC).isoformat(),
         }
 
     def evidence_lines(self, run: dict) -> list[dict]:
         """Original log lines behind the report's log references (shown as plain text in the UI)."""
-        rep = run.get("report") or {}
-        ids = [int(r.split(":")[1]) for r in rep.get("evidence_refs", []) if r.startswith("log:")]
-        return self.deps.repo.log_lines(ids) if ids else []
+        report = run.get("report") or {}
+        refs = report.get("evidence_refs", [])
+        log_ids = [int(ref.removeprefix("log:")) for ref in refs if ref.startswith("log:")]
+        return self.deps.repo.log_lines(log_ids) if log_ids else []
 
     def shutdown(self) -> None:
         self._pool.shutdown(wait=False, cancel_futures=True)

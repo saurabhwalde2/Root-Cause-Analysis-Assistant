@@ -15,36 +15,20 @@ from zoneinfo import ZoneInfo
 import httpx
 import streamlit as st
 
+from rca.taxonomy import RootCauseCategory, ServiceId  # plain enums, no database access
+
 API = os.environ.get("API_BASE_URL", "http://127.0.0.1:8000").rstrip("/")
 IST = ZoneInfo("Asia/Kolkata")
-CATEGORIES = [
-    "DB_POOL_EXHAUSTION",
-    "CACHE_TIMEOUT",
-    "TLS_CERT_EXPIRED",
-    "BAD_CONFIG_DEPLOY",
-    "THIRD_PARTY_TIMEOUT",
-    "MQ_CONSUMER_LAG",
-    "DISK_FULL",
-    "MEMORY_LEAK_OOM",
-    "DNS_FAILURE",
-    "UPSTREAM_RATE_LIMIT",
-    "AUTH_KEY_MISMATCH",
-    "DB_MIGRATION_LOCK",
-    "UNKNOWN",
-]
-SERVICES = [
-    "api-gateway",
-    "auth-service",
-    "order-service",
-    "payment-service",
-    "inventory-service",
-    "notification-service",
-    "redis-cache",
-    "postgres-payments",
-    "kafka-broker",
-    "ext-payment-provider",
-]
-RISK = {"low": "low risk", "medium": "medium risk", "high": "high risk"}
+CATEGORIES = [category.value for category in RootCauseCategory]
+SERVICES = [service.value for service in ServiceId]
+SEVERITIES = ["SEV1", "SEV2", "SEV3", "SEV4"]
+POLL_SECONDS = 0.8
+MAX_POLLS = 400  # about five minutes, longer than the run deadline
+RUN_STATUS_LABELS = {
+    "completed": "Done",
+    "awaiting_review": "Done: waiting for your review",
+    "failed": "Failed",
+}
 
 st.set_page_config(page_title="RCA Assistant", layout="wide")
 st.markdown(
@@ -59,299 +43,307 @@ st.markdown(
 
 # --------------------------------------------------------------------------- API helpers
 def api(method: str, path: str, **kwargs) -> httpx.Response | None:
+    """Call the API; None if it cannot be reached."""
     try:
         return httpx.request(method, f"{API}{path}", timeout=15, **kwargs)
     except httpx.HTTPError:
         return None
 
 
+def error_message(response: httpx.Response | None, default: str) -> str:
+    if response is None:
+        return "API down"
+    return response.json().get("error", default)
+
+
 def ist(value: str | None) -> str:
+    """An ISO timestamp from the API, shown in India time."""
     if not value:
         return ""
-    dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
-    return dt.astimezone(IST).strftime("%d %b %H:%M:%S IST")
+    moment = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    return moment.astimezone(IST).strftime("%d %b %H:%M:%S IST")
 
 
 # --------------------------------------------------------------------------- sidebar
 def sidebar() -> str | None:
+    """Health, quota and the incident picker; returns the chosen incident ID."""
     st.sidebar.title("RCA Assistant")
-    health = api("GET", "/health")
-    if health is None:
+    health_response = api("GET", "/health")
+    if health_response is None:
         st.sidebar.error(f"API not reachable at {API}")
         st.stop()
-    h = health.json()
+    health = health_response.json()
     st.sidebar.caption(
-        f"API {'ok' if h.get('db') else 'degraded'} · LLM "
-        f"{'on' if h.get('llm') else 'off (deterministic reports)'}"
+        f"API {'ok' if health.get('db') else 'degraded'} · LLM "
+        f"{'on' if health.get('llm') else 'off (deterministic reports)'}"
     )
-    q = api("GET", "/quota")
-    if q is not None and q.status_code == 200:
-        quota = q.json()
-        left = min(quota["left"].values()) if quota["left"] else 0
-        st.sidebar.caption(f"LLM requests left today: {left} · resets {quota['resets_at_ist']}")
-        if quota["llm_enabled"] and left == 0:
-            st.sidebar.warning("LLM quota reached: showing evidence-only analysis")
+    show_quota()
 
-    incidents = api("GET", "/incidents")
-    rows = incidents.json() if incidents is not None and incidents.status_code == 200 else []
-    if not rows:
+    response = api("GET", "/incidents")
+    incidents = response.json() if response is not None and response.status_code == 200 else []
+    if not incidents:
         st.sidebar.info("No incidents loaded. Run the seed job first.")
         return None
     labels = {
-        f"{r['incident_id']} · {r['severity']} · {r['title']}": r["incident_id"] for r in rows
+        f"{item['incident_id']} · {item['severity']} · {item['title']}": item["incident_id"]
+        for item in incidents
     }
     choice = st.sidebar.selectbox("Incident", list(labels), index=0)
     with st.sidebar.expander("New incident"):
-        custom_form()
+        new_incident_form()
     return labels[choice]
 
 
-def custom_form() -> None:
+def show_quota() -> None:
+    response = api("GET", "/quota")
+    if response is None or response.status_code != 200:
+        return
+    quota = response.json()
+    left = min(quota["left"].values()) if quota["left"] else 0
+    st.sidebar.caption(f"LLM requests left today: {left} · resets {quota['resets_at_ist']}")
+    if quota["llm_enabled"] and left == 0:
+        st.sidebar.warning("LLM quota reached: showing evidence-only analysis")
+
+
+def new_incident_form() -> None:
     with st.form("custom", clear_on_submit=True):
-        inc_id = st.text_input("Incident ID", placeholder="INC-5001")
+        incident_id = st.text_input("Incident ID", placeholder="INC-5001")
         title = st.text_input("Title")
         symptom = st.text_area("What are users seeing?")
-        severity = st.selectbox("Severity", ["SEV1", "SEV2", "SEV3", "SEV4"], index=1)
-        reported = st.text_input(
+        severity = st.selectbox("Severity", SEVERITIES, index=1)
+        reported_at = st.text_input(
             "Reported at (UTC, ISO)", value=datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
         )
         affected = st.multiselect("Affected services", SERVICES)
         if st.form_submit_button("Create"):
-            r = api(
-                "POST",
-                "/incidents",
-                json={
-                    "incident_id": inc_id,
-                    "title": title,
-                    "symptom": symptom,
-                    "severity": severity,
-                    "reported_at": reported,
-                    "affected_services": affected,
-                },
-            )
-            if r is not None and r.status_code == 201:
-                st.success(f"{inc_id} created")
+            incident = {
+                "incident_id": incident_id,
+                "title": title,
+                "symptom": symptom,
+                "severity": severity,
+                "reported_at": reported_at,
+                "affected_services": affected,
+            }
+            response = api("POST", "/incidents", json=incident)
+            if response is not None and response.status_code == 201:
+                st.success(f"{incident_id} created")
             else:
-                st.error(r.json().get("error", "could not create") if r is not None else "API down")
+                st.error(error_message(response, "could not create"))
 
 
 # --------------------------------------------------------------------------- run views
 def trace_table(run: dict) -> None:
     rows = [
         {
-            "agent": s["agent"],
-            "status": s["status"],
-            "ms": s["duration_ms"],
-            "LLM calls": s["llm_calls"],
-            "tool calls": s["tool_calls"],
-            "refused": s["refused_tools"],
-            "why it ran": s["reason"] or "",
-            "notes": s["error"] or "",
+            "agent": step["agent"],
+            "status": step["status"],
+            "ms": step["duration_ms"],
+            "LLM calls": step["llm_calls"],
+            "tool calls": step["tool_calls"],
+            "refused": step["refused_tools"],
+            "why it ran": step["reason"] or "",
+            "notes": step["error"] or "",
         }
-        for s in run["steps"]
+        for step in run["steps"]
     ]
-    st.dataframe(rows, hide_index=True, use_container_width=True)
+    st.dataframe(rows, hide_index=True, width="stretch")
 
 
 def warnings(run: dict) -> None:
-    chips = []
-    for s in run["steps"]:
-        out = s.get("output") or {}
-        flags = (out.get("log_findings") or {}).get("injection_flags", 0)
-        if flags:
-            chips.append(f"{flags} log line(s) quarantined as possible prompt injection")
+    messages = []
+    for step in run["steps"]:
+        log_findings = (step.get("output") or {}).get("log_findings") or {}
+        flagged = log_findings.get("injection_flags", 0)
+        if flagged:
+            messages.append(f"{flagged} log line(s) quarantined as possible prompt injection")
     if run.get("used_fallback"):
-        chips.append("Fallback model used for at least one step")
-    report = run.get("report") or {}
-    if report.get("deterministic"):
-        chips.append("Deterministic report: produced without the LLM")
+        messages.append("Fallback model used for at least one step")
+    if (run.get("report") or {}).get("deterministic"):
+        messages.append("Deterministic report: produced without the LLM")
     if run.get("error"):
-        chips.append(f"Run error: {run['error']}")
-    for c in chips:
-        st.warning(c)
+        messages.append(f"Run error: {run['error']}")
+    for message in messages:
+        st.warning(message)
 
 
 def report_card(run: dict) -> None:
-    rep = run["report"]
-    c1, c2, c3 = st.columns([1.3, 1.1, 1])
-    c1.metric("Root cause", rep["root_cause_category"])
-    c2.metric("Origin service", rep.get("origin_service") or "unknown")
-    c3.metric("Confidence", f"{rep['confidence']:.2f}")
-    st.progress(min(max(float(rep["confidence"]), 0.0), 1.0))
+    report = run["report"]
+    category_column, origin_column, confidence_column = st.columns([1.3, 1.1, 1])
+    category_column.metric("Root cause", report["root_cause_category"])
+    origin_column.metric("Origin service", report.get("origin_service") or "unknown")
+    confidence_column.metric("Confidence", f"{report['confidence']:.2f}")
+    st.progress(min(max(float(report["confidence"]), 0.0), 1.0))
+
     st.subheader("Summary")
-    st.text(rep["summary"])
+    st.text(report["summary"])
     st.subheader("Reasoning")
-    for i, step in enumerate(rep["reasoning_steps"], 1):
-        st.text(f"{i}. {step}")
-    if rep.get("evidence_refs"):
+    for number, step in enumerate(report["reasoning_steps"], start=1):
+        st.text(f"{number}. {step}")
+    if report.get("evidence_refs"):
         st.caption("Cited evidence")
-        st.code("  ".join(rep["evidence_refs"]), language=None)
-    left, right = st.columns(2)
-    with left:
+        st.code("  ".join(report["evidence_refs"]), language=None)
+
+    fix_column, verify_column = st.columns(2)
+    with fix_column:
         st.subheader("Recommended fix")
-        for f in rep.get("recommended_fix", []):
-            st.text(f"{f['order']}. [{RISK.get(f['risk'], f['risk'])}] {f['action']}")
+        for fix in report.get("recommended_fix", []):
+            st.text(f"{fix['order']}. [{fix['risk']} risk] {fix['action']}")
         st.caption("Suggestions for an engineer. The assistant never runs them.")
-    with right:
+    with verify_column:
         st.subheader("Verify the fix")
-        for v in rep.get("verification_steps", []):
-            st.text(f"- {v}")
-        if rep.get("escalate_to"):
-            st.text(f"Escalate to: {rep['escalate_to']}")
-    if rep.get("alternative_hypotheses"):
+        for check in report.get("verification_steps", []):
+            st.text(f"- {check}")
+        if report.get("escalate_to"):
+            st.text(f"Escalate to: {report['escalate_to']}")
+
+    if report.get("alternative_hypotheses"):
         with st.expander("Alternative hypotheses"):
-            st.dataframe(
-                [
-                    {
-                        "category": a["category"],
-                        "origin": a.get("origin_service") or "",
-                        "score": a["score"],
-                        "statement": a["statement"],
-                    }
-                    for a in rep["alternative_hypotheses"]
-                ],
-                hide_index=True,
-            )
+            rows = [
+                {
+                    "category": hypothesis["category"],
+                    "origin": hypothesis.get("origin_service") or "",
+                    "score": hypothesis["score"],
+                    "statement": hypothesis["statement"],
+                }
+                for hypothesis in report["alternative_hypotheses"]
+            ]
+            st.dataframe(rows, hide_index=True)
 
 
 def evidence(run: dict) -> None:
     with st.expander("Evidence"):
-        lines = api("GET", f"/runs/{run['run_id']}/evidence")
-        if lines is not None and lines.status_code == 200 and lines.json():
+        response = api("GET", f"/runs/{run['run_id']}/evidence")
+        log_lines = response.json() if response is not None and response.status_code == 200 else []
+        if log_lines:
             st.caption("Log lines cited in the report (masked)")
-            st.dataframe(
-                [
-                    {
-                        "log": f"log:{x['log_id']}",
-                        "time": ist(x["ts"]),
-                        "service": x["service"],
-                        "code": x["error_code"] or "",
-                        "message": x["message"],
-                    }
-                    for x in lines.json()
-                ],
-                hide_index=True,
-                use_container_width=True,
-            )
-        for s in run["steps"]:
-            k = (s.get("output") or {}).get("knowledge")
-            if k:
-                st.caption(f"Knowledge-base matches (query: {k['query_text'][:120]})")
-                st.dataframe(
-                    [
-                        {
-                            "ref": f"kb:{h['chunk_id']}",
-                            "title": h["title"],
-                            "cosine": h["cosine"],
-                            "code match": h["code_match"],
-                            "text": h["content"],
-                        }
-                        for h in k["hits"]
-                    ],
-                    hide_index=True,
-                    use_container_width=True,
-                )
+            rows = [
+                {
+                    "log": f"log:{line['log_id']}",
+                    "time": ist(line["ts"]),
+                    "service": line["service"],
+                    "code": line["error_code"] or "",
+                    "message": line["message"],
+                }
+                for line in log_lines
+            ]
+            st.dataframe(rows, hide_index=True, width="stretch")
+
+        for step in run["steps"]:
+            knowledge = (step.get("output") or {}).get("knowledge")
+            if not knowledge:
+                continue
+            st.caption(f"Knowledge-base matches (query: {knowledge['query_text'][:120]})")
+            rows = [
+                {
+                    "ref": f"kb:{hit['chunk_id']}",
+                    "title": hit["title"],
+                    "cosine": hit["cosine"],
+                    "code match": hit["code_match"],
+                    "text": hit["content"],
+                }
+                for hit in knowledge["hits"]
+            ]
+            st.dataframe(rows, hide_index=True, width="stretch")
 
 
 def review_form(run: dict) -> None:
     pending = run["status"] == "awaiting_review"
     st.subheader("Review" + (" (required)" if pending else ""))
-    if run["reviews"]:
-        for r in run["reviews"]:
-            st.text(
-                f"{r['decision']} by {r['reviewer']} at {ist(r['reviewed_at'])}"
-                + (
-                    f" -> {r['corrected_category']} / {r['corrected_origin']}"
-                    if r["decision"] == "corrected"
-                    else ""
-                )
-            )
-    rep = run.get("report") or {}
+    for past in run["reviews"]:
+        line = f"{past['decision']} by {past['reviewer']} at {ist(past['reviewed_at'])}"
+        if past["decision"] == "corrected":
+            line += f" -> {past['corrected_category']} / {past['corrected_origin']}"
+        st.text(line)
+
+    report = run.get("report") or {}
     with st.form(f"review-{run['run_id']}"):
         decision = st.radio("Decision", ["approved", "corrected", "rejected"], horizontal=True)
-        default_cat = rep.get("root_cause_category", "UNKNOWN")
-        cat = st.selectbox("Correct category", CATEGORIES, index=CATEGORIES.index(default_cat))
-        origin = st.selectbox(
-            "Correct origin",
-            SERVICES,
-            index=SERVICES.index(rep.get("origin_service") or "api-gateway"),
+        current_category = report.get("root_cause_category", "UNKNOWN")
+        category = st.selectbox(
+            "Correct category", CATEGORIES, index=CATEGORIES.index(current_category)
         )
+        current_origin = report.get("origin_service") or "api-gateway"
+        origin = st.selectbox("Correct origin", SERVICES, index=SERVICES.index(current_origin))
         comments = st.text_area("Comments", max_chars=2000)
         if st.form_submit_button("Submit review"):
             body = {"decision": decision, "comments": comments or None}
             if decision == "corrected":
-                body |= {"corrected_category": cat, "corrected_origin": origin}
-            r = api("POST", f"/runs/{run['run_id']}/review", json=body)
-            if r is not None and r.status_code == 200:
-                st.session_state["run"] = r.json()
+                body |= {"corrected_category": category, "corrected_origin": origin}
+            response = api("POST", f"/runs/{run['run_id']}/review", json=body)
+            if response is not None and response.status_code == 200:
+                st.session_state["run"] = response.json()
                 st.rerun()
             else:
-                st.error(r.json().get("error", "review failed") if r is not None else "API down")
+                st.error(error_message(response, "review failed"))
 
 
 def follow(run_id: str) -> dict | None:
+    """Poll a run, printing each agent step as it finishes; return the run once it stops."""
     with st.status("Analysing", expanded=True) as status:
-        seen = 0
-        for _ in range(400):
-            r = api("GET", f"/runs/{run_id}")
-            if r is None or r.status_code != 200:
+        steps_shown = 0
+        for _ in range(MAX_POLLS):
+            response = api("GET", f"/runs/{run_id}")
+            if response is None or response.status_code != 200:
                 status.update(label="Lost contact with the API", state="error")
                 return None
-            run = r.json()
-            for s in run["steps"][seen:]:
-                why = f" ({s['reason']})" if s["reason"] else ""
-                st.write(f"{s['agent']}: {s['status']}, {s['duration_ms']} ms{why}")
-            seen = len(run["steps"])
+            run = response.json()
+            for step in run["steps"][steps_shown:]:
+                why = f" ({step['reason']})" if step["reason"] else ""
+                st.write(f"{step['agent']}: {step['status']}, {step['duration_ms']} ms{why}")
+            steps_shown = len(run["steps"])
             if run["status"] != "running":
-                label = {
-                    "completed": "Done",
-                    "awaiting_review": "Done: waiting for your review",
-                    "failed": "Failed",
-                }[run["status"]]
                 status.update(
-                    label=label,
+                    label=RUN_STATUS_LABELS[run["status"]],
                     state="error" if run["status"] == "failed" else "complete",
                     expanded=False,
                 )
                 return run
-            time.sleep(0.8)
+            time.sleep(POLL_SECONDS)
     return None
 
 
-# --------------------------------------------------------------------------- page
-incident_id = sidebar()
-if incident_id:
-    inc = next(
-        (i for i in api("GET", "/incidents").json() if i["incident_id"] == incident_id), None
-    )
-    st.title(f"{incident_id}")
+def run_view(run: dict) -> None:
+    st.divider()
     st.caption(
-        f"{inc['severity']} · reported {ist(inc['reported_at'])} · affected: "
-        f"{', '.join(inc['affected_services']) or 'not stated'}"
+        f"Run {run['run_id']} · {run['status']} · "
+        f"{(run['latency_ms'] or 0) / 1000:.1f} s · {run['llm_calls']} LLM calls · "
+        f"{run['tokens_in'] + run['tokens_out']} tokens"
     )
-    st.text(inc["title"])
+    warnings(run)
+    if run.get("report"):
+        report_card(run)
+    elif run["status"] == "awaiting_review":
+        st.info("The report is ready for review; it is stored once you decide.")
+    with st.expander("Agent trace", expanded=False):
+        trace_table(run)
+    evidence(run)
+    if run["status"] in ("awaiting_review", "completed"):
+        review_form(run)
+
+
+# --------------------------------------------------------------------------- page
+def main() -> None:
+    incident_id = sidebar()
+    if not incident_id:
+        return
+    incidents = api("GET", "/incidents").json()
+    incident = next(item for item in incidents if item["incident_id"] == incident_id)
+    st.title(incident_id)
+    affected = ", ".join(incident["affected_services"]) or "not stated"
+    st.caption(
+        f"{incident['severity']} · reported {ist(incident['reported_at'])} · affected: {affected}"
+    )
+    st.text(incident["title"])
     if st.button("Analyze", type="primary"):
-        r = api("POST", "/analyze", json={"incident_id": incident_id})
-        if r is None or r.status_code != 202:
-            st.error(r.json().get("error", "could not start") if r is not None else "API down")
+        response = api("POST", "/analyze", json={"incident_id": incident_id})
+        if response is None or response.status_code != 202:
+            st.error(error_message(response, "could not start"))
         else:
-            st.session_state["run"] = follow(r.json()["run_id"])
+            st.session_state["run"] = follow(response.json()["run_id"])
 
     run = st.session_state.get("run")
     if run and run.get("incident_id") == incident_id:
-        st.divider()
-        st.caption(
-            f"Run {run['run_id']} · {run['status']} · "
-            f"{(run['latency_ms'] or 0) / 1000:.1f} s · {run['llm_calls']} LLM calls · "
-            f"{run['tokens_in'] + run['tokens_out']} tokens"
-        )
-        warnings(run)
-        if run.get("report"):
-            report_card(run)
-        elif run["status"] == "awaiting_review":
-            st.info("The report is ready for review; it is stored once you decide.")
-        with st.expander("Agent trace", expanded=False):
-            trace_table(run)
-        evidence(run)
-        if run["status"] in ("awaiting_review", "completed"):
-            review_form(run)
+        run_view(run)
+
+
+main()

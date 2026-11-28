@@ -31,9 +31,9 @@ def _default_service() -> tuple[RCAService, Callable[[], None]]:
     deps = build_deps(settings)
     pool, saver = make_checkpointer(settings)
     service = RCAService(deps, saver)
-    warm = getattr(deps.embedder, "warm_up", None)
-    if warm:
-        warm()
+    warm_up = getattr(deps.embedder, "warm_up", None)  # test embedders have none
+    if warm_up:
+        warm_up()
     service.sweep_orphans()
 
     def close() -> None:
@@ -71,8 +71,9 @@ def create_app(service_factory: Callable[[], tuple[RCAService, Callable[[], None
 
     @app.exception_handler(RequestValidationError)
     async def invalid(_: Request, exc: RequestValidationError) -> JSONResponse:
-        errors = [{"loc": e.get("loc"), "msg": e.get("msg")} for e in exc.errors()][:10]
-        return JSONResponse({"error": "invalid request", "details": errors}, status_code=422)
+        errors = [{"loc": error.get("loc"), "msg": error.get("msg")} for error in exc.errors()]
+        body = {"error": "invalid request", "details": errors[:10]}
+        return JSONResponse(body, status_code=422)
 
     @app.exception_handler(NotFound)
     async def not_found(_: Request, exc: NotFound) -> JSONResponse:

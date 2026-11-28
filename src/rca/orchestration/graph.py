@@ -31,10 +31,10 @@ def _checkpoint_types() -> list[tuple[str, str]]:
     """Every contract type that can appear in a checkpoint, allow-listed for deserialisation."""
     modules = (state, findings, incident, knowledge, report, evidence, taxonomy)
     return [
-        (m.__name__, name)
-        for m in modules
-        for name, obj in inspect.getmembers(m, inspect.isclass)
-        if obj.__module__ == m.__name__
+        (module.__name__, name)
+        for module in modules
+        for name, cls in inspect.getmembers(module, inspect.isclass)
+        if cls.__module__ == module.__name__
     ]
 
 
@@ -57,36 +57,38 @@ def make_checkpointer(settings: Settings) -> tuple[ConnectionPool, PostgresSaver
 
 
 def build_graph(deps: Deps, checkpointer: PostgresSaver | None) -> CompiledStateGraph:
-    g = StateGraph(RCAState)
-    for name, fn in NODES.items():
-        g.add_node(name, partial(fn, deps=deps))
-    g.add_edge(START, "intake_guard")
-    g.add_edge("intake_guard", "log_analysis")
-    g.add_edge("log_analysis", "error_correlation")
+    """The compiled workflow; every node gets `deps` bound, so nodes take only the state."""
+    graph = StateGraph(RCAState)
+    for name, node in NODES.items():
+        graph.add_node(name, partial(node, deps=deps))
+    graph.add_edge(START, "intake_guard")
+    graph.add_edge("intake_guard", "log_analysis")
+    graph.add_edge("log_analysis", "error_correlation")
     # fan out to the specialists whose triggers fire (both run in one step), else go straight on
-    g.add_conditional_edges(
+    graph.add_conditional_edges(
         "error_correlation",
         select_specialists,
         ["cascade_analyzer", "change_analyzer", "knowledge_search"],
     )
-    g.add_edge("cascade_analyzer", "knowledge_search")
-    g.add_edge("change_analyzer", "knowledge_search")
-    g.add_conditional_edges(
+    graph.add_edge("cascade_analyzer", "knowledge_search")
+    graph.add_edge("change_analyzer", "knowledge_search")
+    graph.add_conditional_edges(
         "knowledge_search", route_after_search, {"expand": "expand_search", "solve": "solution"}
     )
-    g.add_edge("expand_search", "knowledge_search")
-    g.add_edge("solution", "verifier")
-    g.add_conditional_edges(
+    graph.add_edge("expand_search", "knowledge_search")
+    graph.add_edge("solution", "verifier")
+    graph.add_conditional_edges(
         "verifier",
         partial(route_after_verify, threshold=deps.settings.review_confidence),
         {"regenerate": "solution", "review": "human_review", "final": "finalize"},
     )
-    g.add_edge("human_review", "finalize")
-    g.add_edge("finalize", END)
-    return g.compile(checkpointer=checkpointer)
+    graph.add_edge("human_review", "finalize")
+    graph.add_edge("finalize", END)
+    return graph.compile(checkpointer=checkpointer)
 
 
 def run_config(run_id: str) -> dict:
+    """LangGraph config for a run: the run ID is the checkpoint thread."""
     return {"configurable": {"thread_id": run_id}, "recursion_limit": RECURSION_LIMIT}
 
 

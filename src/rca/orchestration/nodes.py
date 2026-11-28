@@ -16,7 +16,7 @@ from rca.agents import verifier as verifier_agent
 from rca.agents.context import AgentContext
 from rca.orchestration.budget import allowance, spend
 from rca.orchestration.routing import final_report, review_reasons, specialist_reasons
-from rca.schemas.state import HumanReview, RCAState, StepError
+from rca.schemas.state import Budget, HumanReview, RCAState, StepError
 from rca.services.deps import Deps
 
 
@@ -34,36 +34,44 @@ def _step(
     critical: bool = True,
     reason: str | None = None,
 ) -> dict[str, Any]:
-    calls = allowance(budget_key or name, state.budget) if deps.gateway else 0
-    if time.time() >= state.deadline_at:
-        calls = 0  # out of time: deterministic paths only
+    """Run one agent step: give it its LLM allowance, record the step, return the state update.
+
+    `budget_key` names the allowance rule when it differs from the node name (a regeneration
+    runs the solution node). Non-critical failures become a StepError instead of failing the run.
+    """
+    out_of_time = time.time() >= state.deadline_at
+    calls = 0 if out_of_time or not deps.gateway else allowance(budget_key or name, state.budget)
     step_id = deps.repo.start_step(state.run_id, name, reason)
     ctx = deps.context(state.run_id, step_id, calls, state.deadline_at)
-    t0 = time.perf_counter()
+    started = time.perf_counter()
+
+    def finish(status: str, output: dict | None, error: str | None) -> None:
+        deps.repo.finish_step(
+            step_id,
+            status,
+            output,
+            llm_calls=ctx.calls_used,
+            tokens_in=ctx.tokens_in,
+            tokens_out=ctx.tokens_out,
+            duration_ms=int((time.perf_counter() - started) * 1000),
+            error=error,
+        )
+
     try:
         update = body(ctx)
     except Exception as exc:
-        ms = int((time.perf_counter() - t0) * 1000)
-        msg = f"{type(exc).__name__}: {exc}"[:500]
-        deps.repo.finish_step(
-            step_id, "error", None, ctx.calls_used, ctx.tokens_in, ctx.tokens_out, ms, msg
-        )
+        message = f"{type(exc).__name__}: {exc}"[:500]
+        finish("error", None, message)
         if critical:
-            raise NodeFailed(f"{name} failed: {msg}") from exc
-        return {"errors": [StepError(agent=name, error=msg)]}
-    ms = int((time.perf_counter() - t0) * 1000)
-    output = {k: v.model_dump(mode="json") for k, v in update.items() if hasattr(v, "model_dump")}
-    status = "fallback" if ctx.notes else "ok"
-    deps.repo.finish_step(
-        step_id,
-        status,
-        output or None,
-        ctx.calls_used,
-        ctx.tokens_in,
-        ctx.tokens_out,
-        ms,
-        "; ".join(ctx.notes) or None,
-    )
+            raise NodeFailed(f"{name} failed: {message}") from exc
+        return {"errors": [StepError(agent=name, error=message)]}
+
+    output = {
+        key: value.model_dump(mode="json")
+        for key, value in update.items()
+        if hasattr(value, "model_dump")
+    }
+    finish("fallback" if ctx.notes else "ok", output or None, "; ".join(ctx.notes) or None)
     if ctx.calls_used:
         tokens = ctx.tokens_in + ctx.tokens_out + ctx.tokens_thinking
         update["budget"] = spend(update.get("budget", state.budget), ctx.calls_used, tokens)
@@ -71,11 +79,15 @@ def _step(
     return update
 
 
+def _next_search_attempt(state: RCAState) -> Budget:
+    return state.budget.model_copy(update={"search_attempts": state.budget.search_attempts + 1})
+
+
 # ---------------------------------------------------------------------------- nodes
 def intake_guard(state: RCAState, deps: Deps) -> dict[str, Any]:
     def body(ctx: AgentContext) -> dict[str, Any]:
-        w = state.incident.window
-        deps.repo.set_window(state.incident.incident_id, w.start, w.end)
+        window = state.incident.window
+        deps.repo.set_window(state.incident.incident_id, window.start, window.end)
         return {}
 
     return _step(state, deps, "intake_guard", body)
@@ -125,18 +137,17 @@ def change_node(state: RCAState, deps: Deps) -> dict[str, Any]:
 
 def knowledge_search_node(state: RCAState, deps: Deps) -> dict[str, Any]:
     def body(ctx: AgentContext) -> dict[str, Any]:
-        k = knowledge_search.run(
+        knowledge = knowledge_search.run(
             state.incident, state.log_findings, state.correlation, ctx, state.change
         )
-        b = state.budget.model_copy(update={"search_attempts": state.budget.search_attempts + 1})
-        return {"knowledge": k, "budget": b}
+        return {"knowledge": knowledge, "budget": _next_search_attempt(state)}
 
     return _step(state, deps, "knowledge_search", body)
 
 
 def expand_search_node(state: RCAState, deps: Deps) -> dict[str, Any]:
     def body(ctx: AgentContext) -> dict[str, Any]:
-        k = knowledge_search.expand(
+        knowledge = knowledge_search.expand(
             state.incident,
             state.log_findings,
             state.correlation,
@@ -144,8 +155,7 @@ def expand_search_node(state: RCAState, deps: Deps) -> dict[str, Any]:
             ctx,
             state.change,
         )
-        b = state.budget.model_copy(update={"search_attempts": state.budget.search_attempts + 1})
-        return {"knowledge": k, "budget": b}
+        return {"knowledge": knowledge, "budget": _next_search_attempt(state)}
 
     return _step(
         state,
@@ -163,7 +173,7 @@ def solution_node(state: RCAState, deps: Deps) -> dict[str, Any]:
     unsupported = state.verification.unsupported_claims if regenerating else None
 
     def body(ctx: AgentContext) -> dict[str, Any]:
-        rep = solution.run(
+        report = solution.run(
             state.incident,
             state.log_findings,
             state.correlation,
@@ -173,7 +183,7 @@ def solution_node(state: RCAState, deps: Deps) -> dict[str, Any]:
             invalid,
             unsupported,
         )
-        update: dict[str, Any] = {"report": rep}
+        update: dict[str, Any] = {"report": report}
         if regenerating:
             update["budget"] = state.budget.model_copy(
                 update={"regenerations": state.budget.regenerations + 1}
@@ -191,20 +201,20 @@ def solution_node(state: RCAState, deps: Deps) -> dict[str, Any]:
 
 
 def verifier_node(state: RCAState, deps: Deps) -> dict[str, Any]:
-    left = state.budget.max_regenerations - state.budget.regenerations
+    regenerations_left = state.budget.max_regenerations - state.budget.regenerations
 
     def body(ctx: AgentContext) -> dict[str, Any]:
-        v = verifier_agent.run(
+        verification = verifier_agent.run(
             state.report,
             state.log_findings,
             state.correlation,
             state.knowledge,
             ctx,
             state.change,
-            left,
+            regenerations_left,
             state.verification,
         )
-        return {"verification": v}
+        return {"verification": verification}
 
     return _step(state, deps, "verifier", body)
 
@@ -231,7 +241,15 @@ def human_review_node(state: RCAState, deps: Deps) -> dict[str, Any]:
         review.reviewer,
     )
     step_id = deps.repo.start_step(state.run_id, "human_review", "; ".join(reasons))
-    deps.repo.finish_step(step_id, "ok", review.model_dump(mode="json"), 0, 0, 0, 0)
+    deps.repo.finish_step(
+        step_id,
+        "ok",
+        review.model_dump(mode="json"),
+        llm_calls=0,
+        tokens_in=0,
+        tokens_out=0,
+        duration_ms=0,
+    )
     return {"review": review, "activated_agents": [f"human_review: {'; '.join(reasons)}"]}
 
 

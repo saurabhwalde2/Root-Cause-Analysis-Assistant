@@ -1,13 +1,16 @@
 """Plain-Python orchestration of the four core agents, in order.
 
-Used on Day 2 to exercise the agents before the LangGraph graph exists, and kept as the
-documented fallback if the graph framework ever gets in the way (same agent functions).
-Budget: 5 LLM calls per run, 2 reserved for solution + verifier.
+Used by the retrieval check and `scripts/try_agents.py`, and kept as the documented fallback if
+the graph framework ever gets in the way (it calls the same agent functions).
+Budget: up to 2 LLM calls for log analysis, the rest for the solution minus one for a verifier.
 """
 
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
+
+from pydantic import BaseModel
 
 from rca.agents import correlation, knowledge_search, log_analysis, solution
 from rca.agents.context import AgentContext
@@ -18,7 +21,8 @@ from rca.schemas.knowledge import KnowledgeResult
 from rca.schemas.report import RootCauseReport
 from rca.services.deps import Deps
 
-RESERVED = 2  # solution + verifier
+RESERVED_CALLS = 2  # solution + verifier
+LOG_ANALYSIS_MAX_CALLS = 2
 
 
 @dataclass
@@ -33,48 +37,71 @@ class SequentialResult:
     steps: list[dict[str, Any]] = field(default_factory=list)
 
 
-def run_sequential(deps: Deps, incident_row: dict, run_mode: str = "test") -> SequentialResult:
-    s = deps.settings
-    inp = build_incident(incident_row, s)
-    run_id = deps.repo.start_run(inp.incident_id, run_mode, s.llm_model_default)
-    deadline = deps.new_deadline()
-    budget = {"left": s.llm_max_calls_per_run if deps.gateway else 0}
-    steps: list[dict[str, Any]] = []
+class _Run:
+    """Records each agent step of one sequential run and keeps count of the calls left."""
 
-    def step(name: str, allowance: int, fn) -> Any:
-        step_id = deps.repo.start_step(run_id, name)
-        ctx: AgentContext = deps.context(run_id, step_id, allowance, deadline)
-        t0 = time.perf_counter()
-        out = fn(ctx)
-        ms = int((time.perf_counter() - t0) * 1000)
-        budget["left"] -= ctx.calls_used
-        status = "fallback" if ctx.notes and allowance else "ok"
-        deps.repo.finish_step(
+    def __init__(self, deps: Deps, run_id: str) -> None:
+        self.deps = deps
+        self.run_id = run_id
+        self.deadline = deps.new_deadline()
+        self.calls_left = deps.settings.llm_max_calls_per_run if deps.gateway else 0
+        self.steps: list[dict[str, Any]] = []
+
+    def step[ResultT: BaseModel](
+        self, name: str, allowance: int, agent: Callable[[AgentContext], ResultT]
+    ) -> ResultT:
+        step_id = self.deps.repo.start_step(self.run_id, name)
+        ctx = self.deps.context(self.run_id, step_id, allowance, self.deadline)
+        started = time.perf_counter()
+        result = agent(ctx)
+        duration_ms = int((time.perf_counter() - started) * 1000)
+        self.calls_left -= ctx.calls_used
+        self.deps.repo.finish_step(
             step_id,
-            status,
-            out.model_dump(mode="json"),
-            ctx.calls_used,
-            ctx.tokens_in,
-            ctx.tokens_out,
-            ms,
-            "; ".join(ctx.notes) or None,
+            "fallback" if ctx.notes and allowance else "ok",
+            result.model_dump(mode="json"),
+            llm_calls=ctx.calls_used,
+            tokens_in=ctx.tokens_in,
+            tokens_out=ctx.tokens_out,
+            duration_ms=duration_ms,
+            error="; ".join(ctx.notes) or None,
         )
-        steps.append({"agent": name, "ms": ms, "llm_calls": ctx.calls_used, "notes": ctx.notes})
-        return out
+        self.steps.append(
+            {"agent": name, "ms": duration_ms, "llm_calls": ctx.calls_used, "notes": ctx.notes}
+        )
+        return result
 
-    la_allow = max(0, min(2, budget["left"] - RESERVED))
-    findings = step("log_analysis", la_allow, lambda c: log_analysis.run(inp, c))
-    corr = step("error_correlation", 0, lambda c: correlation.run(inp, findings, c))
-    know = step("knowledge_search", 0, lambda c: knowledge_search.run(inp, findings, corr, c))
-    sol_allow = max(0, budget["left"] - 1)  # keep one for the verifier (Day 3)
-    report = step("solution", sol_allow, lambda c: solution.run(inp, findings, corr, know, c))
+
+def run_sequential(deps: Deps, incident_row: dict, run_mode: str = "test") -> SequentialResult:
+    settings = deps.settings
+    incident = build_incident(incident_row, settings)
+    run_id = deps.repo.start_run(incident.incident_id, run_mode, settings.llm_model_default)
+    run = _Run(deps, run_id)
+    total_calls = run.calls_left
+
+    log_allowance = max(0, min(LOG_ANALYSIS_MAX_CALLS, run.calls_left - RESERVED_CALLS))
+    findings = run.step("log_analysis", log_allowance, lambda ctx: log_analysis.run(incident, ctx))
+    correlation_report = run.step(
+        "error_correlation", 0, lambda ctx: correlation.run(incident, findings, ctx)
+    )
+    knowledge = run.step(
+        "knowledge_search",
+        0,
+        lambda ctx: knowledge_search.run(incident, findings, correlation_report, ctx),
+    )
+    solution_allowance = max(0, run.calls_left - 1)  # keep one for a verifier
+    report = run.step(
+        "solution",
+        solution_allowance,
+        lambda ctx: solution.run(incident, findings, correlation_report, knowledge, ctx),
+    )
     return SequentialResult(
-        run_id,
-        inp,
-        findings,
-        corr,
-        know,
-        report,
-        s.llm_max_calls_per_run - budget["left"] if deps.gateway else 0,
-        steps,
+        run_id=run_id,
+        incident=incident,
+        findings=findings,
+        correlation=correlation_report,
+        knowledge=knowledge,
+        report=report,
+        llm_calls=total_calls - run.calls_left,
+        steps=run.steps,
     )

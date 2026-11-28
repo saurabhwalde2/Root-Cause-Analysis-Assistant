@@ -203,9 +203,14 @@ class Simulator:
         return self._run_with_children(call, span_start, trace_id, span_id, active, host)
 
     def _fail_here(
-        self, call: Call, span_start: int, trace_id: str, span_id: str,
-        active: ActiveFault, host: str | None,
-    ) -> SpanResult:  # fmt: skip
+        self,
+        call: Call,
+        span_start: int,
+        trace_id: str,
+        span_id: str,
+        active: ActiveFault,
+        host: str | None,
+    ) -> SpanResult:
         """The fault's own span fails after its scenario-specific delay."""
         fault = active.fault
         end = span_start + self.rng.randint(*fault.delay_ms)
@@ -226,9 +231,14 @@ class Simulator:
         return SpanResult(end, failed=True, latency_ms=end - span_start)
 
     def _hang_here(
-        self, call: Call, span_start: int, trace_id: str, span_id: str,
-        active: ActiveFault, host: str | None,
-    ) -> SpanResult:  # fmt: skip
+        self,
+        call: Call,
+        span_start: int,
+        trace_id: str,
+        span_id: str,
+        active: ActiveFault,
+        host: str | None,
+    ) -> SpanResult:
         """The fault's own span succeeds, but far too slowly; callers time out first."""
         fault = active.fault
         hang_ms = self.rng.randint(*fault.delay_ms)
@@ -250,9 +260,14 @@ class Simulator:
         return SpanResult(end, failed=False, latency_ms=hang_ms)
 
     def _run_with_children(
-        self, call: Call, span_start: int, trace_id: str, span_id: str,
-        active: ActiveFault | None, host: str | None,
-    ) -> SpanResult:  # fmt: skip
+        self,
+        call: Call,
+        span_start: int,
+        trace_id: str,
+        span_id: str,
+        active: ActiveFault | None,
+        host: str | None,
+    ) -> SpanResult:
         """A normal span: do some work, call each child in turn, fail if a child fails."""
         own_ms = self._own_latency(call.service)
         cursor = span_start + own_ms // 2
@@ -286,9 +301,15 @@ class Simulator:
         return SpanResult(end, failed=False, latency_ms=end - span_start)
 
     def _log_caller_error(
-        self, call: Call, child: Call, failed_at: int, waited_ms: int, trace_id: str,
-        span_id: str, echo: Echo | None,
-    ) -> SpanResult:  # fmt: skip
+        self,
+        call: Call,
+        child: Call,
+        failed_at: int,
+        waited_ms: int,
+        trace_id: str,
+        span_id: str,
+        echo: Echo | None,
+    ) -> SpanResult:
         """The caller logs its own error (the "echo") when a downstream call fails."""
         echo = echo or DEFAULT_ECHO
         self.emit(

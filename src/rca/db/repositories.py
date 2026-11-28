@@ -1,9 +1,11 @@
-"""Writes for the application role (rca_app): runs, steps, tool calls, LLM calls, cache.
+"""Database access for the application role (rca_app): runs, steps, tool and LLM calls, cache.
 
-All SQL is fixed and parameterised. Each method opens a short autocommit connection from the
-`connect` factory, so a failing run never leaves a half-written transaction behind.
+All SQL is fixed and parameterised. Each method borrows an autocommit connection from the
+`connect` factory (a pool), so a failing run never leaves a half-written transaction behind.
+Reads return plain dicts keyed by column name (or by the column's SQL alias).
 """
 
+import dataclasses
 import json
 import uuid
 from collections.abc import Callable
@@ -12,6 +14,7 @@ from dataclasses import dataclass
 from typing import Any
 
 import psycopg
+from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
 Connect = Callable[[], AbstractContextManager[psycopg.Connection]]
@@ -19,6 +22,8 @@ Connect = Callable[[], AbstractContextManager[psycopg.Connection]]
 
 @dataclass
 class LLMCallRecord:
+    """One row of app.llm_calls: a request to the model, or a cache hit."""
+
     task: str
     model: str
     run_id: str | None = None
@@ -40,9 +45,15 @@ class Repository:
         self._connect = connect
 
     def _exec(self, sql: str, params: Any = None) -> list[tuple]:
+        """Run one statement; return its rows as tuples (empty for statements without rows)."""
         with self._connect() as conn:
-            cur = conn.execute(sql, params)
-            return cur.fetchall() if cur.description else []
+            cursor = conn.execute(sql, params)
+            return cursor.fetchall() if cursor.description else []
+
+    def _dicts(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+        """Run one query; return its rows as dicts keyed by column name."""
+        with self._connect() as conn, conn.cursor(row_factory=dict_row) as cursor:
+            return cursor.execute(sql, params).fetchall()
 
     # ------------------------------------------------------------------ runs and steps
     def start_run(self, incident_id: str, run_mode: str = "demo", model: str | None = None) -> str:
@@ -100,41 +111,21 @@ class Repository:
     ) -> None:
         if step_id is None:
             return
+        json_args = json.loads(json.dumps(args, default=str))  # datetimes become strings
         self._exec(
             "INSERT INTO app.tool_calls (step_id, tool_name, args, rows_returned, allowed, "
             "duration_ms, error) VALUES (%s, %s, %s, %s, %s, %s, %s)",
-            (
-                step_id,
-                tool_name,
-                Jsonb(json.loads(json.dumps(args, default=str))),
-                rows,
-                allowed,
-                duration_ms,
-                error,
-            ),
+            (step_id, tool_name, Jsonb(json_args), rows, allowed, duration_ms, error),
         )
 
-    def record_llm_call(self, r: LLMCallRecord) -> None:
+    def record_llm_call(self, record: LLMCallRecord) -> None:
         self._exec(
             "INSERT INTO app.llm_calls (run_id, agent_name, task, model, attempt, cached, "
             "valid_first_try, repaired, tokens_in, tokens_out, tokens_thinking, latency_ms, "
-            "wait_ms, error) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
-            (
-                r.run_id,
-                r.agent_name,
-                r.task,
-                r.model,
-                r.attempt,
-                r.cached,
-                r.valid_first_try,
-                r.repaired,
-                r.tokens_in,
-                r.tokens_out,
-                r.tokens_thinking,
-                r.latency_ms,
-                r.wait_ms,
-                r.error,
-            ),
+            "wait_ms, error) VALUES (%(run_id)s, %(agent_name)s, %(task)s, %(model)s, "
+            "%(attempt)s, %(cached)s, %(valid_first_try)s, %(repaired)s, %(tokens_in)s, "
+            "%(tokens_out)s, %(tokens_thinking)s, %(latency_ms)s, %(wait_ms)s, %(error)s)",
+            dataclasses.asdict(record),
         )
 
     def requests_today(self, model: str) -> int:
@@ -185,28 +176,34 @@ class Repository:
               status = %(status)s, error = COALESCE(%(error)s, r.error),
               finished_at = now(),
               latency_ms = (extract(epoch FROM now() - r.started_at) * 1000)::int,
-              used_fallback = c.fb, deterministic = %(det)s,
-              llm_calls = c.calls, tokens_in = c.tin, tokens_out = c.tout,
-              tokens_thinking = c.tth, rate_limit_wait_ms = c.wait
+              used_fallback = totals.used_fallback, deterministic = %(deterministic)s,
+              llm_calls = totals.calls, tokens_in = totals.tokens_in,
+              tokens_out = totals.tokens_out, tokens_thinking = totals.tokens_thinking,
+              rate_limit_wait_ms = totals.wait_ms
             FROM (SELECT count(*) FILTER (WHERE error IS NULL) AS calls,
-                         COALESCE(sum(tokens_in), 0) AS tin, COALESCE(sum(tokens_out), 0) AS tout,
-                         COALESCE(sum(tokens_thinking), 0) AS tth,
-                         COALESCE(sum(wait_ms), 0) AS wait,
-                         COALESCE(bool_or(model = %(fb)s AND error IS NULL
-                                          AND NOT cached), false) AS fb
-                  FROM app.llm_calls WHERE run_id = %(run)s) c
-            WHERE r.run_id = %(run)s
+                         COALESCE(sum(tokens_in), 0) AS tokens_in,
+                         COALESCE(sum(tokens_out), 0) AS tokens_out,
+                         COALESCE(sum(tokens_thinking), 0) AS tokens_thinking,
+                         COALESCE(sum(wait_ms), 0) AS wait_ms,
+                         COALESCE(bool_or(model = %(fallback_model)s AND error IS NULL
+                                          AND NOT cached), false) AS used_fallback
+                  FROM app.llm_calls WHERE run_id = %(run_id)s) totals
+            WHERE r.run_id = %(run_id)s
             """,
             {
                 "status": status,
                 "error": error,
-                "fb": fallback_model,
-                "det": deterministic,
-                "run": run_id,
+                "fallback_model": fallback_model,
+                "deterministic": deterministic,
+                "run_id": run_id,
             },
         )
 
     def save_report(self, run_id: str, report: dict, needs_review: bool) -> None:
+        solution = {
+            "fix": report.get("recommended_fix", []),
+            "verification": report.get("verification_steps", []),
+        }
         self._exec(
             "INSERT INTO app.rca_reports (run_id, root_cause_category, origin_service, summary, "
             "confidence, evidence, solution, needs_review, report) "
@@ -224,12 +221,7 @@ class Repository:
                 report["summary"],
                 report["confidence"],
                 Jsonb(report.get("evidence_refs", [])),
-                Jsonb(
-                    {
-                        "fix": report.get("recommended_fix", []),
-                        "verification": report.get("verification_steps", []),
-                    }
-                ),
+                Jsonb(solution),
                 needs_review,
                 Jsonb(report),
             ),
@@ -262,34 +254,25 @@ class Repository:
 
     # ------------------------------------------------------------------ reads for the API
     def list_incidents(self) -> list[dict]:
-        keys = ("incident_id", "title", "severity", "reported_at", "affected_services")
-        rows = self._exec(
+        return self._dicts(
             "SELECT incident_id, title, severity, reported_at, affected_services "
             "FROM app.incidents ORDER BY reported_at"
         )
-        return [dict(zip(keys, r, strict=True)) for r in rows]
 
     def get_incident(self, incident_id: str) -> dict | None:
-        keys = ("incident_id", "title", "symptom", "severity", "reported_at", "affected_services")
-        rows = self._exec(
+        rows = self._dicts(
             "SELECT incident_id, title, symptom, severity, reported_at, affected_services "
             "FROM app.incidents WHERE incident_id = %s",
             (incident_id,),
         )
-        return dict(zip(keys, rows[0], strict=True)) if rows else None
+        return rows[0] if rows else None
 
-    def create_incident(self, inc: dict) -> None:
+    def create_incident(self, incident: dict) -> None:
         self._exec(
             "INSERT INTO app.incidents (incident_id, title, reported_at, severity, symptom, "
-            "affected_services) VALUES (%s, %s, %s, %s, %s, %s)",
-            (
-                inc["incident_id"],
-                inc["title"],
-                inc["reported_at"],
-                inc["severity"],
-                inc["symptom"],
-                inc["affected_services"],
-            ),
+            "affected_services) VALUES (%(incident_id)s, %(title)s, %(reported_at)s, "
+            "%(severity)s, %(symptom)s, %(affected_services)s)",
+            incident,
         )
 
     def set_window(self, incident_id: str, start: Any, end: Any) -> None:
@@ -299,86 +282,41 @@ class Repository:
         )
 
     def get_run(self, run_id: str) -> dict | None:
-        keys = (
-            "run_id",
-            "incident_id",
-            "run_mode",
-            "status",
-            "model_name",
-            "started_at",
-            "finished_at",
-            "llm_calls",
-            "tokens_in",
-            "tokens_out",
-            "tokens_thinking",
-            "rate_limit_wait_ms",
-            "latency_ms",
-            "used_fallback",
-            "deterministic",
-            "error",
-        )
-        rows = self._exec(
-            "SELECT run_id::text, incident_id, run_mode, status, model_name, started_at, "
-            "finished_at, llm_calls, tokens_in, tokens_out, tokens_thinking, rate_limit_wait_ms, "
-            "latency_ms, used_fallback, deterministic, error FROM app.analysis_runs "
-            "WHERE run_id = %s",
+        """A run with its steps, report and reviews: everything the UI shows for one analysis."""
+        runs = self._dicts(
+            "SELECT run_id::text AS run_id, incident_id, run_mode, status, model_name, "
+            "started_at, finished_at, llm_calls, tokens_in, tokens_out, tokens_thinking, "
+            "rate_limit_wait_ms, latency_ms, used_fallback, deterministic, error "
+            "FROM app.analysis_runs WHERE run_id = %s",
             (run_id,),
         )
-        if not rows:
+        if not runs:
             return None
-        run = dict(zip(keys, rows[0], strict=True))
-        step_keys = (
-            "agent",
-            "status",
-            "reason",
-            "llm_calls",
-            "tokens_in",
-            "tokens_out",
-            "duration_ms",
-            "error",
-            "tool_calls",
-            "refused_tools",
-            "output",
+        run = runs[0]
+        run["steps"] = self._dicts(
+            "SELECT s.agent_name AS agent, s.status, s.reason, s.llm_calls, s.tokens_in, "
+            "s.tokens_out, s.duration_ms, s.error, count(t.call_id) AS tool_calls, "
+            "count(t.call_id) FILTER (WHERE NOT t.allowed) AS refused_tools, s.output "
+            "FROM app.agent_steps s LEFT JOIN app.tool_calls t USING (step_id) "
+            "WHERE s.run_id = %s GROUP BY s.step_id ORDER BY s.step_id",
+            (run_id,),
         )
-        run["steps"] = [
-            dict(zip(step_keys, r, strict=True))
-            for r in self._exec(
-                "SELECT s.agent_name, s.status, s.reason, s.llm_calls, s.tokens_in, "
-                "s.tokens_out, s.duration_ms, s.error, count(t.call_id), "
-                "count(t.call_id) FILTER (WHERE NOT t.allowed), s.output "
-                "FROM app.agent_steps s LEFT JOIN app.tool_calls t USING (step_id) "
-                "WHERE s.run_id = %s GROUP BY s.step_id ORDER BY s.step_id",
-                (run_id,),
-            )
-        ]
-        rep = self._exec(
+        reports = self._dicts(
             "SELECT report, needs_review FROM app.rca_reports WHERE run_id = %s", (run_id,)
         )
-        run["report"], run["needs_review"] = (rep[0][0], rep[0][1]) if rep else (None, None)
-        review_keys = (
-            "decision",
-            "corrected_category",
-            "corrected_origin",
-            "comments",
-            "reviewer",
-            "reviewed_at",
+        run["report"] = reports[0]["report"] if reports else None
+        run["needs_review"] = reports[0]["needs_review"] if reports else None
+        run["reviews"] = self._dicts(
+            "SELECT decision, corrected_category, corrected_origin, comments, reviewer, "
+            "reviewed_at FROM app.human_reviews WHERE run_id = %s ORDER BY review_id",
+            (run_id,),
         )
-        run["reviews"] = [
-            dict(zip(review_keys, r, strict=True))
-            for r in self._exec(
-                "SELECT decision, corrected_category, corrected_origin, comments, reviewer, "
-                "reviewed_at FROM app.human_reviews WHERE run_id = %s ORDER BY review_id",
-                (run_id,),
-            )
-        ]
         return run
 
     def log_lines(self, log_ids: list[int]) -> list[dict]:
         """Original (masked) log lines, for showing evidence and quarantined text to humans."""
-        keys = ("log_id", "ts", "service", "level", "error_code", "message")
-        rows = self._exec(
-            "SELECT log_id, ts, service_id, level, error_code, message FROM app.log_events "
-            "WHERE log_id = ANY(%s) ORDER BY ts",
+        return self._dicts(
+            "SELECT log_id, ts, service_id AS service, level, error_code, message "
+            "FROM app.log_events WHERE log_id = ANY(%s) ORDER BY ts",
             (log_ids,),
         )
-        return [dict(zip(keys, r, strict=True)) for r in rows]
