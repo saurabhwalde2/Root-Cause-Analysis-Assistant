@@ -2,24 +2,30 @@
 
     uv run rca-seed --data data
 
-Masks every free-text field on the way in (log messages, attrs, ticket text, change details),
-then replaces the contents of the app tables and eval.ground_truth. Reseeding resets the
-database: earlier runs, reports and reviews are removed with the incidents they belong to.
-The knowledge base is embedded locally and ingested idempotently (unchanged documents are skipped).
+Changes, incidents and labels are validated against their contracts (schemas/records.py) as
+they load. The ~150k log lines are checked against `LogEvent` by the test suite instead, because
+validating each one here would noticeably slow loading. Every free-text field (log messages,
+attrs, ticket text, change details) is masked on the way in. Seeding replaces the contents of
+the app tables and eval.ground_truth, so earlier runs, reports and reviews go with their
+incidents. The knowledge base is embedded locally and ingested idempotently.
 """
 
 import argparse
 import json
 from collections import Counter
+from collections.abc import Iterator
 from pathlib import Path
 
+import psycopg
 from psycopg.types.json import Jsonb
+from pydantic import BaseModel
 
-from rca.config import get_settings
+from rca.config import Settings, get_settings
 from rca.db.pool import connect
 from rca.privacy.masking import mask_json, mask_text
 from rca.rag.embedder import make_embedder
 from rca.rag.ingest import ingest_kb
+from rca.schemas.records import ChangeEvent, GroundTruth, Incident
 
 LOG_COLUMNS = (
     "ts, service_id, host, level, error_code, message, correlation_id, span_id, "
@@ -27,147 +33,189 @@ LOG_COLUMNS = (
 )
 
 
-def _rows(path: Path) -> list[dict]:
-    with path.open(encoding="utf-8") as f:
-        return [json.loads(line) for line in f if line.strip()]
-
-
-def load(data: Path) -> dict[str, int]:
-    """Mask and load `data` into the database; return row counts and masking counts."""
+def load(data_dir: Path) -> dict[str, int]:
+    """Validate, mask and load `data_dir`; return row counts and how much PII was masked."""
     settings = get_settings()
     secret = settings.require("pseudonym_secret").encode()
-    raw = data / "raw"
+    raw_dir = data_dir / "raw"
     masked: Counter[str] = Counter()
 
-    with connect(settings, "owner") as conn, conn.cursor() as cur:
-        cur.execute(
+    with connect(settings, "owner") as conn:
+        conn.execute(
             "TRUNCATE app.services, app.log_events, app.change_events, app.incidents, "
             "app.llm_cache, eval.ground_truth, eval.results RESTART IDENTITY CASCADE"
         )
-
-        for s in _rows(raw / "services.jsonl"):
-            cur.execute(
-                "INSERT INTO app.services (service_id, tier, owner_team, depends_on) "
-                "VALUES (%s, %s, %s, %s)",
-                (s["service_id"], s["tier"], s["owner_team"], s["depends_on"]),
-            )
-
-        logs = 0
-        with cur.copy(f"COPY app.log_events ({LOG_COLUMNS}) FROM STDIN") as copy:
-            with (raw / "logs.jsonl").open(encoding="utf-8") as f:
-                for line in f:
-                    e = json.loads(line)
-                    message, c1 = mask_text(e["message"], secret)
-                    attrs, c2 = mask_json(e["attrs"], secret)
-                    masked += c1 + c2
-                    copy.write_row(
-                        (
-                            e["ts"],
-                            e["service"],
-                            e["host"],
-                            e["level"],
-                            e["error_code"],
-                            message,
-                            e["correlation_id"],
-                            e["span_id"],
-                            e["http_status"],
-                            e["latency_ms"],
-                            json.dumps(attrs),
-                            e["dataset_tag"],
-                        )
-                    )
-                    logs += 1
-
-        changes = _rows(raw / "change_events.jsonl")
-        for c in changes:
-            details, cnt = mask_json(c["details"], secret)
-            masked += cnt
-            cur.execute(
-                "INSERT INTO app.change_events (change_id, ts, service_id, change_type, version, "
-                "details) VALUES (%s, %s, %s, %s, %s, %s)",
-                (
-                    c["change_id"],
-                    c["ts"],
-                    c["service"],
-                    c["change_type"],
-                    c["version"],
-                    Jsonb(details),
-                ),
-            )
-
-        incidents = _rows(raw / "incidents.jsonl")
-        for i in incidents:
-            title, c1 = mask_text(i["title"], secret)
-            symptom, c2 = mask_text(i["symptom"], secret)
-            masked += c1 + c2
-            cur.execute(
-                "INSERT INTO app.incidents (incident_id, title, reported_at, severity, symptom, "
-                "affected_services) VALUES (%s, %s, %s, %s, %s, %s)",
-                (
-                    i["incident_id"],
-                    title,
-                    i["reported_at"],
-                    i["severity"],
-                    symptom,
-                    i["affected_services"],
-                ),
-            )
-
-        labels = _rows(data / "eval" / "ground_truth.jsonl")
-        for g in labels:
-            cur.execute(
-                "INSERT INTO eval.ground_truth (incident_id, split, scenario_type, difficulty, "
-                "root_cause_category, acceptable_categories, origin_service, key_fix_actions, "
-                "relevant_doc_ids, hidden_cause) "
-                "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
-                (
-                    g["incident_id"],
-                    g["split"],
-                    g["scenario_type"],
-                    g["difficulty"],
-                    g["root_cause_category"],
-                    g["acceptable_categories"],
-                    g["origin_service"],
-                    g["key_fix_actions"],
-                    g["relevant_doc_ids"],
-                    g["hidden_cause"],
-                ),
-            )
+        _load_services(conn, raw_dir / "services.jsonl")
+        log_count = _load_logs(conn, raw_dir / "logs.jsonl", secret, masked)
+        changes = _load_changes(conn, raw_dir / "change_events.jsonl", secret, masked)
+        incidents = _load_incidents(conn, raw_dir / "incidents.jsonl", secret, masked)
+        labels = _load_ground_truth(conn, data_dir / "eval" / "ground_truth.jsonl")
         conn.commit()
 
     with connect(settings, "owner", autocommit=True) as conn:
         conn.execute("ANALYZE app.log_events")
         conn.execute("ANALYZE app.change_events")
 
+    kb_stats = _ingest_knowledge_base(settings, data_dir / "kb", secret)
+    return {
+        "log_events": log_count,
+        "change_events": changes,
+        "incidents": incidents,
+        "ground_truth": labels,
+        "kb_documents": kb_stats.documents,
+        "kb_unchanged": kb_stats.unchanged,
+        "kb_chunks_written": kb_stats.chunks_written,
+        **{f"masked_{label.lower()}": count for label, count in sorted(masked.items())},
+    }
+
+
+def _lines(path: Path) -> Iterator[str]:
+    """Non-empty lines of a JSONL file."""
+    with path.open(encoding="utf-8") as file:
+        for line in file:
+            if line.strip():
+                yield line
+
+
+def _records[RecordT: BaseModel](path: Path, model: type[RecordT]) -> Iterator[RecordT]:
+    """Read a JSONL file, validating each record against `model`."""
+    for line in _lines(path):
+        yield model.model_validate_json(line)
+
+
+def _load_services(conn: psycopg.Connection, path: Path) -> None:
+    for line in _lines(path):
+        service = json.loads(line)
+        conn.execute(
+            "INSERT INTO app.services (service_id, tier, owner_team, depends_on) "
+            "VALUES (%s, %s, %s, %s)",
+            (service["service_id"], service["tier"], service["owner_team"], service["depends_on"]),
+        )
+
+
+def _load_logs(conn: psycopg.Connection, path: Path, secret: bytes, masked: Counter[str]) -> int:
+    """Bulk-load log events with COPY, masking message and attrs first."""
+    count = 0
+    with (
+        conn.cursor() as cursor,
+        cursor.copy(
+            f"COPY app.log_events ({LOG_COLUMNS}) FROM STDIN"  # noqa: S608 (constant column list)
+        ) as copy,
+    ):
+        for line in _lines(path):
+            event = json.loads(line)
+            message, message_counts = mask_text(event["message"], secret)
+            attrs, attr_counts = mask_json(event["attrs"], secret)
+            masked.update(message_counts + attr_counts)
+            copy.write_row(
+                (
+                    event["ts"],
+                    event["service"],
+                    event["host"],
+                    event["level"],
+                    event["error_code"],
+                    message,
+                    event["correlation_id"],
+                    event["span_id"],
+                    event["http_status"],
+                    event["latency_ms"],
+                    json.dumps(attrs),
+                    event["dataset_tag"],
+                )
+            )
+            count += 1
+    return count
+
+
+def _load_changes(conn: psycopg.Connection, path: Path, secret: bytes, masked: Counter[str]) -> int:
+    count = 0
+    for change in _records(path, ChangeEvent):
+        details, detail_counts = mask_json(change.details, secret)
+        masked.update(detail_counts)
+        conn.execute(
+            "INSERT INTO app.change_events (change_id, ts, service_id, change_type, version, "
+            "details) VALUES (%s, %s, %s, %s, %s, %s)",
+            (
+                change.change_id,
+                change.ts,
+                change.service.value,
+                change.change_type,
+                change.version,
+                Jsonb(details),
+            ),
+        )
+        count += 1
+    return count
+
+
+def _load_incidents(
+    conn: psycopg.Connection, path: Path, secret: bytes, masked: Counter[str]
+) -> int:
+    count = 0
+    for incident in _records(path, Incident):
+        title, title_counts = mask_text(incident.title, secret)
+        symptom, symptom_counts = mask_text(incident.symptom, secret)
+        masked.update(title_counts + symptom_counts)
+        conn.execute(
+            "INSERT INTO app.incidents (incident_id, title, reported_at, severity, symptom, "
+            "affected_services) VALUES (%s, %s, %s, %s, %s, %s)",
+            (
+                incident.incident_id,
+                title,
+                incident.reported_at,
+                incident.severity.value,
+                symptom,
+                [service.value for service in incident.affected_services],
+            ),
+        )
+        count += 1
+    return count
+
+
+def _load_ground_truth(conn: psycopg.Connection, path: Path) -> int:
+    count = 0
+    for label in _records(path, GroundTruth):
+        conn.execute(
+            "INSERT INTO eval.ground_truth (incident_id, split, scenario_type, difficulty, "
+            "root_cause_category, acceptable_categories, origin_service, key_fix_actions, "
+            "relevant_doc_ids, hidden_cause) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+            (
+                label.incident_id,
+                label.split,
+                label.scenario_type,
+                label.difficulty.value,
+                label.root_cause_category.value,
+                [category.value for category in label.acceptable_categories],
+                label.origin_service.value if label.origin_service else None,
+                label.key_fix_actions,
+                label.relevant_doc_ids,
+                label.hidden_cause,
+            ),
+        )
+        count += 1
+    return count
+
+
+def _ingest_knowledge_base(settings: Settings, kb_dir: Path, secret: bytes):
     with connect(settings, "owner") as conn:
-        kb = ingest_kb(
+        return ingest_kb(
             conn,
-            data / "kb",
+            kb_dir,
             make_embedder(settings),
             secret,
             settings.chunk_max_chars,
             settings.chunk_overlap,
         )
 
-    return {
-        "log_events": logs,
-        "change_events": len(changes),
-        "incidents": len(incidents),
-        "ground_truth": len(labels),
-        "kb_documents": kb.documents,
-        "kb_unchanged": kb.unchanged,
-        "kb_chunks_written": kb.chunks_written,
-        **{f"masked_{k.lower()}": v for k, v in sorted(masked.items())},
-    }
-
 
 def main(argv: list[str] | None = None) -> None:
-    """CLI entry point for rca-seed."""
+    """Entry point for `rca-seed`."""
     parser = argparse.ArgumentParser(prog="rca-seed", description="Load a generated dataset.")
     parser.add_argument("--data", type=Path, default=Path("data"))
     args = parser.parse_args(argv)
     counts = load(args.data)
-    print("rca-seed loaded: " + ", ".join(f"{k}={v}" for k, v in counts.items()))
+    print("rca-seed loaded: " + ", ".join(f"{name}={value}" for name, value in counts.items()))
 
 
 if __name__ == "__main__":

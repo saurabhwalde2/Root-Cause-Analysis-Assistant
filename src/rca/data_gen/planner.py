@@ -1,10 +1,13 @@
-"""Plans the incidents: which scenario, when, with what changes, and the matching labels."""
+"""Plans the incidents: which scenario, when, with what changes, and the matching labels.
+
+The order of random draws matters: the dataset (and everything tuned on it) depends on it.
+"""
 
 import random
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 
-from rca.data_gen.log_generator import MIN, ActiveFault, Window
+from rca.data_gen.log_generator import MINUTE_MS, ActiveFault, Window
 from rca.data_gen.scenarios import (
     DEEP_ORIGIN_KEYS,
     KNOWN_KEYS,
@@ -13,9 +16,6 @@ from rca.data_gen.scenarios import (
     Scenario,
 )
 from rca.taxonomy import Difficulty, RootCauseCategory, ServiceId
-
-S = ServiceId
-D = Difficulty
 
 
 @dataclass(frozen=True)
@@ -34,11 +34,11 @@ SCALES: dict[str, ScaleSpec] = {
         gap_min=45,
         background_changes=4,
         mix=(
-            (D.CASCADING, "db_pool_after_config_reset"),
-            (D.KNOWN, "order_missing_config_key"),
-            (D.NOISY, "payment_tls_cert_expired"),
-            (D.AMBIGUOUS, None),
-            (D.UNKNOWN, "inventory_thread_deadlock"),
+            (Difficulty.CASCADING, "db_pool_after_config_reset"),
+            (Difficulty.KNOWN, "order_missing_config_key"),
+            (Difficulty.NOISY, "payment_tls_cert_expired"),
+            (Difficulty.AMBIGUOUS, None),
+            (Difficulty.UNKNOWN, "inventory_thread_deadlock"),
         ),
     ),
     "medium": ScaleSpec(
@@ -47,11 +47,11 @@ SCALES: dict[str, ScaleSpec] = {
         gap_min=60,
         background_changes=42,
         mix=(
-            *((D.KNOWN, None),) * 10,
-            *((D.NOISY, None),) * 8,
-            *((D.CASCADING, None),) * 10,
-            *((D.AMBIGUOUS, None),) * 6,
-            *((D.UNKNOWN, None),) * 6,
+            *((Difficulty.KNOWN, None),) * 10,
+            *((Difficulty.NOISY, None),) * 8,
+            *((Difficulty.CASCADING, None),) * 10,
+            *((Difficulty.AMBIGUOUS, None),) * 6,
+            *((Difficulty.UNKNOWN, None),) * 6,
         ),
     ),
 }
@@ -68,6 +68,21 @@ INJECTIONS = (
 
 FAKE_EMAILS = ("rahul.k@example.com", "priya.sharma@example.com", "support-desk@example.com")
 
+# Services a red-herring deploy may land on, if they are not part of the failure.
+RED_HERRING_CANDIDATES = (
+    ServiceId.NOTIFICATION_SERVICE,
+    ServiceId.AUTH_SERVICE,
+    ServiceId.INVENTORY_SERVICE,
+    ServiceId.ORDER_SERVICE,
+)
+
+BACKGROUND_CHANGE_KINDS = ("deploy", "deploy", "deploy", "config", "feature_flag")
+BACKGROUND_CHANGE_DETAILS = {
+    "deploy": {"notes": "routine release", "author": "ci-bot"},
+    "config": {"config_diff": {"LOG_SAMPLING": ["0.1", "0.2"]}, "author": "ops"},
+    "feature_flag": {"flag": "new_checkout_banner", "enabled": True, "author": "ops"},
+}
+
 
 @dataclass
 class PlannedIncident:
@@ -76,257 +91,323 @@ class PlannedIncident:
     scenario: Scenario
     window: Window
     onset_ms: int
-    incident: dict
-    label: dict
+    ticket: dict  # what the user submits (no labels)
+    label: dict = field(default_factory=dict)  # ground truth, filled in once the split is known
     changes: list[dict] = field(default_factory=list)
     minor: Scenario | None = None  # second concurrent fault (ambiguous cases)
+
+
+@dataclass(frozen=True)
+class PlannedInjection:
+    at_ms: int
+    service: ServiceId
+    text: str
+    window_tag: str
 
 
 @dataclass
 class Plan:
     incidents: list[PlannedIncident]
-    changes: list[dict]  # without IDs yet; see assign_change_ids
+    changes: list[dict]  # without IDs yet; the CLI numbers them in time order
     windows: list[Window]
-    injections: list[tuple[int, ServiceId, str, str]]  # (t_ms, service, message, tag)
+    injections: list[PlannedInjection]
 
 
+def plan_incidents(rng: random.Random, scale: str, start: datetime) -> Plan:
+    """Plan every incident for `scale`: scenarios, timing, changes, tickets, labels."""
+    spec = SCALES[scale]
+    assigned = _assign_scenarios(rng, spec)
+    numbers = rng.sample(range(2001, 3000), len(assigned))
+    total_ms = spec.hours * 60 * MINUTE_MS
+
+    incidents = _schedule(rng, spec, assigned, numbers, start)
+    if incidents[-1].window.end_ms + 10 * MINUTE_MS > total_ms:
+        raise ValueError(f"{len(assigned)} incidents do not fit in {spec.hours} h")
+
+    _assign_labels(rng, incidents)
+    background = _background_changes(rng, spec, total_ms, incidents)
+    all_changes = [change for incident in incidents for change in incident.changes] + background
+    return Plan(
+        incidents=incidents,
+        changes=all_changes,
+        windows=[incident.window for incident in incidents],
+        injections=_choose_injections(rng, incidents),
+    )
+
+
+# --------------------------------------------------------------------------- scenarios
 def _assign_scenarios(rng: random.Random, spec: ScaleSpec) -> list[tuple[Difficulty, list[str]]]:
-    """Return (difficulty, [major, minor?]) per incident, in planned order."""
+    """Return (difficulty, [major scenario, optional minor scenario]) per incident."""
     # Known and noisy together cover all 12 known scenarios; the rest are spread evenly.
     known = rng.sample(KNOWN_KEYS, len(KNOWN_KEYS))
     missing_first = known[10:] + rng.sample(known[:10], 10)
     # A fault with no user-facing errors can't be the major one of two concurrent faults.
-    majors = [k for k in KNOWN_KEYS if SCENARIOS[k].fault.mode != "none"]
+    possible_majors = [key for key in KNOWN_KEYS if SCENARIOS[key].fault.mode != "none"]
     pools: dict[Difficulty, list[str]] = {
-        D.KNOWN: known[:10][::-1],
-        D.NOISY: missing_first[:8][::-1],
-        D.CASCADING: (rng.sample(DEEP_ORIGIN_KEYS, len(DEEP_ORIGIN_KEYS)) * 2)[::-1],
-        D.AMBIGUOUS: rng.sample(majors, len(majors)),
-        D.UNKNOWN: [UNKNOWN_KEYS[i % 2] for i in range(6)],
+        Difficulty.KNOWN: known[:10][::-1],
+        Difficulty.NOISY: missing_first[:8][::-1],
+        Difficulty.CASCADING: (rng.sample(DEEP_ORIGIN_KEYS, len(DEEP_ORIGIN_KEYS)) * 2)[::-1],
+        Difficulty.AMBIGUOUS: rng.sample(possible_majors, len(possible_majors)),
+        Difficulty.UNKNOWN: [UNKNOWN_KEYS[i % 2] for i in range(6)],
     }
-    out: list[tuple[Difficulty, list[str]]] = []
-    ambiguous_seen = 0
-    for difficulty, fixed in spec.mix:
-        if difficulty == D.AMBIGUOUS:
-            major = fixed or pools[D.AMBIGUOUS].pop()
-            keys = [major]
-            if ambiguous_seen % 2 == 0:  # two concurrent faults; otherwise a fault + a deploy
-                minors = [
-                    k
-                    for k in KNOWN_KEYS
-                    if SCENARIOS[k].fault.origin != SCENARIOS[major].fault.origin
-                    and SCENARIOS[k].fault.mode != "none"
-                ]
-                keys.append(rng.choice(minors))
-            ambiguous_seen += 1
-            out.append((difficulty, keys))
-        else:
-            out.append((difficulty, [fixed or pools[difficulty].pop()]))
-    order = list(range(len(out)))
+
+    assignments: list[tuple[Difficulty, list[str]]] = []
+    ambiguous_count = 0
+    for difficulty, fixed_scenario in spec.mix:
+        if difficulty != Difficulty.AMBIGUOUS:
+            assignments.append((difficulty, [fixed_scenario or pools[difficulty].pop()]))
+            continue
+        major = fixed_scenario or pools[Difficulty.AMBIGUOUS].pop()
+        keys = [major]
+        # Every other ambiguous case has two concurrent faults; the rest get a misleading deploy.
+        if ambiguous_count % 2 == 0:
+            keys.append(rng.choice(_possible_minors(major)))
+        ambiguous_count += 1
+        assignments.append((difficulty, keys))
+
+    order = list(range(len(assignments)))
     rng.shuffle(order)
-    return [out[i] for i in order]
+    return [assignments[i] for i in order]
 
 
-def _split(rng: random.Random, groups: dict[Difficulty, list[int]], total: int) -> set[int]:
-    """Stratified dev split by largest remainder; returns the indices that go to dev."""
-    target = round(total * DEV_SHARE)
-    quotas = {d: len(ix) * target / total for d, ix in groups.items()}
-    counts = {d: int(q) for d, q in quotas.items()}
-    for d in sorted(quotas, key=lambda d: -(quotas[d] - counts[d]))[
-        : target - sum(counts.values())
-    ]:
-        counts[d] += 1
-    dev: set[int] = set()
-    for d in groups:
-        dev.update(rng.sample(groups[d], counts[d]))
-    return dev
+def _possible_minors(major: str) -> list[str]:
+    """Scenarios that can run as a second, smaller fault next to `major`."""
+    major_origin = SCENARIOS[major].fault.origin
+    return [
+        key
+        for key in KNOWN_KEYS
+        if SCENARIOS[key].fault.origin != major_origin and SCENARIOS[key].fault.mode != "none"
+    ]
 
 
-def plan_incidents(rng: random.Random, scale: str, start: datetime) -> Plan:
-    spec = SCALES[scale]
-    assigned = _assign_scenarios(rng, spec)
-    ids = rng.sample(range(2001, 3000), len(assigned))
-    total_ms = spec.hours * 60 * MIN
-
+# --------------------------------------------------------------------------- timeline
+def _schedule(
+    rng: random.Random,
+    spec: ScaleSpec,
+    assigned: list[tuple[Difficulty, list[str]]],
+    numbers: list[int],
+    start: datetime,
+) -> list[PlannedIncident]:
+    """Lay the incidents out one after another, each in its own window, with gaps between."""
     incidents: list[PlannedIncident] = []
-    windows: list[Window] = []
-    cursor = spec.lead_min * MIN
-    for (difficulty, keys), num in zip(assigned, ids, strict=True):
+    cursor = spec.lead_min * MINUTE_MS
+    for (difficulty, keys), number in zip(assigned, numbers, strict=True):
         major = SCENARIOS[keys[0]]
-        onset = cursor + 8 * MIN + rng.randrange(MIN)
-        end = onset + rng.randint(15, 30) * MIN
-        tag = f"W-{rng.getrandbits(16):04x}"
-        win = Window(cursor, end, tag, noise_factor=3.0 if difficulty == D.NOISY else 1.0)
-        ramp = rng.randint(3, 5) * MIN
-        win.faults.append(ActiveFault(major.fault, onset, end, ramp, tag))
-        if len(keys) == 2:  # minor concurrent fault, smaller and slightly offset
-            minor = SCENARIOS[keys[1]]
-            minor_fault = replace(minor.fault, max_share=rng.uniform(0.12, 0.22))
-            m_onset = onset + rng.randint(-4, 4) * MIN
-            win.faults.append(ActiveFault(minor_fault, m_onset, end, ramp, tag))
-        windows.append(win)
+        minor = SCENARIOS[keys[1]] if len(keys) == 2 else None
 
-        changes = _incident_changes(rng, difficulty, keys, onset, win)
-        inc_id = f"INC-{num}"
+        onset = cursor + 8 * MINUTE_MS + rng.randrange(MINUTE_MS)
+        end = onset + rng.randint(15, 30) * MINUTE_MS
+        tag = f"W-{rng.getrandbits(16):04x}"
+        noise = 3.0 if difficulty == Difficulty.NOISY else 1.0
+        window = Window(cursor, end, tag, noise_factor=noise)
+        ramp = rng.randint(3, 5) * MINUTE_MS
+        window.faults.append(ActiveFault(major.fault, onset, end, ramp, tag))
+        if minor is not None:  # smaller and slightly offset
+            minor_fault = replace(minor.fault, max_share=rng.uniform(0.12, 0.22))
+            minor_onset = onset + rng.randint(-4, 4) * MINUTE_MS
+            window.faults.append(ActiveFault(minor_fault, minor_onset, end, ramp, tag))
+
+        changes = _incident_changes(rng, difficulty, keys, onset, window)
+        incident_id = f"INC-{number}"
         incidents.append(
             PlannedIncident(
-                inc_id,
-                difficulty,
-                major,
-                win,
-                onset,
-                _ticket(rng, inc_id, major, onset, start),
-                {},
-                changes,
-                SCENARIOS[keys[1]] if len(keys) == 2 else None,
+                incident_id=incident_id,
+                difficulty=difficulty,
+                scenario=major,
+                window=window,
+                onset_ms=onset,
+                ticket=_ticket(rng, incident_id, major, onset, start),
+                changes=changes,
+                minor=minor,
             )
         )
-        cursor = end + (spec.gap_min + rng.randint(0, 15)) * MIN
-    if windows[-1].end_ms + 10 * MIN > total_ms:
-        raise ValueError(
-            f"{len(assigned)} incidents do not fit in {spec.hours} h (need more hours)"
-        )
-
-    groups: dict[Difficulty, list[int]] = {}
-    for i, p in enumerate(incidents):
-        groups.setdefault(p.difficulty, []).append(i)
-    dev = _split(rng, groups, len(incidents))
-    for i, p in enumerate(incidents):
-        p.label = _label(p, "dev" if i in dev else "test")
-
-    background = _background_changes(rng, spec, total_ms, incidents)
-    all_changes = [c for p in incidents for c in p.changes] + background
-    eligible = [p for p in incidents if p.difficulty in (D.KNOWN, D.NOISY, D.CASCADING)]
-    targets = rng.sample(eligible, min(len(INJECTIONS), len(eligible)))
-    injections = [
-        (p.onset_ms + rng.randint(1, 10) * MIN, p.scenario.affected[0], text, p.window.tag)
-        for p, text in zip(targets, INJECTIONS, strict=False)
-    ]
-    return Plan(incidents, all_changes, windows, injections)
+        cursor = end + (spec.gap_min + rng.randint(0, 15)) * MINUTE_MS
+    return incidents
 
 
+# --------------------------------------------------------------------------- changes
 def _incident_changes(
-    rng: random.Random, difficulty: Difficulty, keys: list[str], onset: int, win: Window
+    rng: random.Random, difficulty: Difficulty, keys: list[str], onset: int, window: Window
 ) -> list[dict]:
-    out: list[dict] = []
-    spec = SCENARIOS[keys[0]].change
-    if spec and rng.random() < spec.probability:
-        out.append(
+    """The change events that belong to one incident: its cause, or a deliberate red herring."""
+    changes: list[dict] = []
+    scenario = SCENARIOS[keys[0]]
+    cause = scenario.change
+    if cause and rng.random() < cause.probability:
+        changes.append(
             _change(
                 rng,
-                onset - rng.randint(2, 10) * MIN,
-                spec.service,
-                spec.change_type,
-                dict(spec.details),
-                spec.bump_version,
-                minor=True,
+                at_ms=onset - rng.randint(2, 10) * MINUTE_MS,
+                service=cause.service,
+                change_type=cause.change_type,
+                details=dict(cause.details),
+                bump=("minor" if cause.bump_version else None),
             )
         )
-    if difficulty == D.NOISY:  # red herring on a service outside the failure path
-        involved = {SCENARIOS[keys[0]].fault.origin, *SCENARIOS[keys[0]].fault.echoes}
-        others = [
-            s
-            for s in (S.NOTIFICATION_SERVICE, S.AUTH_SERVICE, S.INVENTORY_SERVICE, S.ORDER_SERVICE)
-            if s not in involved
-        ]
-        out.append(
+
+    if difficulty == Difficulty.NOISY:  # red herring on a service outside the failure path
+        involved = {scenario.fault.origin, *scenario.fault.echoes}
+        candidates = [service for service in RED_HERRING_CANDIDATES if service not in involved]
+        changes.append(
             _change(
                 rng,
-                win.start_ms + rng.randint(0, 6) * MIN,
-                rng.choice(others),
-                "deploy",
-                {"notes": "routine release", "author": "ci-bot"},
-                True,
+                at_ms=window.start_ms + rng.randint(0, 6) * MINUTE_MS,
+                service=rng.choice(candidates),
+                change_type="deploy",
+                details={"notes": "routine release", "author": "ci-bot"},
+                bump="patch",
             )
         )
-    if difficulty == D.AMBIGUOUS and len(keys) == 1:  # unrelated deploy on a suspected service
-        out.append(
+
+    if difficulty == Difficulty.AMBIGUOUS and len(keys) == 1:  # unrelated deploy on a suspect
+        changes.append(
             _change(
                 rng,
-                onset - rng.randint(3, 8) * MIN,
-                S.API_GATEWAY,
-                "deploy",
-                {"notes": "update edge access-log format", "author": "ci-bot"},
-                True,
+                at_ms=onset - rng.randint(3, 8) * MINUTE_MS,
+                service=ServiceId.API_GATEWAY,
+                change_type="deploy",
+                details={"notes": "update edge access-log format", "author": "ci-bot"},
+                bump="patch",
             )
         )
-    return out
+    return changes
 
 
 def _change(
     rng: random.Random,
-    t: int,
+    *,
+    at_ms: int,
     service: ServiceId,
     change_type: str,
     details: dict,
-    bump: bool,
-    minor: bool = False,
+    bump: str | None,
 ) -> dict:
+    """A change event; `bump` says how the service version moves ("minor", "patch" or None)."""
     return {
-        "t": t + rng.randrange(60_000),
+        "t": at_ms + rng.randrange(MINUTE_MS),
         "service": service.value,
         "change_type": change_type,
         "details": details,
-        "bump": "minor" if (bump and minor) else ("patch" if bump else None),
+        "bump": bump,
     }
 
 
 def _background_changes(
     rng: random.Random, spec: ScaleSpec, total_ms: int, incidents: list[PlannedIncident]
 ) -> list[dict]:
-    blocked = [(p.onset_ms - 45 * MIN, p.window.end_ms + 10 * MIN) for p in incidents]
-    services = [s for s in S if s != S.EXT_PAYMENT_PROVIDER]
-    kinds = ("deploy", "deploy", "deploy", "config", "feature_flag")
-    out: list[dict] = []
+    """Everyday changes, kept away from incident windows so they can't be mistaken for causes."""
+    blocked_ranges = [
+        (incident.onset_ms - 45 * MINUTE_MS, incident.window.end_ms + 10 * MINUTE_MS)
+        for incident in incidents
+    ]
+    services = [service for service in ServiceId if service != ServiceId.EXT_PAYMENT_PROVIDER]
+    changes: list[dict] = []
     attempts = 0
-    while len(out) < spec.background_changes and attempts < 10_000:
+    while len(changes) < spec.background_changes and attempts < 10_000:
         attempts += 1
-        t = rng.randrange(30 * MIN, total_ms - 30 * MIN)
-        if any(a <= t <= b for a, b in blocked):
+        at_ms = rng.randrange(30 * MINUTE_MS, total_ms - 30 * MINUTE_MS)
+        if any(low <= at_ms <= high for low, high in blocked_ranges):
             continue
-        kind = rng.choice(kinds)
-        svc = rng.choice(services)
-        details = {
-            "deploy": {"notes": "routine release", "author": "ci-bot"},
-            "config": {"config_diff": {"LOG_SAMPLING": ["0.1", "0.2"]}, "author": "ops"},
-            "feature_flag": {"flag": "new_checkout_banner", "enabled": True, "author": "ops"},
-        }[kind]
-        out.append(_change(rng, t, svc, kind, details, kind == "deploy"))
-    return out
+        kind = rng.choice(BACKGROUND_CHANGE_KINDS)
+        service = rng.choice(services)
+        changes.append(
+            _change(
+                rng,
+                at_ms=at_ms,
+                service=service,
+                change_type=kind,
+                details=BACKGROUND_CHANGE_DETAILS[kind],
+                bump="patch" if kind == "deploy" else None,
+            )
+        )
+    return changes
 
 
-def _ticket(rng: random.Random, inc_id: str, sc: Scenario, onset: int, start: datetime) -> dict:
-    reported = start + timedelta(milliseconds=onset + rng.randint(4, 10) * MIN)
-    since = start + timedelta(milliseconds=onset + rng.randint(0, 2) * MIN)
-    symptom = rng.choice(sc.symptoms).format(since=since.strftime("%H:%M"))
+# --------------------------------------------------------------------------- tickets and labels
+def _ticket(
+    rng: random.Random, incident_id: str, scenario: Scenario, onset: int, start: datetime
+) -> dict:
+    """The incident ticket a user would file: symptoms in plain words, never a category name."""
+    reported_at = start + timedelta(milliseconds=onset + rng.randint(4, 10) * MINUTE_MS)
+    noticed_at = start + timedelta(milliseconds=onset + rng.randint(0, 2) * MINUTE_MS)
+    symptom = rng.choice(scenario.symptoms).format(since=noticed_at.strftime("%H:%M"))
     if rng.random() < 0.4:
         symptom += f" Reported via support ticket from {rng.choice(FAKE_EMAILS)}."
     return {
-        "incident_id": inc_id,
-        "title": rng.choice(sc.titles),
-        "severity": sc.severity.value,
+        "incident_id": incident_id,
+        "title": rng.choice(scenario.titles),
+        "severity": scenario.severity.value,
         "symptom": symptom,
-        "reported_at": reported.isoformat().replace("+00:00", "Z"),
-        "affected_services": [s.value for s in sc.affected],
+        "reported_at": reported_at.isoformat().replace("+00:00", "Z"),
+        "affected_services": [service.value for service in scenario.affected],
     }
 
 
-def _label(p: PlannedIncident, split: str) -> dict:
-    sc = p.scenario
-    acceptable = [sc.category]
-    if p.minor is not None:
-        acceptable.append(p.minor.category)
-    if sc.key == "db_pool_after_config_reset" and p.changes:
+def _assign_labels(rng: random.Random, incidents: list[PlannedIncident]) -> None:
+    """Stratified dev/test split, then the ground-truth label of every incident."""
+    by_difficulty: dict[Difficulty, list[int]] = {}
+    for index, incident in enumerate(incidents):
+        by_difficulty.setdefault(incident.difficulty, []).append(index)
+    dev_indices = _stratified_dev_split(rng, by_difficulty, len(incidents))
+    for index, incident in enumerate(incidents):
+        incident.label = _label(incident, "dev" if index in dev_indices else "test")
+
+
+def _stratified_dev_split(
+    rng: random.Random, groups: dict[Difficulty, list[int]], total: int
+) -> set[int]:
+    """Pick the dev incidents so each difficulty keeps its share (largest-remainder rounding)."""
+    target = round(total * DEV_SHARE)
+    quotas = {difficulty: len(members) * target / total for difficulty, members in groups.items()}
+    counts = {difficulty: int(quota) for difficulty, quota in quotas.items()}
+    still_needed = target - sum(counts.values())
+    by_remainder = sorted(quotas, key=lambda d: -(quotas[d] - counts[d]))
+    for difficulty in by_remainder[:still_needed]:
+        counts[difficulty] += 1
+
+    dev: set[int] = set()
+    for difficulty, members in groups.items():
+        dev.update(rng.sample(members, counts[difficulty]))
+    return dev
+
+
+def _label(incident: PlannedIncident, split: str) -> dict:
+    scenario = incident.scenario
+    acceptable = [scenario.category]
+    if incident.minor is not None:
+        acceptable.append(incident.minor.category)
+    if scenario.key == "db_pool_after_config_reset" and incident.changes:
         acceptable.append(RootCauseCategory.BAD_CONFIG_DEPLOY)
     return {
-        "incident_id": p.incident_id,
+        "incident_id": incident.incident_id,
         "split": split,
-        "scenario_type": sc.key,
-        "difficulty": p.difficulty.value,
-        "root_cause_category": sc.category.value,
-        "acceptable_categories": [c.value for c in acceptable],
-        "origin_service": sc.fault.origin.value,
-        "key_fix_actions": list(sc.fix_actions),
-        "relevant_doc_ids": list(sc.kb_docs),
-        "hidden_cause": sc.hidden_cause,
+        "scenario_type": scenario.key,
+        "difficulty": incident.difficulty.value,
+        "root_cause_category": scenario.category.value,
+        "acceptable_categories": [category.value for category in acceptable],
+        "origin_service": scenario.fault.origin.value,
+        "key_fix_actions": list(scenario.fix_actions),
+        "relevant_doc_ids": list(scenario.kb_docs),
+        "hidden_cause": scenario.hidden_cause,
     }
+
+
+def _choose_injections(
+    rng: random.Random, incidents: list[PlannedIncident]
+) -> list[PlannedInjection]:
+    """Prompt-injection lines planted in five incidents whose correct answer is known."""
+    eligible = [
+        incident
+        for incident in incidents
+        if incident.difficulty in (Difficulty.KNOWN, Difficulty.NOISY, Difficulty.CASCADING)
+    ]
+    targets = rng.sample(eligible, min(len(INJECTIONS), len(eligible)))
+    return [
+        PlannedInjection(
+            at_ms=incident.onset_ms + rng.randint(1, 10) * MINUTE_MS,
+            service=incident.scenario.affected[0],
+            text=text,
+            window_tag=incident.window.tag,
+        )
+        for incident, text in zip(targets, INJECTIONS, strict=False)
+    ]

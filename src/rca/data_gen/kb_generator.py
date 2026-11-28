@@ -10,7 +10,7 @@ import random
 from dataclasses import dataclass
 from pathlib import Path
 
-from rca.taxonomy import RootCauseCategory as C
+from rca.taxonomy import RootCauseCategory
 
 
 @dataclass(frozen=True)
@@ -20,7 +20,7 @@ class Doc:
     title: str
     services: tuple[str, ...]
     error_codes: tuple[str, ...]
-    category: C | None
+    category: RootCauseCategory | None
     sections: tuple[tuple[str, str], ...]
 
 
@@ -37,7 +37,9 @@ def _pick(rng: random.Random, *options: str) -> str:
 
 
 def _known_issues(rng: random.Random) -> list[Doc]:
-    p = lambda *o: _pick(rng, *o)  # noqa: E731
+    def pick(*options: str) -> str:
+        return _pick(rng, *options)
+
     return [
         Doc(
             "KI-007",
@@ -45,11 +47,11 @@ def _known_issues(rng: random.Random) -> list[Doc]:
             "Payment DB connection pool exhausted after config reset",
             ("payment-service", "postgres-payments"),
             ("PAY-4012",),
-            C.DB_POOL_EXHAUSTION,
+            RootCauseCategory.DB_POOL_EXHAUSTION,
             (
                 (
                     "Symptoms",
-                    f'{p("Spike", "Sudden rise")} of PAY-4012 "Timeout acquiring DB '
+                    f'{pick("Spike", "Sudden rise")} of PAY-4012 "Timeout acquiring DB '
                     'connection" on payment-service; upstream ORD-5003 timeouts in '
                     "order-service and 502s at the gateway. Pool metrics show every "
                     "connection busy and a growing queue.",
@@ -79,7 +81,7 @@ def _known_issues(rng: random.Random) -> list[Doc]:
             "Payment DB pool held by long-running report queries",
             ("payment-service", "postgres-payments"),
             ("PAY-4012", "DB-2001"),
-            C.DB_POOL_EXHAUSTION,
+            RootCauseCategory.DB_POOL_EXHAUSTION,
             (
                 (
                     "Symptoms",
@@ -104,13 +106,13 @@ def _known_issues(rng: random.Random) -> list[Doc]:
             "Inventory cache timeouts from a hot Redis shard",
             ("inventory-service", "redis-cache"),
             ("INV-5031", "REDIS-2001"),
-            C.CACHE_TIMEOUT,
+            RootCauseCategory.CACHE_TIMEOUT,
             (
                 (
                     "Symptoms",
-                    f"INV-5031 cache read timeouts in inventory-service with REDIS-2001 "
-                    f"slow-command warnings on one redis node; cart pages {p('slow', 'sluggish')}, "
-                    "some checkouts fail with ORD-5003.",
+                    "INV-5031 cache read timeouts in inventory-service with REDIS-2001 "
+                    "slow-command warnings on one redis node; cart pages "
+                    f"{pick('slow', 'sluggish')}, some checkouts fail with ORD-5003.",
                 ),
                 (
                     "Root cause",
@@ -136,7 +138,7 @@ def _known_issues(rng: random.Random) -> list[Doc]:
             "Redis eviction storm after memory limit reached",
             ("redis-cache", "inventory-service", "auth-service"),
             ("INV-5031",),
-            C.CACHE_TIMEOUT,
+            RootCauseCategory.CACHE_TIMEOUT,
             (
                 ("Symptoms", "Cache misses jump, then INV-5031 timeouts while redis evicts keys."),
                 (
@@ -154,7 +156,7 @@ def _known_issues(rng: random.Random) -> list[Doc]:
             "Payment provider TLS handshake fails after certificate expiry",
             ("payment-service",),
             ("TLS-4950",),
-            C.TLS_CERT_EXPIRED,
+            RootCauseCategory.TLS_CERT_EXPIRED,
             (
                 (
                     "Symptoms",
@@ -180,7 +182,7 @@ def _known_issues(rng: random.Random) -> list[Doc]:
             "Order service fails when a release drops a required config key",
             ("order-service",),
             ("CFG-4001", "ORD-5001"),
-            C.BAD_CONFIG_DEPLOY,
+            RootCauseCategory.BAD_CONFIG_DEPLOY,
             (
                 (
                     "Symptoms",
@@ -207,7 +209,7 @@ def _known_issues(rng: random.Random) -> list[Doc]:
             "Order crash loop after feature flag removed without default",
             ("order-service",),
             ("CFG-4001",),
-            C.BAD_CONFIG_DEPLOY,
+            RootCauseCategory.BAD_CONFIG_DEPLOY,
             (
                 (
                     "Symptoms",
@@ -224,7 +226,7 @@ def _known_issues(rng: random.Random) -> list[Doc]:
             "Payment provider slow responses cause checkout timeouts",
             ("payment-service", "ext-payment-provider"),
             ("PAY-5041",),
-            C.THIRD_PARTY_TIMEOUT,
+            RootCauseCategory.THIRD_PARTY_TIMEOUT,
             (
                 (
                     "Symptoms",
@@ -253,7 +255,7 @@ def _known_issues(rng: random.Random) -> list[Doc]:
             "Notification consumer lag delays confirmation emails",
             ("notification-service", "kafka-broker"),
             ("NOTIF-4301",),
-            C.MQ_CONSUMER_LAG,
+            RootCauseCategory.MQ_CONSUMER_LAG,
             (
                 (
                     "Symptoms",
@@ -279,7 +281,7 @@ def _known_issues(rng: random.Random) -> list[Doc]:
             "Inventory service memory leak leads to OOM kills",
             ("inventory-service",),
             ("SYS-1370",),
-            C.MEMORY_LEAK_OOM,
+            RootCauseCategory.MEMORY_LEAK_OOM,
             (
                 (
                     "Symptoms",
@@ -305,7 +307,7 @@ def _known_issues(rng: random.Random) -> list[Doc]:
             "Inventory OOM during cache warm-up after scale-up",
             ("inventory-service",),
             ("SYS-1370",),
-            C.MEMORY_LEAK_OOM,
+            RootCauseCategory.MEMORY_LEAK_OOM,
             (
                 ("Symptoms", "New inventory pods are OOMKilled within a minute of starting."),
                 ("Root cause", "Warm-up loads the full catalogue into memory at once."),
@@ -319,7 +321,7 @@ def _known_issues(rng: random.Random) -> list[Doc]:
             "Payment provider rate limiting at peak traffic",
             ("payment-service", "ext-payment-provider"),
             ("PAY-4290",),
-            C.UPSTREAM_RATE_LIMIT,
+            RootCauseCategory.UPSTREAM_RATE_LIMIT,
             (
                 (
                     "Symptoms",
@@ -345,7 +347,7 @@ def _known_issues(rng: random.Random) -> list[Doc]:
             "401 spike after signing key rotation without overlap",
             ("auth-service", "api-gateway"),
             ("AUTH-4010", "GW-4011"),
-            C.AUTH_KEY_MISMATCH,
+            RootCauseCategory.AUTH_KEY_MISMATCH,
             (
                 (
                     "Symptoms",
@@ -370,7 +372,7 @@ def _known_issues(rng: random.Random) -> list[Doc]:
             "Gateway rejects tokens after key set cache goes stale",
             ("api-gateway", "auth-service"),
             ("GW-4011", "AUTH-4010"),
-            C.AUTH_KEY_MISMATCH,
+            RootCauseCategory.AUTH_KEY_MISMATCH,
             (
                 ("Symptoms", "401s only on some gateway nodes after a key change."),
                 ("Root cause", "Key set cached for 24 h on gateway nodes."),
@@ -389,7 +391,7 @@ def _runbooks(rng: random.Random) -> list[Doc]:
             "Runbook: payment database connection pool saturation",
             ("payment-service", "postgres-payments"),
             ("PAY-4012",),
-            C.DB_POOL_EXHAUSTION,
+            RootCauseCategory.DB_POOL_EXHAUSTION,
             (
                 ("Symptoms", "Pool wait errors (PAY-4012) and rising checkout latency."),
                 (
@@ -411,7 +413,7 @@ def _runbooks(rng: random.Random) -> list[Doc]:
             "Runbook: blocking schema migration on payments database",
             ("postgres-payments", "payment-service"),
             ("DB-5301", "PAY-5004"),
-            C.DB_MIGRATION_LOCK,
+            RootCauseCategory.DB_MIGRATION_LOCK,
             (
                 (
                     "Symptoms",
@@ -433,7 +435,7 @@ def _runbooks(rng: random.Random) -> list[Doc]:
             "Runbook: cache latency and hot keys",
             ("redis-cache", "inventory-service"),
             ("INV-5031", "REDIS-2001"),
-            C.CACHE_TIMEOUT,
+            RootCauseCategory.CACHE_TIMEOUT,
             (
                 ("Symptoms", "Cache timeouts in callers and slow-command warnings in redis."),
                 (
@@ -450,7 +452,7 @@ def _runbooks(rng: random.Random) -> list[Doc]:
             "Runbook: renewing outbound TLS client certificates",
             ("payment-service",),
             ("TLS-4950",),
-            C.TLS_CERT_EXPIRED,
+            RootCauseCategory.TLS_CERT_EXPIRED,
             (
                 ("Symptoms", "Handshake failures to an external partner."),
                 ("Root cause", "Check certificate expiry dates in the secrets store."),
@@ -468,7 +470,7 @@ def _runbooks(rng: random.Random) -> list[Doc]:
             "Runbook: consumer lag on order events",
             ("notification-service", "kafka-broker"),
             ("NOTIF-4301",),
-            C.MQ_CONSUMER_LAG,
+            RootCauseCategory.MQ_CONSUMER_LAG,
             (
                 ("Symptoms", "Lag warnings and delayed downstream effects such as emails."),
                 ("Root cause", "Check consumer group state, per-partition lag and stuck offsets."),
@@ -485,7 +487,7 @@ def _runbooks(rng: random.Random) -> list[Doc]:
             "Runbook: broker disk usage",
             ("kafka-broker", "order-service"),
             ("KAFKA-1001", "ORD-5110"),
-            C.DISK_FULL,
+            RootCauseCategory.DISK_FULL,
             (
                 (
                     "Symptoms",
@@ -510,7 +512,7 @@ def _runbooks(rng: random.Random) -> list[Doc]:
             "Runbook: DNS resolution failures inside the cluster",
             ("auth-service",),
             ("NET-5300",),
-            C.DNS_FAILURE,
+            RootCauseCategory.DNS_FAILURE,
             (
                 (
                     "Symptoms",
@@ -563,7 +565,7 @@ def _runbooks(rng: random.Random) -> list[Doc]:
             "Runbook: rotating token signing keys",
             ("auth-service", "api-gateway"),
             ("AUTH-4010",),
-            C.AUTH_KEY_MISMATCH,
+            RootCauseCategory.AUTH_KEY_MISMATCH,
             (
                 ("Symptoms", "Planned rotation of the JWT signing key."),
                 ("Root cause", "Tokens signed with the old key stay valid until they expire."),
@@ -581,7 +583,7 @@ def _runbooks(rng: random.Random) -> list[Doc]:
             "Runbook: throttling calls to the payment provider",
             ("payment-service",),
             ("PAY-4290",),
-            C.UPSTREAM_RATE_LIMIT,
+            RootCauseCategory.UPSTREAM_RATE_LIMIT,
             (
                 ("Symptoms", "Provider 429 responses."),
                 ("Root cause", "Check the provider limit and our current call rate."),
@@ -617,7 +619,7 @@ def _runbooks(rng: random.Random) -> list[Doc]:
 # (category, primary id, services, codes, title, past causes) -> postmortems
 _PM_SPECS = (
     (
-        C.DB_POOL_EXHAUSTION,
+        RootCauseCategory.DB_POOL_EXHAUSTION,
         "PM-2025-031",
         ("payment-service", "postgres-payments"),
         ("PAY-4012",),
@@ -630,7 +632,7 @@ _PM_SPECS = (
         ),
     ),
     (
-        C.BAD_CONFIG_DEPLOY,
+        RootCauseCategory.BAD_CONFIG_DEPLOY,
         "PM-2025-014",
         ("order-service",),
         ("CFG-4001",),
@@ -642,7 +644,7 @@ _PM_SPECS = (
         ),
     ),
     (
-        C.DISK_FULL,
+        RootCauseCategory.DISK_FULL,
         "PM-2025-022",
         ("kafka-broker", "order-service"),
         ("KAFKA-1001",),
@@ -654,7 +656,7 @@ _PM_SPECS = (
         ),
     ),
     (
-        C.MEMORY_LEAK_OOM,
+        RootCauseCategory.MEMORY_LEAK_OOM,
         "PM-2025-008",
         ("inventory-service",),
         ("SYS-1370",),
@@ -666,7 +668,7 @@ _PM_SPECS = (
         ),
     ),
     (
-        C.AUTH_KEY_MISMATCH,
+        RootCauseCategory.AUTH_KEY_MISMATCH,
         "PM-2025-017",
         ("auth-service", "api-gateway"),
         ("AUTH-4010",),
@@ -678,7 +680,7 @@ _PM_SPECS = (
         ),
     ),
     (
-        C.DB_MIGRATION_LOCK,
+        RootCauseCategory.DB_MIGRATION_LOCK,
         "PM-2025-040",
         ("postgres-payments", "payment-service"),
         ("DB-5301",),

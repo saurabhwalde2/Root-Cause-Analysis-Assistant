@@ -9,6 +9,7 @@ import hashlib
 import hmac
 import re
 from collections import Counter
+from functools import partial
 from typing import Any
 
 PLACEHOLDER = re.compile(r"<[A-Z]+_[0-9a-f]{6}>")
@@ -59,81 +60,104 @@ def _ip_context_ok(text: str, start: int, value: str) -> bool:
     return bool(_IP_KEY_BEFORE.search(text[max(0, start - 12) : start]))
 
 
-def _luhn_ok(digits: str) -> bool:
+def _passes_luhn(digits: str) -> bool:
+    """The checksum every real card number satisfies."""
     total = 0
-    for i, ch in enumerate(reversed(digits)):
-        n = int(ch)
-        if i % 2 == 1:
-            n *= 2
-            if n > 9:
-                n -= 9
-        total += n
+    for position, char in enumerate(reversed(digits)):
+        digit = int(char)
+        if position % 2 == 1:
+            digit *= 2
+            if digit > 9:
+                digit -= 9
+        total += digit
     return total % 10 == 0
 
 
-def _tag(label: str, value: str, secret: bytes) -> str:
+def _looks_like_card(value: str) -> bool:
+    digits = re.sub(r"\D", "", value)
+    if digits == value:  # one unbroken run: must be a real card length (not epoch millis)
+        right_length = len(digits) in (15, 16)
+    else:
+        right_length = 13 <= len(digits) <= 19
+    return right_length and _passes_luhn(digits)
+
+
+def _placeholder(label: str, value: str, secret: bytes) -> str:
     digest = hmac.new(secret, f"{label}:{value}".encode(), hashlib.sha256).hexdigest()
     return f"<{label}_{digest[:6]}>"
 
 
 def _protected_spans(text: str) -> list[tuple[int, int]]:
-    return [m.span() for m in _PROTECTED.finditer(text)]
+    return [match.span() for match in _PROTECTED.finditer(text)]
 
 
 def _overlaps(span: tuple[int, int], protected: list[tuple[int, int]]) -> bool:
-    a, b = span
-    return any(a < pb and pa < b for pa, pb in protected)
+    start, end = span
+    return any(start < p_end and p_start < end for p_start, p_end in protected)
 
 
 def mask_text(text: str, secret: bytes) -> tuple[str, Counter[str]]:
     """Return `text` with PII replaced by keyed-hash placeholders, and counts per label."""
     counts: Counter[str] = Counter()
     for label, pattern in PATTERNS:
-        protected = _protected_spans(text)
-
-        def repl(
-            m: re.Match[str], label: str = label, protected: list = protected, src: str = text
-        ) -> str:
-            value = m.group()
-            if _overlaps(m.span(), protected):
-                return value
-            if label == "CARD":
-                digits = re.sub(r"\D", "", value)
-                # Unseparated runs must be a real card length; 13-digit epoch-ms values aren't.
-                ok_len = 13 <= len(digits) <= 19 if digits != value else len(digits) in (15, 16)
-                if not (ok_len and _luhn_ok(digits)):
-                    return value
-                value = digits
-            if label == "IP" and not _ip_context_ok(src, m.start(), value):
-                return value
-            counts[label] += 1
-            return _tag(label, value.strip(), secret)
-
-        text = pattern.sub(repl, text)
+        if pattern.search(text) is None:  # most lines hold no PII: skip the expensive work
+            continue
+        replace = partial(
+            _replacement,
+            label=label,
+            source=text,
+            protected=_protected_spans(text),
+            secret=secret,
+            counts=counts,
+        )
+        text = pattern.sub(replace, text)
     return text, counts
 
 
+def _replacement(
+    match: re.Match[str],
+    *,
+    label: str,
+    source: str,
+    protected: list[tuple[int, int]],
+    secret: bytes,
+    counts: Counter[str],
+) -> str:
+    """What one pattern match becomes: a placeholder, or the original text if it isn't PII."""
+    value = match.group()
+    if _overlaps(match.span(), protected):
+        return value
+    if label == "CARD":
+        if not _looks_like_card(value):
+            return value
+        value = re.sub(r"\D", "", value)
+    if label == "IP" and not _ip_context_ok(source, match.start(), value):
+        return value
+    counts[label] += 1
+    return _placeholder(label, value.strip(), secret)
+
+
 def mask_json(value: Any, secret: bytes) -> tuple[Any, Counter[str]]:
-    """Mask every string inside a JSON-like structure (dicts, lists, scalars)."""
+    """Mask every string inside a JSON-like structure; `user_id` values become pseudonyms."""
     counts: Counter[str] = Counter()
     if isinstance(value, str):
         return mask_text(value, secret)
     if isinstance(value, dict):
-        out = {}
-        for k, v in value.items():
-            if k == "user_id" and isinstance(v, str):
-                out[k] = pseudonymize_user(v, secret)
+        masked_dict = {}
+        for key, item in value.items():
+            if key == "user_id" and isinstance(item, str):
+                masked_dict[key] = pseudonymize_user(item, secret)
                 continue
-            out[k], c = mask_json(v, secret)
-            counts += c
-        return out, counts
+            masked_dict[key], item_counts = mask_json(item, secret)
+            counts += item_counts
+        return masked_dict, counts
     if isinstance(value, list):
-        items = []
-        for v in value:
-            masked, c = mask_json(v, secret)
-            items.append(masked)
-            counts += c
-        return items, counts
+        masked_list = []
+        for item in value:
+            masked_item, item_counts = mask_json(item, secret)
+            masked_list.append(masked_item)
+            counts += item_counts
+        return masked_list, counts
     return value, counts
 
 

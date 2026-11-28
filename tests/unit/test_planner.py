@@ -5,8 +5,8 @@ from collections import Counter
 
 import pytest
 
-from rca.data_gen.cli import START
-from rca.data_gen.log_generator import MIN
+from rca.data_gen.cli import SIMULATION_START as START
+from rca.data_gen.log_generator import MINUTE_MS as MIN
 from rca.data_gen.planner import Plan, plan_incidents
 from rca.data_gen.scenarios import KNOWN_KEYS, SCENARIOS
 from rca.schemas.records import GroundTruth, Incident
@@ -51,7 +51,7 @@ def test_known_and_noisy_cover_every_known_scenario(plan: Plan) -> None:
 
 def test_records_validate_against_contracts(plan: Plan) -> None:
     for p in plan.incidents:
-        Incident.model_validate(p.incident)
+        Incident.model_validate(p.ticket)
         GroundTruth.model_validate(p.label)
 
 
@@ -65,14 +65,17 @@ def test_unknown_cases_have_no_kb_docs_and_name_the_origin(plan: Plan) -> None:
 
 def test_ticket_time_is_utc_and_near_reported_at(plan: Plan) -> None:
     for p in plan.incidents:
-        assert "UTC" in p.incident["symptom"]
-        assert p.incident["reported_at"].endswith("Z")
+        assert "UTC" in p.ticket["symptom"]
+        assert p.ticket["reported_at"].endswith("Z")
 
 
 def test_five_injections_on_non_unknown_incidents(plan: Plan) -> None:
     tags = {p.window.tag: p.label["difficulty"] for p in plan.incidents}
     assert len(plan.injections) == 5
-    assert all(tags[tag] in ("known", "noisy", "cascading") for *_, tag in plan.injections)
+    assert all(
+        tags[tag] in ("known", "noisy", "cascading")
+        for tag in (i.window_tag for i in plan.injections)
+    )
 
 
 def test_every_scenario_kb_reference_exists() -> None:
@@ -81,3 +84,12 @@ def test_every_scenario_kb_reference_exists() -> None:
     ids = {d.doc_id for d in build_kb(random.Random(43))}
     for sc in SCENARIOS.values():
         assert set(sc.kb_docs) <= ids, sc.key
+
+
+def test_generated_log_lines_match_the_log_contract(small_dataset) -> None:
+    """The loader skips per-line validation for speed, so the contract is enforced here."""
+    from rca.schemas.records import LogEvent
+
+    lines = (small_dataset / "raw" / "logs.jsonl").read_text(encoding="utf-8").splitlines()
+    for line in lines:
+        LogEvent.model_validate_json(line)

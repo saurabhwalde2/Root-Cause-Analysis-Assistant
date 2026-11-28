@@ -4,7 +4,6 @@ Values in .env override config/rca.env; real environment variables override both
 """
 
 from functools import lru_cache
-from pathlib import Path
 
 from psycopg.conninfo import make_conninfo
 from pydantic import SecretStr
@@ -122,6 +121,3 @@ class Settings(BaseSettings):
 def get_settings() -> Settings:
     """Return the process-wide settings (read once)."""
     return Settings()
-
-
-REPO_ROOT = Path(__file__).resolve().parents[2]

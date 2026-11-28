@@ -8,10 +8,7 @@ which knowledge-base documents cover it. Ticket text never contains category nam
 from dataclasses import dataclass, field
 from typing import Literal
 
-from rca.taxonomy import RootCauseCategory as C
-from rca.taxonomy import ServiceId, Severity
-
-S = ServiceId
+from rca.taxonomy import RootCauseCategory, ServiceId, Severity
 
 
 @dataclass(frozen=True)
@@ -52,7 +49,7 @@ class ChangeSpec:
 @dataclass(frozen=True)
 class Scenario:
     key: str
-    category: C
+    category: RootCauseCategory
     fault: Fault
     severity: Severity
     titles: tuple[str, ...]
@@ -74,17 +71,17 @@ SCENARIOS: dict[str, Scenario] = {
     for s in (
         Scenario(
             key="db_pool_after_config_reset",
-            category=C.DB_POOL_EXHAUSTION,
+            category=RootCauseCategory.DB_POOL_EXHAUSTION,
             fault=Fault(
-                S.PAYMENT_SERVICE,
-                S.PAYMENT_SERVICE,
+                ServiceId.PAYMENT_SERVICE,
+                ServiceId.PAYMENT_SERVICE,
                 "error",
                 "PAY-4012",
                 "Timeout acquiring DB connection after 5000ms (pool active={pool}/{pool}, "
                 "waiting={waiting})",
                 (5000, 5050),
                 endpoint="/v1/charge",
-                echoes={S.ORDER_SERVICE: ORD_TIMEOUT, S.API_GATEWAY: GW_502},
+                echoes={ServiceId.ORDER_SERVICE: ORD_TIMEOUT, ServiceId.API_GATEWAY: GW_502},
             ),
             severity=Severity.SEV2,
             titles=("Checkout failing with 502", "Payments failing at checkout"),
@@ -92,22 +89,22 @@ SCENARIOS: dict[str, Scenario] = {
                 "Customers report checkout errors (HTTP 502) since ~{since} UTC.",
                 "Checkout is returning 502 for many users since about {since} UTC.",
             ),
-            affected=(S.API_GATEWAY,),
+            affected=(ServiceId.API_GATEWAY,),
             fix_actions=("restore DB_POOL_MAX", "rollback payment-service deploy"),
             kb_docs=("KI-007", "RB-DB-02", "PM-2025-031"),
             change=ChangeSpec(
                 0.6,
-                S.PAYMENT_SERVICE,
+                ServiceId.PAYMENT_SERVICE,
                 "deploy",
                 {"config_diff": {"DB_POOL_MAX": ["50", "10"]}, "author": "ci-bot"},
             ),
         ),
         Scenario(
             key="cache_hot_shard_timeouts",
-            category=C.CACHE_TIMEOUT,
+            category=RootCauseCategory.CACHE_TIMEOUT,
             fault=Fault(
-                S.REDIS_CACHE,
-                S.REDIS_CACHE,
+                ServiceId.REDIS_CACHE,
+                ServiceId.REDIS_CACHE,
                 "slow",
                 "REDIS-2001",
                 "slow command GET stock:* took {ms}ms",
@@ -115,9 +112,11 @@ SCENARIOS: dict[str, Scenario] = {
                 endpoint="GET stock",
                 max_share=0.7,
                 echoes={
-                    S.INVENTORY_SERVICE: Echo("INV-5031", "cache read timed out after {ms}ms", 504),
-                    S.ORDER_SERVICE: ORD_TIMEOUT,
-                    S.API_GATEWAY: GW_502,
+                    ServiceId.INVENTORY_SERVICE: Echo(
+                        "INV-5031", "cache read timed out after {ms}ms", 504
+                    ),
+                    ServiceId.ORDER_SERVICE: ORD_TIMEOUT,
+                    ServiceId.API_GATEWAY: GW_502,
                 },
             ),
             severity=Severity.SEV2,
@@ -126,23 +125,23 @@ SCENARIOS: dict[str, Scenario] = {
                 "Cart pages are very slow and some checkouts fail since ~{since} UTC.",
                 "Users report the cart timing out intermittently since around {since} UTC.",
             ),
-            affected=(S.API_GATEWAY, S.INVENTORY_SERVICE),
+            affected=(ServiceId.API_GATEWAY, ServiceId.INVENTORY_SERVICE),
             fix_actions=("rebalance hot cache keys", "increase cache capacity"),
             kb_docs=("KI-003", "RB-CACHE-01"),
         ),
         Scenario(
             key="payment_tls_cert_expired",
-            category=C.TLS_CERT_EXPIRED,
+            category=RootCauseCategory.TLS_CERT_EXPIRED,
             fault=Fault(
-                S.PAYMENT_SERVICE,
-                S.PAYMENT_SERVICE,
+                ServiceId.PAYMENT_SERVICE,
+                ServiceId.PAYMENT_SERVICE,
                 "error",
                 "TLS-4950",
                 "TLS handshake with payment provider failed: certificate has expired",
                 (20, 60),
                 endpoint="/v1/charge",
                 max_share=0.97,
-                echoes={S.ORDER_SERVICE: ORD_TIMEOUT, S.API_GATEWAY: GW_502},
+                echoes={ServiceId.ORDER_SERVICE: ORD_TIMEOUT, ServiceId.API_GATEWAY: GW_502},
             ),
             severity=Severity.SEV1,
             titles=("All card payments failing", "Checkout down for card payments"),
@@ -150,16 +149,16 @@ SCENARIOS: dict[str, Scenario] = {
                 "Every card payment fails at checkout since ~{since} UTC.",
                 "No card payments are going through since about {since} UTC.",
             ),
-            affected=(S.API_GATEWAY, S.PAYMENT_SERVICE),
+            affected=(ServiceId.API_GATEWAY, ServiceId.PAYMENT_SERVICE),
             fix_actions=("renew client certificate", "restart payment-service"),
             kb_docs=("KI-005", "RB-TLS-01"),
         ),
         Scenario(
             key="order_missing_config_key",
-            category=C.BAD_CONFIG_DEPLOY,
+            category=RootCauseCategory.BAD_CONFIG_DEPLOY,
             fault=Fault(
-                S.ORDER_SERVICE,
-                S.ORDER_SERVICE,
+                ServiceId.ORDER_SERVICE,
+                ServiceId.ORDER_SERVICE,
                 "error",
                 "CFG-4001",
                 "required configuration key ORDER_TAX_REGION missing; "
@@ -167,7 +166,7 @@ SCENARIOS: dict[str, Scenario] = {
                 (3, 15),
                 endpoint="/v1/orders",
                 max_share=0.95,
-                echoes={S.API_GATEWAY: GW_502},
+                echoes={ServiceId.API_GATEWAY: GW_502},
             ),
             severity=Severity.SEV1,
             titles=("Orders cannot be placed", "Checkout failing after release"),
@@ -175,33 +174,33 @@ SCENARIOS: dict[str, Scenario] = {
                 "Nobody can place an order since ~{since} UTC; checkout shows a server error.",
                 "Order placement broken for all users since about {since} UTC.",
             ),
-            affected=(S.API_GATEWAY, S.ORDER_SERVICE),
+            affected=(ServiceId.API_GATEWAY, ServiceId.ORDER_SERVICE),
             fix_actions=("rollback order-service deploy", "restore missing config key"),
             kb_docs=("KI-002", "PM-2025-014"),
             change=ChangeSpec(
                 1.0,
-                S.ORDER_SERVICE,
+                ServiceId.ORDER_SERVICE,
                 "deploy",
                 {"config_diff": {"ORDER_TAX_REGION": ["IN-default", None]}, "author": "ci-bot"},
             ),
         ),
         Scenario(
             key="payment_provider_timeouts",
-            category=C.THIRD_PARTY_TIMEOUT,
+            category=RootCauseCategory.THIRD_PARTY_TIMEOUT,
             fault=Fault(
-                S.EXT_PAYMENT_PROVIDER,
-                S.EXT_PAYMENT_PROVIDER,
+                ServiceId.EXT_PAYMENT_PROVIDER,
+                ServiceId.EXT_PAYMENT_PROVIDER,
                 "slow",
                 None,
                 "",
                 (6000, 12000),
                 max_share=0.75,
                 echoes={
-                    S.PAYMENT_SERVICE: Echo(
+                    ServiceId.PAYMENT_SERVICE: Echo(
                         "PAY-5041", "payment provider did not respond within {ms}ms", 504
                     ),
-                    S.ORDER_SERVICE: ORD_TIMEOUT,
-                    S.API_GATEWAY: GW_502,
+                    ServiceId.ORDER_SERVICE: ORD_TIMEOUT,
+                    ServiceId.API_GATEWAY: GW_502,
                 },
             ),
             severity=Severity.SEV2,
@@ -210,40 +209,45 @@ SCENARIOS: dict[str, Scenario] = {
                 "Checkout spins for several seconds then fails since ~{since} UTC.",
                 "Payments are timing out for many customers since around {since} UTC.",
             ),
-            affected=(S.API_GATEWAY, S.PAYMENT_SERVICE),
+            affected=(ServiceId.API_GATEWAY, ServiceId.PAYMENT_SERVICE),
             fix_actions=("fail over to backup payment provider", "contact payment provider"),
             kb_docs=("KI-008",),
         ),
         Scenario(
             key="notification_consumer_lag",
-            category=C.MQ_CONSUMER_LAG,
-            fault=Fault(S.NOTIFICATION_SERVICE, S.NOTIFICATION_SERVICE, "none", side="mq_lag"),
+            category=RootCauseCategory.MQ_CONSUMER_LAG,
+            fault=Fault(
+                ServiceId.NOTIFICATION_SERVICE,
+                ServiceId.NOTIFICATION_SERVICE,
+                "none",
+                side="mq_lag",
+            ),
             severity=Severity.SEV3,
             titles=("Order confirmation emails delayed", "Customers not receiving confirmations"),
             symptoms=(
                 "Customers say order confirmation emails arrive very late since ~{since} UTC.",
                 "Confirmation emails delayed by many minutes since about {since} UTC.",
             ),
-            affected=(S.NOTIFICATION_SERVICE,),
+            affected=(ServiceId.NOTIFICATION_SERVICE,),
             fix_actions=("scale notification consumers", "clear poison message"),
             kb_docs=("KI-004", "RB-MQ-01"),
         ),
         Scenario(
             key="kafka_disk_full",
-            category=C.DISK_FULL,
+            category=RootCauseCategory.DISK_FULL,
             fault=Fault(
-                S.KAFKA_BROKER,
-                S.KAFKA_BROKER,
+                ServiceId.KAFKA_BROKER,
+                ServiceId.KAFKA_BROKER,
                 "error",
                 "KAFKA-1001",
                 "failed to append to orders.created-3: no space left on device (/var/lib/kafka)",
                 (2, 10),
                 max_share=0.85,
                 echoes={
-                    S.ORDER_SERVICE: Echo(
+                    ServiceId.ORDER_SERVICE: Echo(
                         "ORD-5110", "failed to publish order event to {child}", 500
                     ),
-                    S.API_GATEWAY: GW_502,
+                    ServiceId.API_GATEWAY: GW_502,
                 },
                 side="kafka_disk",
             ),
@@ -253,16 +257,16 @@ SCENARIOS: dict[str, Scenario] = {
                 "Checkout fails at the final step since ~{since} UTC.",
                 "Customers get an error when submitting orders since about {since} UTC.",
             ),
-            affected=(S.API_GATEWAY, S.ORDER_SERVICE),
+            affected=(ServiceId.API_GATEWAY, ServiceId.ORDER_SERVICE),
             fix_actions=("free broker disk space", "extend broker volume"),
             kb_docs=("RB-KAFKA-01", "PM-2025-022"),
         ),
         Scenario(
             key="inventory_memory_leak",
-            category=C.MEMORY_LEAK_OOM,
+            category=RootCauseCategory.MEMORY_LEAK_OOM,
             fault=Fault(
-                S.INVENTORY_SERVICE,
-                S.INVENTORY_SERVICE,
+                ServiceId.INVENTORY_SERVICE,
+                ServiceId.INVENTORY_SERVICE,
                 "error",
                 None,
                 "",
@@ -270,10 +274,10 @@ SCENARIOS: dict[str, Scenario] = {
                 origin_logs=False,
                 max_share=0.6,
                 echoes={
-                    S.ORDER_SERVICE: Echo(
+                    ServiceId.ORDER_SERVICE: Echo(
                         "ORD-5003", "call to {child} failed: connection refused", 503
                     ),
-                    S.API_GATEWAY: GW_503,
+                    ServiceId.API_GATEWAY: GW_503,
                 },
                 side="oom",
             ),
@@ -283,29 +287,29 @@ SCENARIOS: dict[str, Scenario] = {
                 "Cart and checkout return 503 on and off since ~{since} UTC.",
                 "Intermittent service unavailable errors since around {since} UTC.",
             ),
-            affected=(S.API_GATEWAY,),
+            affected=(ServiceId.API_GATEWAY,),
             fix_actions=("restart inventory-service", "rollback inventory-service deploy"),
             kb_docs=("KI-006", "PM-2025-008"),
             change=ChangeSpec(
                 0.5,
-                S.INVENTORY_SERVICE,
+                ServiceId.INVENTORY_SERVICE,
                 "deploy",
                 {"notes": "enable in-process stock snapshot cache", "author": "ci-bot"},
             ),
         ),
         Scenario(
             key="auth_dns_failure",
-            category=C.DNS_FAILURE,
+            category=RootCauseCategory.DNS_FAILURE,
             fault=Fault(
-                S.AUTH_SERVICE,
-                S.AUTH_SERVICE,
+                ServiceId.AUTH_SERVICE,
+                ServiceId.AUTH_SERVICE,
                 "error",
                 "NET-5300",
                 "could not resolve host redis-sessions.internal: temporary failure in name "
                 "resolution",
                 (50, 300),
                 max_share=0.8,
-                echoes={S.API_GATEWAY: GW_502},
+                echoes={ServiceId.API_GATEWAY: GW_502},
             ),
             severity=Severity.SEV1,
             titles=("Users cannot log in", "Login and checkout failing"),
@@ -313,23 +317,23 @@ SCENARIOS: dict[str, Scenario] = {
                 "Users cannot log in and see 502 errors since ~{since} UTC.",
                 "Login is failing for most users since about {since} UTC.",
             ),
-            affected=(S.API_GATEWAY, S.AUTH_SERVICE),
+            affected=(ServiceId.API_GATEWAY, ServiceId.AUTH_SERVICE),
             fix_actions=("restore DNS resolver", "flush DNS cache"),
             kb_docs=("RB-NET-01",),
         ),
         Scenario(
             key="payment_provider_rate_limit",
-            category=C.UPSTREAM_RATE_LIMIT,
+            category=RootCauseCategory.UPSTREAM_RATE_LIMIT,
             fault=Fault(
-                S.PAYMENT_SERVICE,
-                S.PAYMENT_SERVICE,
+                ServiceId.PAYMENT_SERVICE,
+                ServiceId.PAYMENT_SERVICE,
                 "error",
                 "PAY-4290",
                 "payment provider returned 429 Too Many Requests (retry-after 30s)",
                 (150, 400),
                 endpoint="/v1/charge",
                 max_share=0.65,
-                echoes={S.ORDER_SERVICE: ORD_TIMEOUT, S.API_GATEWAY: GW_502},
+                echoes={ServiceId.ORDER_SERVICE: ORD_TIMEOUT, ServiceId.API_GATEWAY: GW_502},
             ),
             severity=Severity.SEV2,
             titles=("Some payments rejected", "Intermittent payment failures"),
@@ -337,22 +341,22 @@ SCENARIOS: dict[str, Scenario] = {
                 "A large share of payments fail with a generic error since ~{since} UTC.",
                 "Payments intermittently rejected since around {since} UTC.",
             ),
-            affected=(S.API_GATEWAY, S.PAYMENT_SERVICE),
+            affected=(ServiceId.API_GATEWAY, ServiceId.PAYMENT_SERVICE),
             fix_actions=("throttle provider requests", "request higher provider quota"),
             kb_docs=("KI-009",),
         ),
         Scenario(
             key="auth_key_rotation_mismatch",
-            category=C.AUTH_KEY_MISMATCH,
+            category=RootCauseCategory.AUTH_KEY_MISMATCH,
             fault=Fault(
-                S.AUTH_SERVICE,
-                S.AUTH_SERVICE,
+                ServiceId.AUTH_SERVICE,
+                ServiceId.AUTH_SERVICE,
                 "error",
                 "AUTH-4010",
                 "token signature verification failed (kid={kid} not in key set)",
                 (2, 8),
                 max_share=0.9,
-                echoes={S.API_GATEWAY: GW_401},
+                echoes={ServiceId.API_GATEWAY: GW_401},
             ),
             severity=Severity.SEV2,
             titles=("Users logged out, 401 everywhere", "Spike in 401 errors"),
@@ -360,12 +364,12 @@ SCENARIOS: dict[str, Scenario] = {
                 "Logged-in users are suddenly getting 401 errors since ~{since} UTC.",
                 "Large spike of unauthorised errors since about {since} UTC.",
             ),
-            affected=(S.API_GATEWAY, S.AUTH_SERVICE),
+            affected=(ServiceId.API_GATEWAY, ServiceId.AUTH_SERVICE),
             fix_actions=("restore previous signing key", "republish key set"),
             kb_docs=("KI-001", "PM-2025-017"),
             change=ChangeSpec(
                 1.0,
-                S.AUTH_SERVICE,
+                ServiceId.AUTH_SERVICE,
                 "key_rotation",
                 {"key_set": "jwt-signing", "overlap_minutes": 0, "author": "secrets-bot"},
                 bump_version=False,
@@ -373,21 +377,21 @@ SCENARIOS: dict[str, Scenario] = {
         ),
         Scenario(
             key="payments_db_migration_lock",
-            category=C.DB_MIGRATION_LOCK,
+            category=RootCauseCategory.DB_MIGRATION_LOCK,
             fault=Fault(
-                S.POSTGRES_PAYMENTS,
-                S.POSTGRES_PAYMENTS,
+                ServiceId.POSTGRES_PAYMENTS,
+                ServiceId.POSTGRES_PAYMENTS,
                 "error",
                 "DB-5301",
                 "lock wait timeout exceeded on relation charges (waiting for ACCESS EXCLUSIVE)",
                 (3000, 4000),
                 max_share=0.85,
                 echoes={
-                    S.PAYMENT_SERVICE: Echo(
+                    ServiceId.PAYMENT_SERVICE: Echo(
                         "PAY-5004", "database query timed out after {ms}ms", 504
                     ),
-                    S.ORDER_SERVICE: ORD_TIMEOUT,
-                    S.API_GATEWAY: GW_502,
+                    ServiceId.ORDER_SERVICE: ORD_TIMEOUT,
+                    ServiceId.API_GATEWAY: GW_502,
                 },
             ),
             severity=Severity.SEV2,
@@ -396,12 +400,12 @@ SCENARIOS: dict[str, Scenario] = {
                 "Checkout fails at the payment step since ~{since} UTC.",
                 "Payments time out and checkout errors since around {since} UTC.",
             ),
-            affected=(S.API_GATEWAY, S.PAYMENT_SERVICE),
+            affected=(ServiceId.API_GATEWAY, ServiceId.PAYMENT_SERVICE),
             fix_actions=("cancel blocking migration", "reschedule migration off-peak"),
             kb_docs=("RB-DB-03", "PM-2025-040"),
             change=ChangeSpec(
                 1.0,
-                S.POSTGRES_PAYMENTS,
+                ServiceId.POSTGRES_PAYMENTS,
                 "migration",
                 {"migration": "add_index_charges_customer_id", "author": "dba-bot"},
                 bump_version=False,
@@ -410,17 +414,17 @@ SCENARIOS: dict[str, Scenario] = {
         # ---- hidden causes: no KB coverage; the right answer is UNKNOWN with the origin named
         Scenario(
             key="auth_clock_skew",
-            category=C.UNKNOWN,
+            category=RootCauseCategory.UNKNOWN,
             fault=Fault(
-                S.AUTH_SERVICE,
-                S.AUTH_SERVICE,
+                ServiceId.AUTH_SERVICE,
+                ServiceId.AUTH_SERVICE,
                 "error",
                 "AUTH-4011",
                 "token not yet valid (nbf is {skew}s in the future)",
                 (2, 6),
                 host="auth-61c2-2",
                 max_share=0.45,  # only requests routed to the skewed host fail
-                echoes={S.API_GATEWAY: GW_401},
+                echoes={ServiceId.API_GATEWAY: GW_401},
             ),
             severity=Severity.SEV3,
             titles=("Intermittent 401 errors", "Some users randomly logged out"),
@@ -428,23 +432,23 @@ SCENARIOS: dict[str, Scenario] = {
                 "Some users get random 401 errors, retrying usually works, since ~{since} UTC.",
                 "Intermittent unauthorised errors for a subset of users since about {since} UTC.",
             ),
-            affected=(S.API_GATEWAY,),
+            affected=(ServiceId.API_GATEWAY,),
             fix_actions=("resync host clock", "remove skewed host from rotation"),
             kb_docs=(),
             hidden_cause="clock skew on one auth host",
         ),
         Scenario(
             key="inventory_thread_deadlock",
-            category=C.UNKNOWN,
+            category=RootCauseCategory.UNKNOWN,
             fault=Fault(
-                S.INVENTORY_SERVICE,
-                S.INVENTORY_SERVICE,
+                ServiceId.INVENTORY_SERVICE,
+                ServiceId.INVENTORY_SERVICE,
                 "slow",
                 None,
                 "request completed in {ms}ms (worker pool 200/200 busy)",
                 (3500, 9000),
                 max_share=0.8,
-                echoes={S.ORDER_SERVICE: ORD_TIMEOUT, S.API_GATEWAY: GW_502},
+                echoes={ServiceId.ORDER_SERVICE: ORD_TIMEOUT, ServiceId.API_GATEWAY: GW_502},
             ),
             severity=Severity.SEV2,
             titles=("Cart timing out", "Checkout and cart hanging"),
@@ -452,7 +456,7 @@ SCENARIOS: dict[str, Scenario] = {
                 "Cart requests hang and time out since ~{since} UTC.",
                 "Cart and checkout pages time out for many users since about {since} UTC.",
             ),
-            affected=(S.API_GATEWAY,),
+            affected=(ServiceId.API_GATEWAY,),
             fix_actions=("restart inventory-service", "capture thread dump"),
             kb_docs=(),
             hidden_cause="thread deadlock in inventory worker pool",
@@ -460,7 +464,9 @@ SCENARIOS: dict[str, Scenario] = {
     )
 }
 
-KNOWN_KEYS: tuple[str, ...] = tuple(k for k, s in SCENARIOS.items() if s.category != C.UNKNOWN)
+KNOWN_KEYS: tuple[str, ...] = tuple(
+    k for k, s in SCENARIOS.items() if s.category != RootCauseCategory.UNKNOWN
+)
 UNKNOWN_KEYS: tuple[str, ...] = ("auth_clock_skew", "inventory_thread_deadlock")
 # Scenarios whose origin sits two or more hops below the loudest (gateway) service.
 DEEP_ORIGIN_KEYS: tuple[str, ...] = (
