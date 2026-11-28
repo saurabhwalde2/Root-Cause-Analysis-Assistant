@@ -1,0 +1,28 @@
+"""The root-cause report returned to the engineer."""
+
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+from rca.schemas.findings import Hypothesis
+from rca.taxonomy import RootCauseCategory, ServiceId
+
+
+class FixStep(BaseModel):
+    order: int
+    action: str = Field(max_length=300)
+    risk: Literal["low", "medium", "high"]
+
+
+class RootCauseReport(BaseModel):
+    root_cause_category: RootCauseCategory
+    origin_service: ServiceId | None
+    summary: str = Field(max_length=600)
+    reasoning_steps: list[str] = Field(min_length=1, max_length=6)
+    confidence: float = Field(ge=0, le=1)
+    evidence_refs: list[str] = Field(default_factory=list)
+    alternative_hypotheses: list[Hypothesis] = Field(default_factory=list, max_length=2)
+    recommended_fix: list[FixStep] = Field(default_factory=list, max_length=6)
+    verification_steps: list[str] = Field(default_factory=list, max_length=5)
+    escalate_to: str | None = None
+    deterministic: bool = False  # True when produced without the LLM
