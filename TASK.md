@@ -1,6 +1,6 @@
 # TASK.md
 
-Current phase: **D3 Integration** · Status: graph, verifier, service and API done; UI check, error matrix, Docker and docs left · Last updated: 2026-11-28
+Current phase: **D3 Integration** · Status: graph, verifier, service, API and UI done; readability refactor done; error matrix and Docker api/ui/test left · Last updated: 2026-11-28
 
 ## D1: Foundations
 
@@ -16,10 +16,10 @@ Current phase: **D3 Integration** · Status: graph, verifier, service and API do
 
 | Question | Owner | Answer | Source |
 |---|---|---|---|
-| Stable Flash-Lite / Flash IDs available to this project | owner | | AI Studio |
+| Stable Flash-Lite / Flash IDs available to this project | owner | `gemini-3.5-flash-lite` (default) and `gemini-3.1-flash-lite` (fallback) answer; `gemini-3.8-flash` returned 503 (high demand) | smoke script, Day 3 |
 | RPM / RPD per model | owner | | AI Studio rate-limit page |
 | Billing account linked? (must be none) | owner | | Cloud console |
-| Tools + response_schema in one call on Flash-Lite | smoke script | pending key | `scripts/smoke_gemini.py` (check 3) |
+| Tools + response_schema in one call on Flash-Lite | smoke script | accepted (we still send them separately) | `scripts/smoke_gemini.py` (check 3) |
 | Which Pydantic features `response_schema` accepts | Claude | | SDK docs + installed source |
 | `thinking_level`, usage field names, error types in google-genai | Claude | google-genai 3.6.1: `ThinkingConfig.thinking_level` takes the `ThinkingLevel` enum (MINIMAL/LOW/MEDIUM/HIGH/XHIGH); usage has `prompt_token_count`, `candidates_token_count`, `thoughts_token_count`; `HttpOptions.timeout` is in ms; errors are `ClientError` (4xx incl. 429) and `ServerError` (5xx) under `APIError` with `.code` | installed SDK |
 | FastEmbed cache env var / `cache_dir`, `query_embed` vs `passage_embed` | Claude | fastembed 0.9.1 reads `FASTEMBED_CACHE_PATH` (not `FASTEMBED_CACHE` as in the appendix); we pass `cache_dir` explicitly. `query_embed` / `passage_embed` both exist; bge-small = 384-d, 67 MB | installed FastEmbed |
@@ -33,10 +33,16 @@ Current phase: **D3 Integration** · Status: graph, verifier, service and API do
 - [x] D2.4 Tools: error summary, query logs, trace, failing spans, service graph, deploy events, KB search/doc; allow-list per agent; manual tool round (≤ 3 calls); every call recorded
 - [x] D2.5 Agents: log analysis, error correlation, knowledge search, solution, deterministic report; prompts v1
 - [x] D2.6 Tests with fakes (FakeLLMGateway, ScriptedClient, FakeTools); `scripts/try_agents.py`; sequential runner
-- [ ] D2.7 Live LLM smoke on 3 dev incidents: waits for the API key
+- [x] D2.7 Live LLM runs: done on Day 3 through the graph (see docs/PROGRESS.md)
 
 ## D3: Integration
-- [ ] Graph + specialists + verifier + human review · service + API · Streamlit UI · error matrix · Docker (api, ui, seed, test) · 5 dev incidents end to end
+- [x] D3.1 Graph, specialists (cascade, change), expand_search, verifier, human review (interrupt/resume), Postgres checkpointer
+- [x] D3.2 Service layer and FastAPI (health, incidents, analyze, runs, evidence, review, quota)
+- [x] D3.3 Streamlit UI; driven headlessly (Streamlit AppTest) against the live API: analysis, report, review form. Not yet looked at in a browser.
+- [x] D3.4 Readability refactor of the whole code base, no behaviour change (dataset byte-identical, dev retrieval numbers unchanged, all tests pass)
+- [ ] D3.5 Error-matrix tests for every row of DESIGN §6
+- [ ] D3.6 Docker `api`, `ui` and `test` services
+- [ ] D3.7 5 dev incidents end to end
 
 ## D4: Proof
 - [ ] Eval harness + baseline · tune on dev (before 13:30 IST) · single test run (after 13:30 IST) · security suite · perf report · docs final · demo rehearsal
@@ -88,10 +94,17 @@ Each entry names the review finding in [docs/REVIEW.md](docs/REVIEW.md) it comes
 - 2026-11-28: `orchestration/sequential.py` runs the agents in plain Python, used on Day 2 and kept as the LangGraph fallback. (R33)
 - 2026-11-28: Removed all string-built SQL (including an int-cast `SET LOCAL`), now `set_config(..., %s, true)`; a static test enforces it. (RULES 7)
 - 2026-11-28: Exception names follow the spec (`BudgetExceeded`, `QuotaExhausted`); Ruff's Error-suffix rule (N818) is off.
+- 2026-11-28: The tool round moved from `tools/registry.py` to `agents/tool_round.py`: asking the model is agent work; the registry only declares, allow-lists and runs tools.
+- 2026-11-28: Connection pools for the repository (`rca_app`, autocommit) and the tools (`rca_agent_ro`), built in `services/deps.py`; previously one new connection per call.
+- 2026-11-28: Reads return named rows: tools map rows to Pydantic models (`class_row`), the repository returns dicts (`dict_row`) with SQL aliases, instead of zipping hand-written key tuples.
+- 2026-11-28: Masking applies a pattern only when it matches and computes protected spans once: 23 s → 1.4 s on the medium dataset (seed 38 s → 11 s), same output.
+- 2026-11-28: The seed loader no longer validates each of the 154 k log lines with Pydantic (too slow); a unit test validates generated lines against the log contract instead.
+- 2026-11-28: The UI takes the category and service lists from `taxonomy.py` (standard library only) instead of keeping a copy.
+- 2026-11-28: Removed unused code: `FailingSpans.baseline_p95_ms`, the gateway's `describe()`, `config.REPO_ROOT`.
 
 ## Known issues / risks
 
-- Gemini model IDs, quotas and "tools + schema in one call" are unverified until D1.1 is done (needs the key).
+- RPM/RPD and the billing state (D1.1) are the owner's to confirm on AI Studio.
 - Docker Desktop must be running for the DB steps and integration tests (they skip otherwise).
 - Reseeding wipes runs and reviews; fine for the POC, noted for the demo.
 - On clean synthetic data the no-LLM baseline already gets 15/15 dev categories; the LLM's measurable value must show on harder test cases. The Day 4 report will say so either way. (R98)
@@ -103,5 +116,6 @@ Each entry names the review finding in [docs/REVIEW.md](docs/REVIEW.md) it comes
 
 ## Next steps
 
-- Owner: create the Gemini key, set it in `.env`, record RPM/RPD, confirm billing is off, run `uv run python scripts/smoke_gemini.py`, then `uv run python scripts/try_agents.py --first 3`.
-- D3: LangGraph graph (state, nodes, routing, budget reservation, checkpointer in `orchestration`), cascade and change analysers, expand_search, verifier, human review, service + API + Streamlit, error matrix, Docker api/ui/test.
+- Owner: confirm RPM/RPD and that no billing account is linked (D1.1).
+- D3: look at the UI in a browser, error-matrix tests, Docker api/ui/test, 5 dev incidents end to end.
+- D4: eval harness and baseline, tuning on dev, the single test run after 13:30 IST.

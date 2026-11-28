@@ -4,22 +4,21 @@ Single place to see where the project stands. Newest entries on top.
 
 ## Status
 
-**Phase:** Day 2 (Intelligence) done. Live LLM runs wait for your Gemini key (D1.1). Next: Day 3 (LangGraph graph, specialists, verifier, human review, API, UI, Docker).
+**Phase:** Day 3 (Integration). Graph, specialists, verifier, human review, API and UI work end to end with the live Gemini key, and the whole code base has had a readability pass. Left for Day 3: error-matrix tests, Docker api/ui/test services, 5 dev incidents end to end.
 
 | Area | State |
 |---|---|
-| Design docs | ARCHITECTURE, DESIGN, REQUIREMENTS, RULES, AGENTS (agent specs filled in), DATA_DICTIONARY; EVALUATION has its first measured results |
-| Database | Postgres 18.7 + pgvector 0.8.7, 4 schemas, 4 roles, grant matrix tested |
-| Data | 72-hour dataset (153,854 log lines, 40 incidents, 67 changes); KB of 52 docs → 190 embedded chunks |
+| Design docs | ARCHITECTURE, DESIGN, REQUIREMENTS, RULES, AGENTS (every agent specified), DATA_DICTIONARY; EVALUATION has its first measured results |
+| Database | Postgres 18.7 + pgvector 0.8.7, 4 schemas, 4 roles, grant matrix tested; pooled connections for the app and the tools |
+| Data | 72-hour dataset (153,854 log lines, 40 incidents, 67 changes); KB of 52 docs → 190 embedded chunks; seeding takes about 11 s |
 | Retrieval (dev, no LLM) | Recall@5 0.94 · MRR 1.00 · origin 15/15 · no-LLM baseline category 15/15 |
-| LLM gateway | built and tested with fakes (429 storm, repair, quota, cache, masking, deadline); not yet run live |
-| Agents | log analysis, error correlation, knowledge search, solution, deterministic report |
-| Tests | 387 passing; Ruff clean |
+| LLM gateway | runs live on `gemini-3.5-flash-lite`, fallback `gemini-3.1-flash-lite` |
+| Agents and graph | all agents, LangGraph workflow with checkpointer, interrupt/resume review |
+| API and UI | FastAPI with error mapping and body limit; Streamlit UI driven headlessly against the live API |
+| Tests | 457 passing; Ruff clean |
 
 ### Waiting on you (D1.1)
-1. Create a Gemini API key in Google AI Studio, restricted to the Generative Language API, in a project **with no billing account**.
-2. Open `.env` (already created, with random local DB passwords), replace `GEMINI_API_KEY=replace-me` with your key, and set `LLM_RPM` / `LLM_RPD` to the numbers shown on AI Studio's rate-limit page.
-3. Run `uv run python scripts/smoke_gemini.py` (3 requests) and send me the output.
+Confirm on AI Studio the RPM / RPD for the two models and that the project has no billing account. Everything else in D1.1 is done.
 
 ## Source docs received
 
@@ -61,6 +60,38 @@ All at the repo root, as §3.11 lays out. `docs/` keeps the spec (`source/`), th
 
 ## Change log
 
+### 2026-11-28: Readability refactor (whole code base)
+
+Every module was reread and rewritten for a new developer to follow: descriptive names instead of one-letter ones and aliases (`S`, `C`, `inp`, `corr`, `rep`), long functions split into named helpers, a docstring on each module and public function, named constants for repeated numbers, no `# fmt: skip`. Behaviour did not change, and that was checked rather than assumed (see "Checked" below).
+
+**Structure**
+- `taxonomy.py`: `parse_service`, `parse_category`, `is_benign`, `blamed_dependency`, used by the agents in place of scattered try/except and dictionary lookups.
+- The tool round moved from `tools/registry.py` to `agents/tool_round.py`. The registry now only declares, allow-lists and runs tools.
+- `services/deps.py`: one `Deps` object with a pool for the repository (`rca_app`) and one for the tools (`rca_agent_ro`). It is a context manager, so scripts and tests close their pools.
+- Gateway: each request is one frozen `_Request` object instead of a positional tuple; retry, fallback, repair and recording are separate methods.
+- Tools return Pydantic models through `class_row`; the repository returns dicts through `dict_row` with SQL aliases (about 60 lines of key tuples gone).
+- Data generator, planner and seed loader split into small, named steps. The random-number call order was kept, so the dataset is byte-identical.
+- UI split into functions; categories and services come from `taxonomy.py`; a deprecated Streamlit argument replaced.
+- Removed unused code: `FailingSpans.baseline_p95_ms`, the gateway's `describe()`, `config.REPO_ROOT`, a test-only gateway wrapper.
+
+**Faster**
+- Masking the medium dataset: 23.3 s → 1.4 s (a pattern runs only when it matches; protected spans are computed once). Seeding: 38 s → 11 s. Masked counts are identical (card 500, email 508, IP 516, JWT 504, phone 529).
+- Failing-span lookup: one SQL query fewer per call.
+
+**Found and fixed along the way**
+- Two constants had crept into SQL through f-strings in `tools/log_tools.py`; they are parameters now. The static test missed them because it didn't look inside triple-quoted f-strings; it does now.
+- Per-line Pydantic validation in the seed loader was too slow for 154 k lines; it moved into a unit test on generated lines.
+
+**Checked**
+- Small and medium datasets regenerate byte-identical to the pre-refactor manifests.
+- Dev retrieval check unchanged: Recall@5 0.94, MRR 1.00, origin 15/15, baseline 15/15; cosine range unchanged.
+- 457 tests pass (unit, integration against the Docker DB, security); Ruff check and format clean.
+- `scripts/try_agents.py --no-llm` and one live UI run through the API (BAD_CONFIG_DEPLOY / order-service for INC-2702).
+
+**Not verified**
+- The UI has still not been looked at in a real browser.
+- Only one live LLM run after the refactor (to save quota); the prompts are byte-for-byte the same, so cached answers still apply.
+
 ### 2026-11-28: Day 3 (in progress; paused at the usage limit)
 
 **Done and tested**
@@ -71,11 +102,11 @@ All at the repo root, as §3.11 lays out. `docs/` keeps the spec (`source/`), th
 - Live graph runs: the DB-pool cascade gives DB_POOL_EXHAUSTION / payment-service with both specialists (4 calls, 4.2 s); the hidden deadlock gives UNKNOWN / inventory-service, review, approve, completed.
 - Fixed along the way: the verifier couldn't see change events (false "unsupported" claim); regeneration repeated the identical prompt (cache hit, no-op); a NULL fallback flag on runs with no LLM calls.
 
-**Written but not yet checked in a browser**
-- Streamlit UI (`ui/streamlit_app.py`). The API and UI start on the host and answer HTTP 200, but I haven't looked at the page yet.
+**Checked headlessly, not yet in a browser**
+- Streamlit UI (`ui/streamlit_app.py`). Driven with Streamlit's AppTest against the live API (see the refactor entry above): it loads, runs an analysis, and shows the report and the review form.
 
 **Left for Day 3**
-- Look at the UI in the browser and fix what's off.
+- Look at the UI in a browser and fix what's off.
 - Error-matrix tests for every row of DESIGN §6.
 - Docker `api`, `ui` and `test` services in compose.
 - Docs pass (ARCHITECTURE/DESIGN/AGENTS/TEST_PLAN/TASK) for the Day 3 changes.

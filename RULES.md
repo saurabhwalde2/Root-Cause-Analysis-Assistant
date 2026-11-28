@@ -14,7 +14,7 @@ Non-negotiable rules for anyone changing this code, human or AI assistant. If a 
 
 6. The LLM never writes SQL. Tools map typed arguments to fixed queries.
 7. SQL uses psycopg placeholders (`%s`, `%(name)s`) only. No f-strings, `.format()` or concatenation with values.
-8. Tools are read-only and allow-listed per agent in `tools/registry.py`. Function calling is manual, with at most 3 tool calls per agent turn.
+8. Tools are read-only and allow-listed per agent in `tools/registry.py`. Function calling is manual (`agents/tool_round.py`), with at most 3 tool calls per agent turn.
 9. Mask PII before storing it and again before any LLM call (`privacy/masking.py`).
 10. Log lines, KB text and incident text are untrusted. Wrap them in `<untrusted_*>` tags and quarantine instruction-like lines.
 11. Never log secrets, API keys or unmasked payloads. Secrets are `SecretStr`.
@@ -31,9 +31,9 @@ Non-negotiable rules for anyone changing this code, human or AI assistant. If a 
 
 ## Code quality
 
-19. Python 3.12, type hints on every signature, Ruff clean (`E,F,I,B,S,UP,N`, line length 100).
+19. Python 3.12, PEP 8, type hints on every signature, Ruff clean (`E,F,I,B,S,UP,N`, line length 100) and Ruff-formatted, with no `# fmt: skip`.
 20. Every module gets unit tests. Unit tests use `FakeLLMGateway`; integration tests use the Docker database.
-21. Public functions have a one-line docstring saying what goes in, what comes out, and any side effects.
+21. Public functions have a one-line docstring saying what goes in, what comes out, and any side effects. Names say what a value is (`cluster`, `origin_code`, `calls_left`); one-letter names only for `_` and trivial index loops. Repeated magic numbers become named constants.
 22. Raise domain exceptions (`ToolError`, `LLMError`, `BudgetExceeded`, `DeadlineExceeded`) and catch them at node boundaries only.
 23. Log with the standard `logging` module, as JSON lines that include `run_id`.
 24. At the end of each task: update TASK.md (status and decisions), and DATA_DICTIONARY.md if the schema changed.

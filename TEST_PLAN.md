@@ -1,6 +1,6 @@
 # Test plan
 
-Status: Day 2. 387 tests passing (unit, integration against the Docker DB, security). The inventory grows each day, and the final version is completed on Day 4.
+Status: Day 3. 457 tests passing (unit, integration against the Docker DB, security). The inventory grows each day, and the final version is completed on Day 4.
 
 ### Implemented so far
 
@@ -9,7 +9,7 @@ Status: Day 2. 387 tests passing (unit, integration against the Docker DB, secur
 | unit/test_layers.py | no upward imports; contracts import only Pydantic + stdlib; `google.genai` and `langgraph` confined to their modules; every module has a layer |
 | unit/test_config.py | no secrets in `config/rca.env`; `.env.example` lists every secret; every tunable is a real setting; DSN quoting |
 | unit/test_masking.py | the masking cases from the review (repeated values, collisions, swallowed space, versions, IDs, epoch-ms), every PII kind, idempotence, JSON walking, pseudonyms |
-| unit/test_planner.py | incident mix, 60-min gaps, no foreign change in a lookback, stratified split, scenario coverage, contracts validate, unknowns, UTC tickets, injections, KB references |
+| unit/test_planner.py | incident mix, 60-min gaps, no foreign change in a lookback, stratified split, scenario coverage, contracts validate, unknowns, UTC tickets, injections, KB references, generated log lines match the log contract |
 | unit/test_generator_determinism.py | TC-24 across two processes with different hash seeds; the KB doesn't depend on incidents |
 | integration/test_db_roles.py | TC-21 and the full grant matrix: eval denied, read-only agent role, hidden `dataset_tag`, no DELETE, checkpointer tables land in `orchestration`, identity inserts, vector type visible |
 | integration/test_seeded_data.py | no raw PII in loaded logs or tickets; labels complete; external provider has no logs |

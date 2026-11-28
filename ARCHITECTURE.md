@@ -64,6 +64,8 @@ Code is organised in layers. A module may import from its own layer or any layer
 
 Contracts sit at the bottom so that tools, repositories and agents can all return the same Pydantic types without importing upward. Two further import rules are enforced by tests: `google.genai` appears only in `llm/gemini_client.py`, and `langgraph` appears only in `orchestration/`.
 
+**Wiring.** `services/deps.py` builds what a process needs once: a connection pool for the repository (`rca_app`, autocommit, so a failed run leaves no open transaction), a separate pool for the tools (`rca_agent_ro`, read-only transactions with a 5 s statement timeout), the embedder and the gateway. `Deps.context(...)` hands one agent step its `AgentContext`. `Deps` is a context manager, so scripts write `with build_deps(settings) as deps:` and the pools close on exit.
+
 The layering keeps the system easy to change in three ways:
 
 - **Testable without a model or a database.** Agents receive their ports (gateway, tools) through an `AgentContext`. Unit tests pass `FakeLLMGateway` and in-memory tools.
@@ -112,7 +114,7 @@ The run is bounded on every axis, so it always ends in `completed`, `awaiting_re
 | LLM calls per run | 5 (2 reserved for solution + verifier) | `Budget` in state; the gateway refuses to exceed the node's allowance |
 | Tokens per run | 25 k (input estimate checked before each call) | `Budget.tokens_used` |
 | Input tokens per prompt | 8 k | local estimate in the gateway |
-| Tool calls per agent turn | 3 | the tool loop in `tools/registry.py` |
+| Tool calls per agent turn | 3 | the tool round in `agents/tool_round.py` (allow-list in `tools/registry.py`) |
 | Search attempts / regenerations | 2 / 1 | `Budget` + routing |
 | Graph steps | 25 | `recursion_limit` |
 | Wall-clock per run | 180 s | a run deadline checked by every node and before every LLM attempt or retry |

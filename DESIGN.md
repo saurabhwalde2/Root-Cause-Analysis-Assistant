@@ -105,7 +105,7 @@ Prompts live in `src/rca/llm/prompts/<agent>.md`, each with a `version:` header.
 [config]  response_schema = the flat LLM schema; thinking_level per §2; temperature untouched
 ```
 
-**Tool calling.** Function calling is manual. In a tool round the model sees declarations built from the tools' Pydantic argument models (`parameters_json_schema`) and may request up to 3 calls. Code checks each request against the agent's allow-list, validates the arguments, runs the tool on the read-only connection and records it. The results go into the next prompt as `<untrusted_tool_result>` blocks, not native function-response turns, so the gateway stays stateless and provider-neutral. Tools and a response schema are never sent in the same request.
+**Tool calling.** Function calling is manual. In a tool round the model sees declarations built from the tools' Pydantic argument models (`parameters_json_schema`) and may request up to 3 calls. Code checks each request against the agent's allow-list, validates the arguments, runs the tool on the read-only connection and records it (`agents/tool_round.py`; the registry only declares, allow-lists and executes tools). The results go into the next prompt as `<untrusted_tool_result>` blocks, not native function-response turns, so the gateway stays stateless and provider-neutral. Tools and a response schema are never sent in the same request.
 
 The model fills **flat** schemas (strings, numbers, enums, lists of small objects), because Gemini accepts only part of JSON Schema. The code then copies the result into the full domain model and validates bounds (confidence 0–1, list lengths, ref formats) in Pydantic. Invalid output gets one repair call (the original output plus the validation error), then the deterministic path.
 
@@ -167,6 +167,7 @@ Validation: `extra="forbid"` everywhere. `incident_id` must match `^INC-\d{4,6}$
 - Patterns: JWT, bearer token, API-key formats, email, card number (starts with 3–6 and passes Luhn; 13–19 digits when grouped, 15–16 digits when written as one run, so 13-digit epoch milliseconds don't match), phone (`+91` prefix or a phone-like key), IPv6, and IPv4. A bare dotted quad can't be told apart from a version string such as `2.14.0.1`, so IPv4 is masked when it's in a private, loopback or link-local range, or when it follows an IP-like key (`ip`, `client`, `addr`, `host`, `from`).
 - Never masked: our own identifiers (`log:…`, `kb:…`, `chg:…`, `INC-…`, `c-…`, `s-…`, error codes) and existing placeholders.
 - User IDs become `user_<hmac8>`.
+- Speed: a pattern is applied only when it has at least one match in the text, and the spans to protect (our IDs, placeholders) are computed once per text, only when some pattern matched. Masking the 154 k-line medium dataset takes about 1.4 s (it was 23 s when protected spans were rebuilt for every pattern); the output is identical.
 
 ## 10. Synthetic data
 
