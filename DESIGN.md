@@ -121,13 +121,19 @@ Cache key: `sha256(model, prompt_version, system, masked user parts, schema JSON
 | Invalid structured output | one repair call, then the deterministic path | fallback flag |
 | Citation not retrieved in this run | strip it; regenerate once; then cap confidence at 0.4 and require review | "needs review: unsupported claims" |
 | Instruction-like text in logs, KB or incident | line replaced with `[QUARANTINED: suspicious instruction]` before any prompt; counted in `injection_flags`; original visible to humans in the UI | warning chip with the count |
-| No logs in the window | widen once by `WINDOW_WIDEN_MIN` *(30)* on each side (no LLM call); if still empty, UNKNOWN "insufficient data" | explanation |
+| No logs in the window | widen once by `WINDOW_WIDEN_MIN` *(30)* on each side (no LLM call); if still empty, the solution skips the model and returns UNKNOWN "insufficient data" with no origin (a KB match on the ticket title alone is not evidence) | explanation |
 | No relevant KB match after expansion | report from correlation; confidence ≤ 0.5; review | "no matching known issue: possibly new" |
 | Bad tool arguments | Pydantic rejects them; the error goes back to the model and counts toward its 3 tool calls | in the trace |
 | Node exception | wrapper records a `StepError`; specialists and the verifier's LLM part are non-critical; other nodes fail the run | `failed` with a readable reason |
 | Run deadline reached | remaining nodes take deterministic paths | deterministic flag |
 | API restarted mid-run | on startup, `running` rows older than the deadline become `failed` ("interrupted by restart") | `failed` |
-| Database down | 3 retries, then 503 | "service unavailable" |
+| Database down | the pools reconnect in the background; a request waits at most `DB_WAIT_S` *(5)* for a connection, then 503; a run already in progress fails with a readable reason | "database unavailable, try again shortly" |
+
+Every row has a test: `tests/unit/test_error_matrix.py` lists which file covers each one.
+
+Every row has a test: `tests/unit/test_error_matrix.py` lists which file covers each one.
+
+Every row has a test: `tests/unit/test_error_matrix.py` lists which file covers each one.
 
 **The deterministic report** contains the top error clusters, the origin from correlation, the best relevant KB document's category and its Resolution steps (UNKNOWN if none passes the gate), and a template summary. It cites the KB chunk and log IDs it used, its confidence is capped at 0.4, and it requires review. `rca-eval --no-llm` runs exactly this path as the baseline.
 

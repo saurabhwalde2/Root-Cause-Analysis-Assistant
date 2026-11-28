@@ -4,7 +4,7 @@ Single place to see where the project stands. Newest entries on top.
 
 ## Status
 
-**Phase:** Day 3 (Integration). Graph, specialists, verifier, human review, API and UI work end to end with the live Gemini key, and the whole code base has had a readability pass. Left for Day 3: error-matrix tests, Docker api/ui/test services, 5 dev incidents end to end.
+**Phase:** Day 3 (Integration) done. The whole stack runs in Docker Compose (db, seed, api, ui, test), every row of the error matrix has a test, and 5 dev incidents run live came back right. Next: Day 4 (evaluation harness, tuning on dev, the single test run, security suite, demo).
 
 | Area | State |
 |---|---|
@@ -14,8 +14,10 @@ Single place to see where the project stands. Newest entries on top.
 | Retrieval (dev, no LLM) | Recall@5 0.94 · MRR 1.00 · origin 15/15 · no-LLM baseline category 15/15 |
 | LLM gateway | runs live on `gemini-3.5-flash-lite`, fallback `gemini-3.1-flash-lite` |
 | Agents and graph | all agents, LangGraph workflow with checkpointer, interrupt/resume review |
-| API and UI | FastAPI with error mapping and body limit; Streamlit UI driven headlessly against the live API |
-| Tests | 457 passing; Ruff clean |
+| API and UI | FastAPI with error mapping and body limit; Streamlit UI checked in a browser against the Docker stack |
+| Docker | `db`, `seed`, `api`, `ui`, `test`; each container gets only its own secrets |
+| Live smoke (dev, 5 incidents) | 5/5 categories; the unknown case abstained and went to review; 6–25 s per run, about half of it rate-limit pacing |
+| Tests | 476 passing on the host and in Docker; Ruff clean |
 
 ### Waiting on you (D1.1)
 Confirm on AI Studio the RPM / RPD for the two models and that the project has no billing account. Everything else in D1.1 is done.
@@ -92,7 +94,35 @@ Every module was reread and rewritten for a new developer to follow: descriptive
 - The UI has still not been looked at in a real browser.
 - Only one live LLM run after the refactor (to save quota); the prompts are byte-for-byte the same, so cached answers still apply.
 
-### 2026-11-28: Day 3 (in progress; paused at the usage limit)
+### 2026-11-28: Day 3 finished
+
+**Error matrix**
+- Every row of DESIGN §6 now has a test: `tests/unit/test_error_matrix.py` (17 cases) and `tests/integration/test_error_matrix_db.py` (restart sweep). The file's docstring says which other files cover the remaining rows.
+- Two rows didn't match the code. A window still empty after widening could get a category from a KB match on the ticket title alone; it now returns UNKNOWN "insufficient data" without calling the model. "Database down: 3 retries, then 503" was never built, and a request waited 30 s for a pooled connection; every pool now waits at most `DB_WAIT_S` (5 s) and the design says what actually happens.
+
+**Docker**
+- Compose services `api` (healthcheck, its own passwords, the Gemini key, port 8000 on localhost), `ui` (only `API_BASE_URL`, port 8501 on localhost) and `test` (a `test` stage of the same image with pytest and Ruff; tests, scripts and config mounted read-only; DB passwords but no Gemini key). Checked inside the containers: the UI has no secrets, the API runs as uid 10001 without the owner or eval passwords.
+- `docker compose --profile test run --rm test`: 476 passed in 14 s.
+
+**UI, checked in a browser** (against the Docker stack)
+- Analysis, report, trace, evidence and the review form all work, and untrusted text shows as plain text. Fixed what the page showed:
+  - A run paused for review read "0.0 s · 0 LLM calls": totals were only written when a run finished. They're now written on pause too, and latency keeps that first value, so it measures the analysis rather than the reviewer.
+  - "Review (required)" didn't say why. The API now returns the pending review reasons from the paused graph, and the page shows them ("Why: SEV1 incident").
+  - The call count includes cache hits by design (ANALYTICS); the page now says how many ("4 LLM calls (4 from cache)").
+  - "why it ran" was cut off at the right of the trace table; it now sits next to the agent. Streamlit's Deploy button is hidden.
+- The evidence panel showed the KB query using a "retry succeeded" line as the origin's sample message. It now uses the message behind the origin's error code; dev Recall@5 and MRR are unchanged and known-issue cosine went up (INC-2702: 0.804 → 0.866).
+
+**Live, 5 dev incidents** (one per difficulty, through the Docker API)
+- 5/5 categories right; the unknown case answered UNKNOWN at 0.50 and waits for review. No fallback model, no deterministic report, no step errors. Details in EVALUATION.md.
+- Runs took 6–25 s. About 12 s of each later run is the token bucket pacing back-to-back runs at 12 requests a minute; the model's own time was 6–12 s.
+- The ambiguous case came back at 0.95 confidence: worth watching for calibration on Day 4.
+- Quota used today: 27 requests of the 450 allowed (90 % of RPD), all on the default model.
+
+**Not verified**
+- Cold start from `docker compose down -v` to a working UI (target under 10 minutes) wasn't timed; it would wipe today's runs.
+- The host test suite was slow today (75–150 s against 15 s earlier) because the machine was busy: loading the embedding model alone varied from 5 to 26 s. Inside Docker it ran in 14 s.
+
+### 2026-11-28: Day 3 (earlier in the day)
 
 **Done and tested**
 - Gemini key verified: `gemini-3.5-flash-lite` and the fallback `gemini-3.1-flash-lite` work; structured output and manual function calling work; tools + schema in one call is accepted. `gemini-3.8-flash` returned 503 (high demand); it's optional.
@@ -102,14 +132,6 @@ Every module was reread and rewritten for a new developer to follow: descriptive
 - Live graph runs: the DB-pool cascade gives DB_POOL_EXHAUSTION / payment-service with both specialists (4 calls, 4.2 s); the hidden deadlock gives UNKNOWN / inventory-service, review, approve, completed.
 - Fixed along the way: the verifier couldn't see change events (false "unsupported" claim); regeneration repeated the identical prompt (cache hit, no-op); a NULL fallback flag on runs with no LLM calls.
 
-**Checked headlessly, not yet in a browser**
-- Streamlit UI (`ui/streamlit_app.py`). Driven with Streamlit's AppTest against the live API (see the refactor entry above): it loads, runs an analysis, and shows the report and the review form.
-
-**Left for Day 3**
-- Look at the UI in a browser and fix what's off.
-- Error-matrix tests for every row of DESIGN §6.
-- Docker `api`, `ui` and `test` services in compose.
-- Docs pass (ARCHITECTURE/DESIGN/AGENTS/TEST_PLAN/TASK) for the Day 3 changes.
 
 ### 2026-11-28: Day 2 build
 

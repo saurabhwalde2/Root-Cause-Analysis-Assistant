@@ -20,7 +20,7 @@ Demo, eval and test runs are separated by `analysis_runs.run_mode`. Unless state
 
 | Metric | Definition | Target / note |
 |---|---|---|
-| Latency p50 / p95 | `finished_at − started_at`, minus `rate_limit_wait_ms` | ≤ 25 s / ≤ 60 s |
+| Latency p50 / p95 | `latency_ms` (analysis time, set when the run completes or pauses for review), minus `rate_limit_wait_ms` | ≤ 25 s / ≤ 60 s |
 | Rate-limit wait | `rate_limit_wait_ms` per run | reported separately; it's the main source of latency in eval batches |
 | Time per agent | mean `duration_ms` by `agent_name` | find the slowest node |
 | LLM calls per run | logical calls, including cache hits | mean ≤ 4, max ≤ 5 |

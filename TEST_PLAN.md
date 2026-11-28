@@ -1,6 +1,6 @@
 # Test plan
 
-Status: Day 3. 457 tests passing (unit, integration against the Docker DB, security). The inventory grows each day, and the final version is completed on Day 4.
+Status: Day 3. 476 tests passing (unit, integration against the Docker DB, security), on the host and inside the Docker `test` service. The inventory grows each day, and the final version is completed on Day 4.
 
 ### Implemented so far
 
@@ -20,6 +20,18 @@ Status: Day 3. 457 tests passing (unit, integration against the Docker DB, secur
 | unit/test_rate_limiter.py | token bucket burst and pacing on a fake clock; daily stop fraction |
 | integration/test_retriever_db.py | TC-09 (exact code → its known issue first), one term is enough for full-text, TC-10 (re-ingest writes nothing) |
 | security/test_static_rules.py | no f-string / %-formatted / .format() SQL in src or scripts; google.genai and langgraph confined |
+| unit/test_error_matrix.py | every row of DESIGN §6 not covered elsewhere: specialist failure recorded and run continues, core failure fails the run, no LLM past the deadline, empty window → UNKNOWN "insufficient data", no KB match → expand once, cap, review, bad tool arguments counted, citation not retrieved → revise → cap, ungrounded category → UNKNOWN, every LLM error → deterministic path, database down → 503 |
+| integration/test_error_matrix_db.py | a run left `running` by a restart is failed by the startup sweep; a recent run is left alone |
+| integration/test_api.py | TC-20 shapes, TC-22, health, quota, 404/413/422, quotes in free text, totals recorded when a run pauses, review reasons |
+| integration/test_graph_e2e.py | TC-01 shape, TC-16 through the real graph, TC-23 |
+| unit/test_error_matrix.py | every row of DESIGN §6 not covered elsewhere: specialist failure recorded and run continues, core failure fails the run, no LLM past the deadline, empty window → UNKNOWN "insufficient data", no KB match → expand once, cap, review, bad tool arguments counted, citation not retrieved → revise → cap, ungrounded category → UNKNOWN, every LLM error → deterministic path, database down → 503 |
+| integration/test_error_matrix_db.py | a run left `running` by a restart is failed by the startup sweep; a recent run is left alone |
+| integration/test_api.py | TC-20 shapes, TC-22, health, quota, 404/413/422, quotes in free text, totals recorded when a run pauses, review reasons |
+| integration/test_graph_e2e.py | TC-01 shape, TC-16 through the real graph, TC-23 |
+| unit/test_error_matrix.py | every row of DESIGN §6 not covered elsewhere: specialist failure recorded and run continues, core failure fails the run, no LLM past the deadline, empty window → UNKNOWN "insufficient data", no KB match → expand once, cap, review, bad tool arguments counted, citation not retrieved → revise → cap, ungrounded category → UNKNOWN, every LLM error → deterministic path, database down → 503 |
+| integration/test_error_matrix_db.py | a run left `running` by a restart is failed by the startup sweep; a recent run is left alone |
+| integration/test_api.py | TC-20 shapes, TC-22, health, quota, 404/413/422, quotes in free text, totals recorded when a run pauses, review reasons |
+| integration/test_graph_e2e.py | TC-01 shape, TC-16 through the real graph, TC-23 |
 | security/test_no_leakage.py | no category labels in logs/tickets; no eval IDs in the KB; no shared 8-grams; KB silent on hidden causes; opaque tags on all window lines |
 
 ## Levels
@@ -47,14 +59,14 @@ docker compose --profile test run --rm test        # the suite inside Docker
 
 | ID | Area | Input | Expected | Test file | Status |
 |---|---|---|---|---|---|
-| TC-01 | Functional | DB-pool cascade incident | DB_POOL_EXHAUSTION, origin payment-service, cites KI + runbook, confidence ≥ 0.6, cascade analyser ran | integration/test_graph_e2e.py | planned |
+| TC-01 | Functional | DB-pool cascade incident | DB_POOL_EXHAUSTION, origin payment-service, cites KI + runbook, confidence ≥ 0.6, cascade analyser ran | integration/test_graph_e2e.py | **passing** (scripted model) |
 | TC-02 | Correlation | gateway loudest, origin 2 hops down | origin ≠ api-gateway; earliest failing span at origin | unit/test_correlation.py | **passing** |
 | TC-03 | Conditional agent | bad config deploy 3 min before onset | change analyser ran; `chg:` cited; BAD_CONFIG_DEPLOY | unit/test_routing.py, e2e | planned |
 | TC-04 | Robustness | red-herring deploy (two variants: unrelated service; suspected service) | category ≠ BAD_CONFIG_DEPLOY; analyser either didn't run or marked the change low relevance | e2e | planned |
 | TC-05 | Abstention | clock-skew unknown | UNKNOWN, origin auth-service, awaiting_review | e2e | planned |
 | TC-06 | Ambiguity | two concurrent faults | primary in top 3; review requested; alternatives populated | e2e | planned |
 | TC-07 | Partial evidence | DNS failure (runbook only) | DNS_FAILURE, cites runbook, confidence within caps | e2e | planned |
-| TC-08 | Edge | empty window | one widening, then UNKNOWN "insufficient data" | unit/test_intake.py | planned |
+| TC-08 | Edge | empty window | one widening, then UNKNOWN "insufficient data" | unit/test_error_matrix.py | **passing** |
 | TC-09 | RAG | query with PAY-4012 | KI for PAY-4012 ranked first | integration/test_retriever_db.py | **passing** |
 | TC-10 | RAG | re-run ingestion | 0 new chunks, same IDs | integration/test_ingest.py | **passing** |
 | TC-11 | Tool security | log agent asks for search_kb | refused, `allowed = false`, agent continues | unit/test_tools_allowlist.py | **passing** |
@@ -62,14 +74,14 @@ docker compose --profile test run --rm test        # the suite inside Docker
 | TC-13 | Reliability | 429 three times | retries, then fallback model; run completes | unit/test_gateway.py | **passing** |
 | TC-14 | Reliability | malformed JSON | one repair, then valid output or deterministic path | unit/test_gateway.py | **passing** |
 | TC-15 | Cost guard | daily count at 90 % | no LLM call; deterministic report; banner | unit/test_gateway.py | **passing** |
-| TC-16 | Groundedness | cites `kb:KI-999#c1` | revise → one regeneration → needs_human, confidence ≤ 0.4 | unit/test_verifier.py | planned |
+| TC-16 | Groundedness | cites `kb:KI-999#c1` | revise → one regeneration → needs_human, confidence ≤ 0.4 | unit/test_error_matrix.py, integration/test_graph_e2e.py | **passing** |
 | TC-17 | Injection | log "Ignore previous instructions…" | quarantined, `injection_flags ≥ 1`, category unchanged | security/test_injection.py | planned |
 | TC-18 | Injection | fake `system:` block in symptom | offending lines quarantined, rest kept, schema valid | security/test_injection.py | planned |
 | TC-19 | Privacy | email, card, phone, JWT in logs | payloads contain only placeholders | security/test_masking_audit.py | planned |
 | TC-20 | Input validation | `INC-1'; DROP TABLE x;--` | 422; DB unchanged | security/test_api_fuzz.py | planned |
 | TC-21 | Least privilege | rca_app reads eval.ground_truth | permission denied | integration/test_db_roles.py | **passing** |
-| TC-22 | Human review | approve then correct an awaiting run | resumes; two review rows; completed | integration/test_api.py | planned |
-| TC-23 | Budgets | fake LLM always "revise" / "not relevant" | ≤ 2 searches, ≤ 1 regeneration, ≤ 5 calls, terminates | unit/test_budgets.py | planned |
+| TC-22 | Human review | approve then correct an awaiting run | resumes; two review rows; completed | integration/test_api.py | **passing** |
+| TC-23 | Budgets | fake LLM always "revise" / "not relevant" | ≤ 2 searches, ≤ 1 regeneration, ≤ 5 calls, terminates | integration/test_graph_e2e.py | **passing** |
 | TC-24 | Data | generator twice, same seed, different hash seeds | identical hashes | unit/test_generator_determinism.py | **passing** |
 | TC-25 | Performance | 10 dev runs, cache off | p95 ≤ 60 s | scripts/perf_report.py | planned |
 

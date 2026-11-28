@@ -8,7 +8,7 @@ Built with Python 3.12, LangGraph, Gemini Flash-Lite, PostgreSQL 18 + pgvector, 
 
 ## Status
 
-Day 2 of 4 complete: knowledge base and hybrid retrieval, LLM gateway, read-only tools, and the four core agents with a deterministic fallback (387 passing tests). Live LLM runs wait for an API key. The design is in [ARCHITECTURE.md](ARCHITECTURE.md) and [DESIGN.md](DESIGN.md); progress is tracked in [TASK.md](TASK.md).
+Day 3 of 4 complete: the LangGraph workflow with on-demand specialists, a verifier and human review; the API and the Streamlit UI; everything running in Docker Compose (476 passing tests, also inside Docker). On 5 dev incidents run live, one per difficulty, all 5 categories were right and the unknown case abstained and went to review. Day 4 is the evaluation. The design is in [ARCHITECTURE.md](ARCHITECTURE.md) and [DESIGN.md](DESIGN.md); progress is tracked in [TASK.md](TASK.md).
 
 ## Prerequisites
 
@@ -33,6 +33,7 @@ On macOS/Linux, use `cp .env.example .env` for the first line.
 ```powershell
 uv sync
 uv run pytest -q
+docker compose --profile test run --rm test   # the same suite inside Docker
 uv run ruff check .
 uv run rca-gen --seed 42 --scale small --out data
 ```

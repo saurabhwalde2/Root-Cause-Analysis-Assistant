@@ -1,6 +1,6 @@
 # TASK.md
 
-Current phase: **D3 Integration** · Status: graph, verifier, service, API and UI done; readability refactor done; error matrix and Docker api/ui/test left · Last updated: 2026-11-28
+Current phase: **D4 Proof** (next) · Status: D3 done: graph, API, UI, error matrix, Docker api/ui/test, 5 dev incidents live · Last updated: 2026-11-28
 
 ## D1: Foundations
 
@@ -38,11 +38,11 @@ Current phase: **D3 Integration** · Status: graph, verifier, service, API and U
 ## D3: Integration
 - [x] D3.1 Graph, specialists (cascade, change), expand_search, verifier, human review (interrupt/resume), Postgres checkpointer
 - [x] D3.2 Service layer and FastAPI (health, incidents, analyze, runs, evidence, review, quota)
-- [x] D3.3 Streamlit UI; driven headlessly (Streamlit AppTest) against the live API: analysis, report, review form. Not yet looked at in a browser.
+- [x] D3.3 Streamlit UI, checked in a browser against the Docker stack: analysis, report, trace, evidence, review reasons, approve. Fixed what that showed (totals on pause, review reasons, cache hits, column order, Deploy button).
 - [x] D3.4 Readability refactor of the whole code base, no behaviour change (dataset byte-identical, dev retrieval numbers unchanged, all tests pass)
-- [ ] D3.5 Error-matrix tests for every row of DESIGN §6
-- [ ] D3.6 Docker `api`, `ui` and `test` services
-- [ ] D3.7 5 dev incidents end to end
+- [x] D3.5 Error-matrix tests for every row of DESIGN §6 (`tests/unit/test_error_matrix.py`, `tests/integration/test_error_matrix_db.py`)
+- [x] D3.6 Docker `api`, `ui` and `test` services; the suite passes inside Docker
+- [x] D3.7 5 dev incidents end to end, live: 5/5 categories (EVALUATION.md)
 
 ## D4: Proof
 - [ ] Eval harness + baseline · tune on dev (before 13:30 IST) · single test run (after 13:30 IST) · security suite · perf report · docs final · demo rehearsal
@@ -101,12 +101,19 @@ Each entry names the review finding in [docs/REVIEW.md](docs/REVIEW.md) it comes
 - 2026-11-28: The seed loader no longer validates each of the 154 k log lines with Pydantic (too slow); a unit test validates generated lines against the log contract instead.
 - 2026-11-28: The UI takes the category and service lists from `taxonomy.py` (standard library only) instead of keeping a copy.
 - 2026-11-28: Removed unused code: `FailingSpans.baseline_p95_ms`, the gateway's `describe()`, `config.REPO_ROOT`.
+- 2026-11-28: A window still empty after widening gives UNKNOWN "insufficient data" without a model call; previously a KB match on the ticket title could still name a category.
+- 2026-11-28: Database down: no hand-written retries. The pools reconnect by themselves and a request waits at most `DB_WAIT_S` (5 s) before a 503, instead of the pool's default 30 s.
+- 2026-11-28: Run totals are written when a run pauses for review, and `latency_ms` keeps that first value: it measures the analysis, not the reviewer.
+- 2026-11-28: The KB query's sample message comes from the cluster behind the origin's error code, not the origin's first cluster (which could be a retry note). Dev Recall@5 and MRR unchanged; known-issue mean cosine 0.826 → 0.829.
+- 2026-11-28: The test image is a `test` stage of the app image (dev tools added); tests, scripts and config are mounted read-only, and it gets DB passwords but no Gemini key.
 
 ## Known issues / risks
 
 - RPM/RPD and the billing state (D1.1) are the owner's to confirm on AI Studio.
 - Docker Desktop must be running for the DB steps and integration tests (they skip otherwise).
 - Reseeding wipes runs and reviews; fine for the POC, noted for the demo.
+- Ambiguous incidents can come back with high confidence (INC-2324 at 0.95 on dev); check calibration on the test split.
+- Back-to-back runs spend about half their time waiting on the rate limiter (12 requests a minute); an eval batch of 25 incidents takes roughly 8–10 minutes.
 - On clean synthetic data the no-LLM baseline already gets 15/15 dev categories; the LLM's measurable value must show on harder test cases. The Day 4 report will say so either way. (R98)
 
 ## Prompt changes
@@ -117,5 +124,4 @@ Each entry names the review finding in [docs/REVIEW.md](docs/REVIEW.md) it comes
 ## Next steps
 
 - Owner: confirm RPM/RPD and that no billing account is linked (D1.1).
-- D3: look at the UI in a browser, error-matrix tests, Docker api/ui/test, 5 dev incidents end to end.
 - D4: eval harness and baseline, tuning on dev, the single test run after 13:30 IST.

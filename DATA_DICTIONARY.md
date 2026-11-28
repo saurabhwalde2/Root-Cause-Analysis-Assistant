@@ -57,7 +57,7 @@ About 70 % of changes are unrelated to any incident.
 
 | Table | Grain | Key columns |
 |---|---|---|
-| analysis_runs | one run of the graph | `run_mode` (`demo`/`eval`/`test`), `status`, `model_name`, `llm_calls`, `tokens_in/out/thinking`, `rate_limit_wait_ms`, `latency_ms`, `used_fallback`, `deterministic`, `error` |
+| analysis_runs | one run of the graph | `run_mode` (`demo`/`eval`/`test`), `status`, `model_name`, `llm_calls` (logical calls, cache hits included), `tokens_in/out/thinking`, `rate_limit_wait_ms`, `latency_ms` (analysis time: written when the run completes or pauses for review, never including the reviewer's time), `used_fallback`, `deterministic`, `error` |
 | agent_steps | one node execution | `agent_name`, `status` (`ok`/`fallback`/`skipped`/`error`), `output` (jsonb), `reason` (why a specialist ran), `llm_calls`, tokens, `duration_ms` |
 | tool_calls | one tool call | `tool_name`, `args`, `rows_returned`, `allowed`, `duration_ms`, `error` |
 | llm_calls | one request sent to Gemini (cache hits flagged) | `task`, `model`, `attempt`, `cached`, `valid_first_try`, `repaired`, tokens, `latency_ms`, `wait_ms`, `usage_date_pt` (Pacific date: the quota day) |

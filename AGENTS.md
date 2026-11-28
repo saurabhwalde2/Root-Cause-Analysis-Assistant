@@ -14,9 +14,11 @@ docker compose up -d db                              # Postgres + pgvector on 12
 uv run rca-gen --seed 42 --scale small --out data    # synthetic data on the host (optional)
 docker compose --profile seed run --rm seed          # generate + load inside Docker
 uv run pytest -q                                     # unit tests; integration tests need the db
+docker compose --profile test run --rm test          # the same suite inside Docker
 uv run ruff check . ; uv run ruff format --check .
-uv run uvicorn rca.api.main:app --reload             # API on the host (Day 3+)
-uv run streamlit run src/rca/ui/streamlit_app.py     # UI on the host (Day 3+)
+docker compose up -d api ui                          # API :8000, UI http://127.0.0.1:8501
+uv run uvicorn rca.api.main:app --reload             # or: API on the host
+uv run streamlit run src/rca/ui/streamlit_app.py     # or: UI on the host
 ```
 
 Definition of done for any task: code and tests pass, Ruff is clean, and TASK.md is updated.

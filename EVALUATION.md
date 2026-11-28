@@ -63,6 +63,23 @@ What this says:
 - **Caveat:** the no-LLM baseline already scores 15/15 on dev categories. On clean synthetic data the knowledge base plus exact codes do most of the work, so the LLM's measurable contribution is expected mainly on the test split's ambiguous, noisy and unknown cases and in report quality (reasoning, alternatives, fix wording). The Day 4 report states this either way.
 - These are dev numbers and were used for tuning. They are not the reported results.
 
+### Day 3: live smoke, 5 dev incidents (not a reported result)
+
+Run through the Docker API with `gemini-3.5-flash-lite`, one incident per difficulty, back to back, cache cold for these prompts.
+
+| Incident | Difficulty | Truth | Answer | Origin | Confidence | Outcome | Latency (of which rate-limit wait) | LLM calls |
+|---|---|---|---|---|---|---|---|---|
+| INC-2253 | known | DB_POOL_EXHAUSTION | DB_POOL_EXHAUSTION | payment-service | 0.95 | completed | 6.0 s (0.1 s) | 4 |
+| INC-2068 | noisy | MQ_CONSUMER_LAG | MQ_CONSUMER_LAG | notification-service | 0.95 | completed | 19.9 s (11.3 s) | 4 |
+| INC-2058 | cascading | THIRD_PARTY_TIMEOUT | THIRD_PARTY_TIMEOUT | ext-payment-provider | 0.95 | completed | 19.1 s (12.3 s) | 4 |
+| INC-2324 | ambiguous | AUTH_KEY_MISMATCH | AUTH_KEY_MISMATCH | auth-service | 0.95 | completed | 20.2 s (11.6 s) | 4 |
+| INC-2736 | unknown | UNKNOWN | UNKNOWN | inventory-service | 0.50 | awaiting_review (confidence, unknown) | 25.0 s (12.3 s) | 5 |
+
+- 5/5 categories right, no fallback model, no deterministic report, no step errors. The unknown case used the query expansion and stayed within 5 calls.
+- About 12 s of each later run is the token bucket pacing back-to-back runs at 12 requests a minute (80 % of 15 RPM). Model time was 6–12 s per run.
+- The ambiguous case came back at 0.95. Ambiguous cases should usually carry alternatives and lower confidence; watch calibration on the test split.
+- Dev incidents, used during development: a smoke check, not an evaluation result.
+
 ### Full system, test split
 
 *Pending (Day 4).* Each run adds a row: date · commit · model · top-1 · top-3 · origin · abstention · R@5 · MRR · citation validity · p50/p95 · tokens.
