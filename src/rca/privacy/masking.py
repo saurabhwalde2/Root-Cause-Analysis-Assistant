@@ -1,0 +1,144 @@
+"""PII masking, applied at ingestion and again before every LLM call.
+
+Placeholders are keyed hashes of the value (`<EMAIL_3fa2c1>`), so the same value gets the same
+placeholder on every line, in every run, at both layers, and masking twice changes nothing.
+Our own identifiers (log:, kb:, chg:, INC-, correlation/span IDs, error codes) are never touched.
+"""
+
+import hashlib
+import hmac
+import re
+from collections import Counter
+from typing import Any
+
+PLACEHOLDER = re.compile(r"<[A-Z]+_[0-9a-f]{6}>")
+
+# Spans that must survive masking unchanged.
+_PROTECTED = re.compile(
+    r"<[A-Z]+_[0-9a-f]{6}>"  # existing placeholders
+    r"|\b(?:log|kb|chg):[\w#.-]+"  # evidence refs
+    r"|\bINC-\d{4,6}\b"
+    r"|\b[cs]-[0-9a-f]{8,16}\b"  # correlation / span IDs
+    r"|\buser_[0-9a-f]{8}\b"  # pseudonyms
+    r"|\b[A-Z]{2,6}-\d{4}\b"  # error codes
+)
+
+_OCTET = r"(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)"
+_IPV6_GROUP = r"[0-9A-Fa-f]{1,4}"
+
+# Order matters: longer, more specific patterns first.
+PATTERNS: list[tuple[str, re.Pattern[str]]] = [
+    ("JWT", re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}")),
+    ("TOKEN", re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._~+/=-]{16,}")),
+    ("APIKEY", re.compile(r"\b(?:AIza[0-9A-Za-z_-]{30,}|sk-[A-Za-z0-9]{20,})")),
+    ("EMAIL", re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")),
+    # 13-19 digits in groups of 4ish, starting with a card-network digit; Luhn-checked below.
+    ("CARD", re.compile(r"(?<![\d.])[3-6]\d{3}(?:[ -]?\d{3,4}){2,4}(?:[ -]?\d{1,3})?(?![\d.])")),
+    # Indian mobile numbers only with a +91 prefix, or after a phone-like key.
+    (
+        "PHONE",
+        re.compile(
+            r"\+91[ -]?[6-9]\d{4}[ -]?\d{5}\b"
+            r"|(?i:(?<=phone[=: ])|(?<=mobile[=: ])|(?<=tel[=: ]))[6-9]\d{4}[ -]?\d{5}\b"
+        ),
+    ),
+    ("IPV6", re.compile(rf"(?<![\w:])(?:{_IPV6_GROUP}:){{2,7}}{_IPV6_GROUP}(?![\w:])")),
+    # IPv4: a bare dotted quad is ambiguous with version strings (2.14.0.1), so only private /
+    # loopback / link-local ranges are masked unconditionally; other addresses only after an
+    # IP-like key. See _ip_context_ok.
+    ("IP", re.compile(rf"(?<![\w.-]){_OCTET}(?:\.{_OCTET}){{3}}(?![\w.])")),
+]
+
+_PRIVATE_V4 = re.compile(r"^(10\.|127\.|169\.254\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)")
+_IP_KEY_BEFORE = re.compile(r"(?i)(ip|addr|address|client|host|from|peer|remote)[\s=:\"']{1,3}$")
+
+
+def _ip_context_ok(text: str, start: int, value: str) -> bool:
+    if _PRIVATE_V4.match(value):
+        return True
+    return bool(_IP_KEY_BEFORE.search(text[max(0, start - 12) : start]))
+
+
+def _luhn_ok(digits: str) -> bool:
+    total = 0
+    for i, ch in enumerate(reversed(digits)):
+        n = int(ch)
+        if i % 2 == 1:
+            n *= 2
+            if n > 9:
+                n -= 9
+        total += n
+    return total % 10 == 0
+
+
+def _tag(label: str, value: str, secret: bytes) -> str:
+    digest = hmac.new(secret, f"{label}:{value}".encode(), hashlib.sha256).hexdigest()
+    return f"<{label}_{digest[:6]}>"
+
+
+def _protected_spans(text: str) -> list[tuple[int, int]]:
+    return [m.span() for m in _PROTECTED.finditer(text)]
+
+
+def _overlaps(span: tuple[int, int], protected: list[tuple[int, int]]) -> bool:
+    a, b = span
+    return any(a < pb and pa < b for pa, pb in protected)
+
+
+def mask_text(text: str, secret: bytes) -> tuple[str, Counter[str]]:
+    """Return `text` with PII replaced by keyed-hash placeholders, and counts per label."""
+    counts: Counter[str] = Counter()
+    for label, pattern in PATTERNS:
+        protected = _protected_spans(text)
+
+        def repl(
+            m: re.Match[str], label: str = label, protected: list = protected, src: str = text
+        ) -> str:
+            value = m.group()
+            if _overlaps(m.span(), protected):
+                return value
+            if label == "CARD":
+                digits = re.sub(r"\D", "", value)
+                # Unseparated runs must be a real card length; 13-digit epoch-ms values aren't.
+                ok_len = 13 <= len(digits) <= 19 if digits != value else len(digits) in (15, 16)
+                if not (ok_len and _luhn_ok(digits)):
+                    return value
+                value = digits
+            if label == "IP" and not _ip_context_ok(src, m.start(), value):
+                return value
+            counts[label] += 1
+            return _tag(label, value.strip(), secret)
+
+        text = pattern.sub(repl, text)
+    return text, counts
+
+
+def mask_json(value: Any, secret: bytes) -> tuple[Any, Counter[str]]:
+    """Mask every string inside a JSON-like structure (dicts, lists, scalars)."""
+    counts: Counter[str] = Counter()
+    if isinstance(value, str):
+        return mask_text(value, secret)
+    if isinstance(value, dict):
+        out = {}
+        for k, v in value.items():
+            if k == "user_id" and isinstance(v, str):
+                out[k] = pseudonymize_user(v, secret)
+                continue
+            out[k], c = mask_json(v, secret)
+            counts += c
+        return out, counts
+    if isinstance(value, list):
+        items = []
+        for v in value:
+            masked, c = mask_json(v, secret)
+            items.append(masked)
+            counts += c
+        return items, counts
+    return value, counts
+
+
+def pseudonymize_user(user_id: str, secret: bytes) -> str:
+    """Return a stable pseudonym (`user_` + 8 hex) for a user ID."""
+    if re.fullmatch(r"user_[0-9a-f]{8}", user_id):
+        return user_id
+    return "user_" + hmac.new(secret, user_id.encode(), hashlib.sha256).hexdigest()[:8]
