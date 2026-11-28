@@ -152,7 +152,10 @@ def _ask_model(
         f"<correlation>origin {origin}, fails first in {correlation.origin_share:.0%} of failing "
         f"requests, pattern {correlation.pattern}</correlation>",
         *_changes_block(change),
-        *[untrusted("evidence", f'id="{hit.ref_id}" {hit.content}') for hit in knowledge.hits],
+        *[
+            untrusted("evidence", f'id="{hit.ref_id}" {hit.content}')
+            for hit in knowledge.shown_hits
+        ],
         f"<report>\n{report_text}\n</report>",
         "Task: list the report's unsupported claims and give a verdict.",
     ]

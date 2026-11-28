@@ -18,6 +18,7 @@ class KbDocView(BaseModel):
     category: str | None
     error_codes: list[str]
     sections: dict[str, str]  # heading -> text
+    section_chunks: dict[str, str] = {}  # heading -> the chunk that starts that section
     chunk_ids: list[str]
 
 
@@ -45,11 +46,13 @@ def get_kb_doc(args: KbDocArgs, conn: psycopg.Connection) -> KbDocView | None:
         (args.doc_id,),
     ).fetchall()
     sections: dict[str, str] = {}
-    for _, content in chunks:
+    section_chunks: dict[str, str] = {}
+    for chunk_id, content in chunks:
         body = content.split("\n", 1)[1] if "\n" in content else content  # drop the header
         section = _SECTION.match(body)
         if section:
             sections.setdefault(section.group(1), section.group(2))
+            section_chunks.setdefault(section.group(1), chunk_id)
     return KbDocView(
         doc_id=doc_id,
         doc_type=doc_type,
@@ -57,5 +60,6 @@ def get_kb_doc(args: KbDocArgs, conn: psycopg.Connection) -> KbDocView | None:
         category=category,
         error_codes=list(error_codes),
         sections=sections,
+        section_chunks=section_chunks,
         chunk_ids=[chunk_id for chunk_id, _ in chunks],
     )

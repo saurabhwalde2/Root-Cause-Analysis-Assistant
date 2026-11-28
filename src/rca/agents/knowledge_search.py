@@ -8,6 +8,7 @@ ticket title. "Relevant" means an exact error-code match, or a top cosine at or 
 from typing import NamedTuple
 
 from rca.agents.context import FALLBACK_ERRORS, AgentContext
+from rca.agents.fallback import best_hit
 from rca.agents.log_analysis import digest
 from rca.agents.prompts import load_prompt
 from rca.schemas.findings import CorrelationReport, ErrorCluster, LogFindings
@@ -16,6 +17,7 @@ from rca.schemas.knowledge import ChangeReport, KbHit, KnowledgeResult
 from rca.schemas.llm import QueryRewriteLLM
 from rca.security.guards import quarantine_text, untrusted
 from rca.taxonomy import SERVICES, ServiceId, blamed_dependency
+from rca.tools.kb_tools import KbDocView
 
 AGENT = "knowledge_search"
 MAX_CODES = 6
@@ -103,7 +105,7 @@ def run(
     origin_code_known = bool(query.origin_code) and any(
         query.origin_code in hit.doc_codes for hit in hits
     )
-    return KnowledgeResult(
+    result = KnowledgeResult(
         query_text=text,
         query_codes=query.codes,
         hits=hits,
@@ -112,6 +114,28 @@ def run(
         origin_code=query.origin_code,
         origin_code_known=origin_code_known,
     )
+    return result.model_copy(update={"resolution": _resolution(result, ctx)})
+
+
+def _resolution(knowledge: KnowledgeResult, ctx: AgentContext) -> KbHit | None:
+    """The best document's Resolution chunk, unless the search already returned it.
+
+    Search ranks chunks by how well they match the symptoms, so a document's Resolution section
+    rarely makes the top five; without it the solution writes fix steps from general knowledge.
+    """
+    best = best_hit(knowledge)
+    if best is None:
+        return None
+    outcome = ctx.tools.try_call(AGENT, "get_kb_doc", {"doc_id": best.doc_id}, ctx.step_id)
+    if not outcome.ok:  # the extra context is optional; the search result stands
+        ctx.notes.append(f"resolution lookup skipped: {outcome.error}")
+        return None
+    doc: KbDocView | None = outcome.result
+    chunk_id = doc.section_chunks.get("Resolution") if doc else None
+    if doc is None or chunk_id is None or chunk_id in {hit.chunk_id for hit in knowledge.hits}:
+        return None
+    content = f"Resolution: {doc.sections['Resolution']}"
+    return best.model_copy(update={"chunk_id": chunk_id, "content": content})
 
 
 def expand(

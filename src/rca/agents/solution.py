@@ -68,7 +68,7 @@ def citable_refs(
     change: ChangeReport | None,
 ) -> list[str]:
     """Every reference ID shown to the model in this run; nothing else may be cited."""
-    refs = [hit.ref_id for hit in knowledge.hits]
+    refs = [hit.ref_id for hit in knowledge.shown_hits]
     refs += [entry.ref_id for entry in correlation.timeline]
     refs += [
         f"log:{log_id}" for cluster in findings.clusters for log_id in cluster.sample_log_ids[:3]
@@ -99,7 +99,7 @@ def prompt_parts(
         parts.append("<observations>\n" + "\n".join(findings.observations) + "\n</observations>")
     if change and change.candidates:
         parts.append(_changes_block(change))
-    for hit in knowledge.hits:
+    for hit in knowledge.shown_hits:
         parts.append(untrusted("evidence", f'id="{hit.ref_id}" {hit.content}'))
     parts.extend(_knowledge_warnings(knowledge))
 

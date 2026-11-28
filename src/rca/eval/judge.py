@@ -89,7 +89,10 @@ def _evidence(run: dict[str, Any]) -> list[str]:
     for step in reversed(run["steps"]):
         output = step.get("output") or {}
         if "knowledge" in output and not texts:
-            hits = output["knowledge"]["hits"][:MAX_EVIDENCE]
+            knowledge = output["knowledge"]
+            hits = knowledge["hits"][:MAX_EVIDENCE]
+            if knowledge.get("resolution"):
+                hits.append(knowledge["resolution"])
             texts += [f"kb:{hit['chunk_id']} {hit['content']}" for hit in hits]
         if "correlation" in output:
             timeline = output["correlation"]["timeline"]

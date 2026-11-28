@@ -192,6 +192,39 @@ def test_query_uses_the_message_behind_the_origin_code() -> None:
     assert "Timeout acquiring DB connection" in text and "retry succeeded" not in text
 
 
+def test_the_best_documents_resolution_is_attached_and_citable() -> None:
+    doc = KbDocView(
+        doc_id="KI-007",
+        doc_type="known_issue",
+        title="pool",
+        category="DB_POOL_EXHAUSTION",
+        error_codes=["PAY-4012"],
+        chunk_ids=["KI-007#c1", "KI-007#c3"],
+        sections={"Resolution": "Set DB_POOL_MAX back to 50; restart payment pods."},
+        section_chunks={"Resolution": "KI-007#c3"},
+    )
+    tools = FakeTools({"search_kb": [hit("KI-007", "DB_POOL_EXHAUSTION", True)], "get_kb_doc": doc})
+    knowledge = knowledge_search.run(INC, FINDINGS, CORR, make_ctx(tools))
+    assert knowledge.resolution is not None
+    assert knowledge.resolution.ref_id == "kb:KI-007#c3"
+    assert knowledge.resolution.content.startswith("Resolution: Set DB_POOL_MAX")
+    assert "kb:KI-007#c3" in solution.citable_refs(FINDINGS, CORR, knowledge, None)
+    assert [hit.chunk_id for hit in knowledge.hits] == ["KI-007#c1"]  # recall still uses search
+
+    already_found = FakeTools(
+        {
+            "search_kb": [
+                hit("KI-007", "DB_POOL_EXHAUSTION", True),
+                hit("KI-007", "DB_POOL_EXHAUSTION", True).model_copy(
+                    update={"chunk_id": "KI-007#c3"}
+                ),
+            ],
+            "get_kb_doc": doc,
+        }
+    )
+    assert knowledge_search.run(INC, FINDINGS, CORR, make_ctx(already_found)).resolution is None
+
+
 def test_relevance_needs_code_match_or_high_cosine() -> None:
     tools = FakeTools({"search_kb": [hit("KI-007", "DB_POOL_EXHAUSTION", True)]})
     k = knowledge_search.run(INC, FINDINGS, CORR, make_ctx(tools))

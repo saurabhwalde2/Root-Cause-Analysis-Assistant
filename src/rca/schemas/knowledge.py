@@ -34,6 +34,13 @@ class KnowledgeResult(BaseModel):
     attempts: int = 1
     origin_code: str | None = None  # the origin's main error code, if it has one
     origin_code_known: bool = False  # True if any retrieved document lists origin_code
+    # The best matching document's Resolution chunk, when search ranked it out of the hits.
+    resolution: KbHit | None = None
+
+    @property
+    def shown_hits(self) -> list[KbHit]:
+        """What the model is shown: the search hits, plus the Resolution chunk if there is one."""
+        return [*self.hits, self.resolution] if self.resolution else list(self.hits)
 
     def evidence(self) -> list[Evidence]:
         return [
