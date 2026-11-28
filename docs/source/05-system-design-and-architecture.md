@@ -42,35 +42,25 @@ Dependencies point downward only. A module may import from its own layer or lowe
 # llm/gateway.py: the only way any agent talks to an LLM
 class LLMGateway(Protocol):
     def generate_structured(
-        self,
-        *,
-        task: str,
-        system: str,
-        user_parts: list[str],
-        schema: type[T],
-        tools: list[Callable] | None = None,
+        self, *, task: str, system: str, user_parts: list[str],
+        schema: type[T], tools: list[Callable] | None = None,
         tier: Literal["default", "quality"] = "default",
         thinking: Literal["minimal", "low", "medium", "high"] = "low",
         run_id: str | None = None,
-    ) -> LLMResult[T]: ...  # .data (validated T), .usage, .cached, .model
-
+    ) -> LLMResult[T]: ...          # .data (validated T), .usage, .cached, .model
 
 # rag/embedder.py
 class Embedder(Protocol):
-    model_name: str
-    dim: int
-
+    model_name: str; dim: int
     def embed(self, texts: list[str]) -> list[list[float]]: ...
-
 
 # tools/registry.py: allow-list per agent
 TOOLS_BY_AGENT: dict[str, list[Callable]] = {
-    "log_analysis": [query_logs, get_error_summary],
-    "error_correlation": [get_trace, get_service_graph],
-    "change_analyzer": [get_deploy_events],
+    "log_analysis":     [query_logs, get_error_summary],
+    "error_correlation":[get_trace, get_service_graph],
+    "change_analyzer":  [get_deploy_events],
     "knowledge_search": [search_kb, get_kb_doc],
-    "solution": [],
-    "verifier": [],  # no tools: they work only from evidence in state
+    "solution": [], "verifier": [],          # no tools: they work only from evidence in state
 }
 ```
 
@@ -114,75 +104,43 @@ Agents do not talk to each other directly. They communicate only through the sha
 
 ```python
 class RootCauseCategory(StrEnum):
-    DB_POOL_EXHAUSTION = auto()
-    CACHE_TIMEOUT = auto()
-    TLS_CERT_EXPIRED = auto()
-    BAD_CONFIG_DEPLOY = auto()
-    THIRD_PARTY_TIMEOUT = auto()
-    MQ_CONSUMER_LAG = auto()
-    DISK_FULL = auto()
-    MEMORY_LEAK_OOM = auto()
-    DNS_FAILURE = auto()
-    UPSTREAM_RATE_LIMIT = auto()
-    AUTH_KEY_MISMATCH = auto()
-    DB_MIGRATION_LOCK = auto()
-    UNKNOWN = auto()  # the assistant is allowed, and expected, to abstain
-
+    DB_POOL_EXHAUSTION = auto(); CACHE_TIMEOUT = auto(); TLS_CERT_EXPIRED = auto()
+    BAD_CONFIG_DEPLOY = auto(); THIRD_PARTY_TIMEOUT = auto(); MQ_CONSUMER_LAG = auto()
+    DISK_FULL = auto(); MEMORY_LEAK_OOM = auto(); DNS_FAILURE = auto()
+    UPSTREAM_RATE_LIMIT = auto(); AUTH_KEY_MISMATCH = auto(); DB_MIGRATION_LOCK = auto()
+    UNKNOWN = auto()                       # the assistant is allowed, and expected, to abstain
 
 class ErrorCluster(BaseModel):
-    service: ServiceId
-    error_code: str | None
-    count: int
-    first_seen: datetime
-    last_seen: datetime
-    sample_log_ids: list[int] = Field(max_length=5)
-    sample_message: str = Field(max_length=300)
-
+    service: ServiceId; error_code: str | None; count: int
+    first_seen: datetime; last_seen: datetime
+    sample_log_ids: list[int] = Field(max_length=5); sample_message: str = Field(max_length=300)
 
 class LogFindings(BaseModel):
-    window_start: datetime
-    window_end: datetime
-    total_events: int
-    error_events: int
+    window_start: datetime; window_end: datetime; total_events: int; error_events: int
     clusters: list[ErrorCluster] = Field(max_length=15)
-    observations: list[str] = Field(max_length=5)  # LLM-written, short
+    observations: list[str] = Field(max_length=5)          # LLM-written, short
     suspected_services: list[ServiceId]
-    requested_specialists: list[
-        Literal["cascade", "change"]
-    ] = []  # a hint only; the router decides
+    requested_specialists: list[Literal["cascade", "change"]] = []   # a hint only; the router decides
     injection_flags: int = 0
 
-
 class Hypothesis(BaseModel):
-    statement: str = Field(max_length=300)
-    category: RootCauseCategory
-    origin_service: ServiceId | None
-    supporting_refs: list[str]
-    score: float = Field(ge=0, le=1)
-
+    statement: str = Field(max_length=300); category: RootCauseCategory
+    origin_service: ServiceId | None; supporting_refs: list[str]; score: float = Field(ge=0, le=1)
 
 class Evidence(BaseModel):
-    ref_id: str  # "kb:KI-007#c2" | "log:88123" | "chg:CHG-311"
-    kind: Literal["kb", "log", "change"]
-    snippet: str = Field(max_length=400)
-    score: float
-
+    ref_id: str          # "kb:KI-007#c2" | "log:88123" | "chg:CHG-311"
+    kind: Literal["kb", "log", "change"]; snippet: str = Field(max_length=400); score: float
 
 class FixStep(BaseModel):
-    order: int
-    action: str = Field(max_length=300)
-    risk: Literal["low", "medium", "high"]
-
+    order: int; action: str = Field(max_length=300); risk: Literal["low", "medium", "high"]
 
 class RootCauseReport(BaseModel):
     root_cause_category: RootCauseCategory
     origin_service: ServiceId | None
     summary: str = Field(max_length=600)
-    reasoning_steps: list[str] = Field(
-        min_length=2, max_length=6
-    )  # auditable rationale, not hidden CoT
+    reasoning_steps: list[str] = Field(min_length=2, max_length=6)   # auditable rationale, not hidden CoT
     confidence: float = Field(ge=0, le=1)
-    evidence_refs: list[str]  # must be a subset of the IDs retrieved in this run
+    evidence_refs: list[str]                       # must be a subset of the IDs retrieved in this run
     alternative_hypotheses: list[Hypothesis] = Field(max_length=2)
     recommended_fix: list[FixStep] = Field(max_length=6)
     verification_steps: list[str] = Field(max_length=5)
@@ -195,26 +153,22 @@ class RootCauseReport(BaseModel):
 
 ```python
 class Budget(BaseModel):
-    llm_calls_used: int = 0
-    max_llm_calls: int = 5
-    search_attempts: int = 0
-    max_search_attempts: int = 2  # initial + 1 expansion
-    regenerations: int = 0
-    max_regenerations: int = 1
-
+    llm_calls_used: int = 0; max_llm_calls: int = 5
+    search_attempts: int = 0; max_search_attempts: int = 2      # initial + 1 expansion
+    regenerations: int = 0;   max_regenerations: int = 1
 
 class RCAState(BaseModel):
     run_id: str
     incident: IncidentInput
     log_findings: LogFindings | None = None
     correlation: CorrelationReport | None = None
-    cascade: CascadeReport | None = None  # written only by cascade_analyzer
-    change: ChangeReport | None = None  # written only by change_analyzer
+    cascade: CascadeReport | None = None          # written only by cascade_analyzer
+    change: ChangeReport | None = None            # written only by change_analyzer
     knowledge: KnowledgeResult | None = None
     report: RootCauseReport | None = None
     verification: VerificationResult | None = None
     review: HumanReview | None = None
-    activated_agents: Annotated[list[str], operator.add] = []  # reducer: parallel-safe append
+    activated_agents: Annotated[list[str], operator.add] = []   # reducer: parallel-safe append
     errors: Annotated[list[StepError], operator.add] = []
     budget: Budget = Budget()
     status: Literal["running", "awaiting_review", "completed", "failed"] = "running"
@@ -227,45 +181,33 @@ Parallel nodes (cascade and change analyzers run in the same step) must write di
 ```python
 def build_graph(deps: Deps, checkpointer) -> CompiledStateGraph:
     g = StateGraph(RCAState)
-    for name, fn in NODES.items():  # thin adapters around agents/*.run
+    for name, fn in NODES.items():                       # thin adapters around agents/*.run
         g.add_node(name, partial(fn, deps=deps))
     g.add_edge(START, "intake_guard")
-    g.add_conditional_edges(
-        "intake_guard", route_after_intake, {"ok": "log_analysis", "reject": END}
-    )
+    g.add_conditional_edges("intake_guard", route_after_intake, {"ok": "log_analysis", "reject": END})
     g.add_edge("log_analysis", "error_correlation")
     # returns ["cascade_analyzer"], ["change_analyzer"], both (parallel fan-out), or ["knowledge_search"]
-    g.add_conditional_edges(
-        "error_correlation",
-        select_specialists,
-        ["cascade_analyzer", "change_analyzer", "knowledge_search"],
-    )
+    g.add_conditional_edges("error_correlation", select_specialists,
+                            ["cascade_analyzer", "change_analyzer", "knowledge_search"])
     g.add_edge("cascade_analyzer", "knowledge_search")
-    g.add_edge("change_analyzer", "knowledge_search")  # join: runs once after both finish
-    g.add_conditional_edges(
-        "knowledge_search", route_after_search, {"expand": "expand_search", "solve": "solution"}
-    )
+    g.add_edge("change_analyzer", "knowledge_search")    # join: runs once after both finish
+    g.add_conditional_edges("knowledge_search", route_after_search,
+                            {"expand": "expand_search", "solve": "solution"})
     g.add_edge("expand_search", "knowledge_search")
     g.add_edge("solution", "verifier")
-    g.add_conditional_edges(
-        "verifier",
-        route_after_verify,
-        {"regenerate": "solution", "review": "human_review", "final": "finalize"},
-    )
+    g.add_conditional_edges("verifier", route_after_verify,
+                            {"regenerate": "solution", "review": "human_review", "final": "finalize"})
     g.add_edge("human_review", "finalize")
     g.add_edge("finalize", END)
     return g.compile(checkpointer=checkpointer)
 
-
 # invoke with a hard step ceiling
 graph.invoke(initial_state, config={"configurable": {"thread_id": run_id}, "recursion_limit": 25})
-
 
 # human review node, and resume from the API
 def human_review(state: RCAState, deps: Deps) -> dict:
     decision = interrupt({"run_id": state.run_id, "report": state.report.model_dump(mode="json")})
     return {"review": HumanReview.model_validate(decision), "status": "completed"}
-
 
 graph.invoke(Command(resume=review.model_dump()), config={"configurable": {"thread_id": run_id}})
 ```
@@ -374,19 +316,15 @@ On-demand agents come from a registry. Each entry has a trigger (a pure function
 ```python
 # orchestration/routing.py
 SPECIALISTS: dict[str, Specialist] = {
-    "cascade_analyzer": Specialist(trigger=is_cascade, llm_cost=0),
-    "change_analyzer": Specialist(trigger=has_recent_change, llm_cost=0),
-    # "dns_probe": Specialist(trigger=has_dns_errors, llm_cost=0),   # example future specialist
+  "cascade_analyzer": Specialist(trigger=is_cascade,         llm_cost=0),
+  "change_analyzer":  Specialist(trigger=has_recent_change,  llm_cost=0),
+  # "dns_probe": Specialist(trigger=has_dns_errors, llm_cost=0),   # example future specialist
 }
 
-
 def select_specialists(state: RCAState) -> list[str]:
-    chosen = [
-        n
-        for n, s in SPECIALISTS.items()
-        if (s.trigger(state) or n.split("_")[0] in state.log_findings.requested_specialists)
-        and state.budget.llm_calls_used + s.llm_cost <= state.budget.max_llm_calls
-    ]
+    chosen = [n for n, s in SPECIALISTS.items()
+              if (s.trigger(state) or n.split("_")[0] in state.log_findings.requested_specialists)
+              and state.budget.llm_calls_used + s.llm_cost <= state.budget.max_llm_calls]
     return chosen or ["knowledge_search"]
 ```
 

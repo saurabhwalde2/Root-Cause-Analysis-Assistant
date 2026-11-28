@@ -42,6 +42,7 @@ markers = [
 line-length = 100
 target-version = "py312"
 src = ["src", "tests"]
+extend-exclude = ["docs"]   # docs/source holds the spec verbatim; never reformat it
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "S", "UP", "N"]

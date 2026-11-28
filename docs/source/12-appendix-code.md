@@ -360,20 +360,11 @@ class GeminiClient:
 
     def __init__(self, api_key: str, timeout_s: int) -> None:
         self._client = genai.Client(
-            api_key=api_key,
-            http_options=types.HttpOptions(timeout=timeout_s * 1000),  # ms
+            api_key=api_key, http_options=types.HttpOptions(timeout=timeout_s * 1000)  # ms
         )
 
-    def generate(
-        self,
-        *,
-        model: str,
-        system: str,
-        contents: list,
-        schema: type | None,
-        thinking: str,
-        tools: list | None = None,
-    ) -> "RawLLMResponse":
+    def generate(self, *, model: str, system: str, contents: list, schema: type | None,
+                 thinking: str, tools: list | None = None) -> "RawLLMResponse":
         config = types.GenerateContentConfig(
             system_instruction=system,
             response_mime_type="application/json" if schema else None,
@@ -394,8 +385,6 @@ class GeminiClient:
             tokens_thinking=getattr(usage, "thoughts_token_count", 0) or 0,
             model=model,
         )
-
-
 # Verify these attribute names against the installed SDK on Day 1 (smoke test) and adjust if needed.
 ```
 
@@ -405,15 +394,14 @@ class GeminiClient:
 import hashlib, hmac, re
 
 PATTERNS: list[tuple[str, re.Pattern[str]]] = [
-    ("JWT", re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b")),
+    ("JWT",   re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b")),
     ("TOKEN", re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._~+/=-]{16,}")),
-    ("APIKEY", re.compile(r"\b(AIza[0-9A-Za-z_-]{30,}|sk-[A-Za-z0-9]{20,})\b")),
+    ("APIKEY",re.compile(r"\b(AIza[0-9A-Za-z_-]{30,}|sk-[A-Za-z0-9]{20,})\b")),
     ("EMAIL", re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")),
-    ("CARD", re.compile(r"\b(?:\d[ -]?){13,19}\b")),  # confirmed with Luhn below
+    ("CARD",  re.compile(r"\b(?:\d[ -]?){13,19}\b")),            # confirmed with Luhn below
     ("PHONE", re.compile(r"(?:\+91[ -]?)?\b[6-9]\d{4}[ -]?\d{5}\b")),
-    ("IP", re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")),
+    ("IP",    re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")),
 ]
-
 
 def _luhn_ok(digits: str) -> bool:
     total = 0
@@ -426,11 +414,9 @@ def _luhn_ok(digits: str) -> bool:
         total += n
     return total % 10 == 0
 
-
 def mask_text(text: str) -> tuple[str, dict[str, int]]:
     counts: dict[str, int] = {}
     for label, pat in PATTERNS:
-
         def repl(m: re.Match[str], label: str = label) -> str:
             if label == "CARD":
                 digits = re.sub(r"\D", "", m.group())
@@ -438,10 +424,8 @@ def mask_text(text: str) -> tuple[str, dict[str, int]]:
                     return m.group()
             counts[label] = counts.get(label, 0) + 1
             return f"<{label}_{counts[label]}>"
-
         text = pat.sub(repl, text)
     return text, counts
-
 
 def pseudonymize_user(user_id: str, secret: bytes) -> str:
     return "user_" + hmac.new(secret, user_id.encode(), hashlib.sha256).hexdigest()[:8]
