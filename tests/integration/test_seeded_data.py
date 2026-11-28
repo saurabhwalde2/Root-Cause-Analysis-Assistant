@@ -38,10 +38,14 @@ def test_no_raw_email_in_tickets(owner) -> None:
     )
 
 
-def test_every_incident_has_a_label(owner) -> None:
-    n_inc = owner.execute("SELECT count(*) FROM app.incidents").fetchone()[0]
-    n_gt = owner.execute("SELECT count(*) FROM eval.ground_truth").fetchone()[0]
-    assert n_inc == n_gt > 0
+def test_every_label_has_its_incident(owner) -> None:
+    # Custom incidents created through the API have no label; seeded ones all do.
+    missing = owner.execute(
+        "SELECT count(*) FROM eval.ground_truth g "
+        "WHERE NOT EXISTS (SELECT 1 FROM app.incidents i WHERE i.incident_id = g.incident_id)"
+    ).fetchone()[0]
+    assert missing == 0
+    assert owner.execute("SELECT count(*) FROM eval.ground_truth").fetchone()[0] > 0
 
 
 def test_external_provider_is_a_service_without_logs(owner) -> None:
