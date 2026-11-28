@@ -1,0 +1,19 @@
+.env
+.env.*
+.git
+.gitignore
+.gitattributes
+.venv
+__pycache__
+*.pyc
+.pytest_cache
+.ruff_cache
+.mypy_cache
+data
+reports
+tests
+docs
+# Root-level markdown only. Prompt templates under src/ must stay in the image,
+# so do not widen this to **/*.md.
+*.md
+!README.md
