@@ -65,7 +65,12 @@ TOOLS: dict[str, ToolSpec] = {
 
 TOOLS_BY_AGENT: dict[str, tuple[str, ...]] = {
     "log_analysis": ("get_error_summary", "query_logs"),
-    "error_correlation": ("get_failing_spans", "get_trace", "get_service_graph"),
+    "error_correlation": (
+        "get_failing_spans",
+        "get_trace",
+        "get_service_graph",
+        "get_deploy_events",
+    ),
     "cascade_analyzer": ("get_failing_spans", "get_service_graph", "get_trace"),
     "change_analyzer": ("get_deploy_events",),
     "knowledge_search": ("search_kb", "get_kb_doc"),

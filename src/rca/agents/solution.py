@@ -31,6 +31,7 @@ def run(
     ctx: AgentContext,
     change: ChangeReport | None = None,
     invalid_refs: list[str] | None = None,
+    unsupported_claims: list[str] | None = None,
 ) -> RootCauseReport:
     if not ctx.can_call():
         return fallback_report(inp, findings, corr, knowledge, ctx, "no LLM budget")
@@ -40,7 +41,9 @@ def run(
             AGENT,
             task=f"{AGENT}.report",
             system=prompt.system,
-            user_parts=user_parts(inp, findings, corr, knowledge, change, invalid_refs),
+            user_parts=user_parts(
+                inp, findings, corr, knowledge, change, invalid_refs, unsupported_claims
+            ),
             schema=RootCauseDraftLLM,
             thinking="medium",
             prompt_version=prompt.version,
@@ -74,6 +77,7 @@ def user_parts(
     knowledge: KnowledgeResult,
     change: ChangeReport | None,
     invalid_refs: list[str] | None,
+    unsupported_claims: list[str] | None = None,
 ) -> list[str]:
     timeline = "\n".join(
         f"- {t.ts:%H:%M:%S.%f}"[:-3] + f" {t.service.value} {t.signal} [{t.ref_id}]"
@@ -124,6 +128,12 @@ def user_parts(
             "Your previous report cited references that were not provided: "
             + ", ".join(invalid_refs)
             + ". Cite only the listed references."
+        )
+    if unsupported_claims:
+        parts.append(
+            "A reviewer found these statements in your previous report unsupported by the "
+            "evidence. Remove them or support them with the evidence shown:\n- "
+            + "\n- ".join(unsupported_claims)
         )
     parts.append("Task: produce the root-cause report. Use only the evidence above.")
     return parts

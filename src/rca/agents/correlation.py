@@ -52,7 +52,9 @@ def run(inp: IncidentInput, findings: LogFindings, ctx: AgentContext) -> Correla
 
     origin_spans = [s for s in firsts if s.service == origin_name]
     first_error = min((_fail_time(s, k) for s in origin_spans), default=None)
+    suspects = [origin, *(ServiceId(s) for s in counts)]
     return CorrelationReport(
+        recent_changes=_recent_changes(ctx, suspects, first_error),
         origin_service=origin,
         origin_share=round(share, 3),
         pattern=pattern,
@@ -61,6 +63,26 @@ def run(inp: IncidentInput, findings: LogFindings, ctx: AgentContext) -> Correla
         hypotheses=_hypotheses(counts, firsts, origin, origin_name, len(firsts)),
         traces_examined=len(firsts),
     )
+
+
+def _recent_changes(
+    ctx: AgentContext, services: list[ServiceId], first_error: datetime | None
+) -> list[str]:
+    """IDs of changes on the suspected services shortly before the first error (routing input)."""
+    if first_error is None:
+        return []
+    lookback = timedelta(minutes=ctx.settings.change_lookback_min)
+    rows = ctx.tools.call(
+        AGENT,
+        "get_deploy_events",
+        {
+            "start": first_error - lookback,
+            "end": first_error,
+            "services": list(dict.fromkeys(s.value for s in services)),
+        },
+        ctx.step_id,
+    )
+    return [r["change_id"] for r in rows]
 
 
 def _fail_time(span: FailingSpan, k: float) -> datetime:

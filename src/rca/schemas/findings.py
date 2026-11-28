@@ -63,3 +63,4 @@ class CorrelationReport(BaseModel):
     timeline: list[TimelineEntry] = Field(default_factory=list, max_length=20)
     hypotheses: list[Hypothesis] = Field(default_factory=list, max_length=3)
     traces_examined: int = 0
+    recent_changes: list[str] = Field(default_factory=list)  # change IDs in the lookback

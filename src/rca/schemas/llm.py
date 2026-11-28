@@ -86,3 +86,8 @@ class RootCauseDraftLLM(BaseModel):
 
 class QueryRewriteLLM(BaseModel):
     query: str
+
+
+class GroundingLLM(BaseModel):
+    unsupported_claims: list[str]
+    verdict: Literal["supported", "partially", "unsupported"]
