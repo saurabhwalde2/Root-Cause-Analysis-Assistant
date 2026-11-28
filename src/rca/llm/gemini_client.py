@@ -67,13 +67,14 @@ class GeminiClient:
                 types.Tool(
                     function_declarations=[
                         types.FunctionDeclaration(
-                            name=t.name, description=t.description,
+                            name=t.name,
+                            description=t.description,
                             parameters_json_schema=t.parameters,
                         )
                         for t in tools
                     ]
                 )
-            ]  # fmt: skip
+            ]
         elif schema is not None:
             config.response_mime_type = "application/json"
             config.response_json_schema = schema

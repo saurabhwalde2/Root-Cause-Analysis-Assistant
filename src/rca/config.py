@@ -72,9 +72,10 @@ class Settings(BaseSettings):
     rag_candidates: int = 20
     rag_top_k: int = 5
     rag_max_chunks_per_doc: int = 2
-    rag_relevance_threshold: float = 0.70
+    rag_relevance_threshold: float = 0.80
     rrf_k: int = 60
     rrf_code_boost: float = 0.02
+    rrf_known_issue_bonus: float = 0.005
     hnsw_ef_search: int = 100
 
     # --- tools ---

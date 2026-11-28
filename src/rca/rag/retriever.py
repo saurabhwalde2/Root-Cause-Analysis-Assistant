@@ -2,7 +2,9 @@
 
 Full-text terms are OR-joined, so a chunk needs only one matching term to be a candidate (the
 default AND semantics would require every term). Chunks whose document lists one of the query's
-error codes get a fixed boost, because embeddings blur exact codes such as PAY-4012.
+error codes get a fixed boost, because embeddings blur exact codes such as PAY-4012. Known
+issues get a small extra bonus so that, among documents sharing a code, the curated answer
+ranks above historical postmortems.
 """
 
 import re
@@ -24,8 +26,9 @@ f AS (
 SELECT c.chunk_id, c.doc_id, d.doc_type, d.title, d.category, c.content,
        1 - (c.embedding <=> %(qvec)s::vector) AS cosine,
        COALESCE(1.0 / (%(k)s + v.r), 0) + COALESCE(1.0 / (%(k)s + f.r), 0)
-         + CASE WHEN d.error_codes && %(codes)s::text[] THEN %(boost)s ELSE 0 END AS rrf,
-       d.error_codes && %(codes)s::text[] AS code_match
+         + CASE WHEN d.error_codes && %(codes)s::text[] THEN %(boost)s ELSE 0 END
+         + CASE WHEN d.doc_type = 'known_issue' THEN %(ki_bonus)s ELSE 0 END AS rrf,
+       d.error_codes && %(codes)s::text[] AS code_match, d.error_codes
 FROM kb.chunks c
 JOIN kb.documents d USING (doc_id)
 LEFT JOIN v USING (chunk_id)
@@ -44,6 +47,7 @@ class RetrievalParams:
     max_per_doc: int = 2
     rrf_k: int = 60
     code_boost: float = 0.02
+    known_issue_bonus: float = 0.005  # curated answers outrank postmortems that share a code
     ef_search: int = 100
 
 
@@ -76,21 +80,29 @@ def hybrid_search(
                 "cand": params.candidates,
                 "k": params.rrf_k,
                 "boost": params.code_boost,
+                "ki_bonus": params.known_issue_bonus,
             },
         ).fetchall()
     hits: list[KbHit] = []
     per_doc: dict[str, int] = {}
-    for chunk_id, doc_id, doc_type, title, category, content, cosine, rrf, code_match in rows:
+    for chunk_id, doc_id, doc_type, title, category, content, cosine, rrf, match, codes in rows:
         if per_doc.get(doc_id, 0) >= params.max_per_doc:
             continue
         per_doc[doc_id] = per_doc.get(doc_id, 0) + 1
         hits.append(
             KbHit(
-                chunk_id=chunk_id, doc_id=doc_id, doc_type=doc_type, title=title,
-                category=category, content=content, cosine=round(float(cosine), 4),
-                rrf=round(float(rrf), 5), code_match=bool(code_match),
+                chunk_id=chunk_id,
+                doc_id=doc_id,
+                doc_type=doc_type,
+                title=title,
+                category=category,
+                content=content,
+                cosine=round(float(cosine), 4),
+                rrf=round(float(rrf), 5),
+                code_match=bool(match),
+                doc_codes=list(codes),
             )
-        )  # fmt: skip
+        )
         if len(hits) == params.top_k:
             break
     return hits

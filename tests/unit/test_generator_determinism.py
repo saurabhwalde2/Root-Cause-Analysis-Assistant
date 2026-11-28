@@ -10,10 +10,21 @@ from pathlib import Path
 def _generate(out: Path, hash_seed: str) -> dict:
     env = {**os.environ, "PYTHONHASHSEED": hash_seed}
     subprocess.run(
-        [sys.executable, "-m", "rca.data_gen.cli", "--seed", "42", "--scale", "small",
-         "--out", str(out)],
-        check=True, env=env, capture_output=True,
-    )  # fmt: skip
+        [
+            sys.executable,
+            "-m",
+            "rca.data_gen.cli",
+            "--seed",
+            "42",
+            "--scale",
+            "small",
+            "--out",
+            str(out),
+        ],
+        check=True,
+        env=env,
+        capture_output=True,
+    )
     return json.loads((out / "manifest.json").read_text(encoding="utf-8"))
 
 
@@ -28,10 +39,21 @@ def test_different_seed_gives_different_logs(tmp_path: Path, small_dataset: Path
     env = {**os.environ, "PYTHONHASHSEED": "0"}
     out = tmp_path / "other"
     subprocess.run(
-        [sys.executable, "-m", "rca.data_gen.cli", "--seed", "7", "--scale", "small",
-         "--out", str(out)],
-        check=True, env=env, capture_output=True,
-    )  # fmt: skip
+        [
+            sys.executable,
+            "-m",
+            "rca.data_gen.cli",
+            "--seed",
+            "7",
+            "--scale",
+            "small",
+            "--out",
+            str(out),
+        ],
+        check=True,
+        env=env,
+        capture_output=True,
+    )
     ours = json.loads((small_dataset / "manifest.json").read_text(encoding="utf-8"))
     other = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
     assert ours["sha256"]["raw/logs.jsonl"] != other["sha256"]["raw/logs.jsonl"]

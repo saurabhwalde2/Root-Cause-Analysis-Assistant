@@ -62,39 +62,80 @@ class Repository:
         )[0][0]
 
     def finish_step(
-        self, step_id: int, status: str, output: dict | None, llm_calls: int,
-        tokens_in: int, tokens_out: int, duration_ms: int, error: str | None = None,
-    ) -> None:  # fmt: skip
+        self,
+        step_id: int,
+        status: str,
+        output: dict | None,
+        llm_calls: int,
+        tokens_in: int,
+        tokens_out: int,
+        duration_ms: int,
+        error: str | None = None,
+    ) -> None:
         self._exec(
             "UPDATE app.agent_steps SET status = %s, output = %s, llm_calls = %s, tokens_in = %s, "
             "tokens_out = %s, duration_ms = %s, error = %s WHERE step_id = %s",
-            (status, Jsonb(output) if output is not None else None, llm_calls, tokens_in,
-             tokens_out, duration_ms, error, step_id),
-        )  # fmt: skip
+            (
+                status,
+                Jsonb(output) if output is not None else None,
+                llm_calls,
+                tokens_in,
+                tokens_out,
+                duration_ms,
+                error,
+                step_id,
+            ),
+        )
 
     # ------------------------------------------------------------------ calls
     def record_tool_call(
-        self, step_id: int | None, tool_name: str, args: dict, rows: int | None,
-        allowed: bool, duration_ms: int, error: str | None,
-    ) -> None:  # fmt: skip
+        self,
+        step_id: int | None,
+        tool_name: str,
+        args: dict,
+        rows: int | None,
+        allowed: bool,
+        duration_ms: int,
+        error: str | None,
+    ) -> None:
         if step_id is None:
             return
         self._exec(
             "INSERT INTO app.tool_calls (step_id, tool_name, args, rows_returned, allowed, "
             "duration_ms, error) VALUES (%s, %s, %s, %s, %s, %s, %s)",
-            (step_id, tool_name, Jsonb(json.loads(json.dumps(args, default=str))), rows, allowed,
-             duration_ms, error),
-        )  # fmt: skip
+            (
+                step_id,
+                tool_name,
+                Jsonb(json.loads(json.dumps(args, default=str))),
+                rows,
+                allowed,
+                duration_ms,
+                error,
+            ),
+        )
 
     def record_llm_call(self, r: LLMCallRecord) -> None:
         self._exec(
             "INSERT INTO app.llm_calls (run_id, agent_name, task, model, attempt, cached, "
             "valid_first_try, repaired, tokens_in, tokens_out, tokens_thinking, latency_ms, "
             "wait_ms, error) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
-            (r.run_id, r.agent_name, r.task, r.model, r.attempt, r.cached, r.valid_first_try,
-             r.repaired, r.tokens_in, r.tokens_out, r.tokens_thinking, r.latency_ms, r.wait_ms,
-             r.error),
-        )  # fmt: skip
+            (
+                r.run_id,
+                r.agent_name,
+                r.task,
+                r.model,
+                r.attempt,
+                r.cached,
+                r.valid_first_try,
+                r.repaired,
+                r.tokens_in,
+                r.tokens_out,
+                r.tokens_thinking,
+                r.latency_ms,
+                r.wait_ms,
+                r.error,
+            ),
+        )
 
     def requests_today(self, model: str) -> int:
         """Requests sent to `model` on the current quota day (America/Los_Angeles)."""

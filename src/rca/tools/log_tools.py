@@ -102,11 +102,18 @@ def get_error_summary(args: ErrorSummaryArgs, conn: psycopg.Connection) -> Error
     ).fetchall()
     clusters = [
         ClusterRow(
-            service=s, level=lvl, error_code=code, count=n, first_seen=first, last_seen=last,
-            sample_log_ids=list(ids), sample_message=msg[:300], benign=_is_benign(code),
+            service=s,
+            level=lvl,
+            error_code=code,
+            count=n,
+            first_seen=first,
+            last_seen=last,
+            sample_log_ids=list(ids),
+            sample_message=msg[:300],
+            benign=_is_benign(code),
         )
         for s, lvl, code, n, first, last, ids, msg in rows
-    ]  # fmt: skip
+    ]
     lat = conn.execute(
         """
         SELECT service_id,
@@ -144,10 +151,14 @@ def query_logs(args: QueryLogsArgs, conn: psycopg.Connection) -> list[LogLine]:
         LIMIT %(limit)s
         """,
         {
-            "svc": args.service.value, "start": args.start, "end": args.end,
-            "level": args.level, "code": args.error_code, "limit": args.limit,
+            "svc": args.service.value,
+            "start": args.start,
+            "end": args.end,
+            "level": args.level,
+            "code": args.error_code,
+            "limit": args.limit,
         },
-    ).fetchall()  # fmt: skip
+    ).fetchall()
     return [_line(r) for r in rows]
 
 
@@ -165,8 +176,12 @@ def get_failing_spans(
     args: FailingSpansArgs, conn: psycopg.Connection, latency_k: float = 3.0
 ) -> FailingSpans:
     """Spans that errored, or ran >= latency_k x their service's baseline p95 (and >= 100 ms)."""
-    params = {"start": args.start, "end": args.end, "base": args.start - BASELINE_LOOKBACK,
-              "k": latency_k}  # fmt: skip
+    params = {
+        "start": args.start,
+        "end": args.end,
+        "base": args.start - BASELINE_LOOKBACK,
+        "k": latency_k,
+    }
     base = dict(
         conn.execute(
             """
@@ -200,12 +215,19 @@ def get_failing_spans(
     ).fetchall()
     spans = [
         FailingSpan(
-            log_id=i, ts=ts, service=s, level=lvl, error_code=code, message=msg[:300],
-            correlation_id=corr, latency_ms=lat, baseline_p95_ms=p95,
+            log_id=i,
+            ts=ts,
+            service=s,
+            level=lvl,
+            error_code=code,
+            message=msg[:300],
+            correlation_id=corr,
+            latency_ms=lat,
+            baseline_p95_ms=p95,
         )
         for i, ts, s, lvl, code, msg, corr, lat, p95 in rows
         if not _is_benign(code)
-    ]  # fmt: skip
+    ]
     untraced = dict(
         conn.execute(
             """
@@ -218,9 +240,10 @@ def get_failing_spans(
         ).fetchall()
     )
     return FailingSpans(
-        spans=spans, baseline_p95_ms={k: float(v) for k, v in base.items()},
+        spans=spans,
+        baseline_p95_ms={k: float(v) for k, v in base.items()},
         untraced_signals=untraced,
-    )  # fmt: skip
+    )
 
 
 def get_service_graph(_: ServiceGraphArgs, conn: psycopg.Connection) -> list[dict[str, Any]]:
@@ -254,6 +277,13 @@ def get_deploy_events(args: DeployEventsArgs, conn: psycopg.Connection) -> list[
 def _line(r: tuple) -> LogLine:
     log_id, ts, svc, host, level, code, msg, corr, lat = r
     return LogLine(
-        log_id=log_id, ts=ts, service=svc, host=host, level=level, error_code=code,
-        message=msg[:300], correlation_id=corr, latency_ms=lat,
-    )  # fmt: skip
+        log_id=log_id,
+        ts=ts,
+        service=svc,
+        host=host,
+        level=level,
+        error_code=code,
+        message=msg[:300],
+        correlation_id=corr,
+        latency_ms=lat,
+    )

@@ -49,9 +49,17 @@ def ingest_kb(
         conn.execute(
             "INSERT INTO kb.documents (doc_id, doc_type, title, service_ids, error_codes, "
             "category, source_path, content_sha256) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
-            (doc.doc_id, doc.doc_type, doc.title, list(doc.services), list(doc.error_codes),
-             doc.category, doc.source_path, doc.sha256),
-        )  # fmt: skip
+            (
+                doc.doc_id,
+                doc.doc_type,
+                doc.title,
+                list(doc.services),
+                list(doc.error_codes),
+                doc.category,
+                doc.source_path,
+                doc.sha256,
+            ),
+        )
         with conn.cursor() as cur:
             cur.executemany(
                 "INSERT INTO kb.chunks (chunk_id, doc_id, chunk_index, content, embedding, "

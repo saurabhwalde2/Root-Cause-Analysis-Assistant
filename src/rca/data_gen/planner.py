@@ -112,10 +112,11 @@ def _assign_scenarios(rng: random.Random, spec: ScaleSpec) -> list[tuple[Difficu
             keys = [major]
             if ambiguous_seen % 2 == 0:  # two concurrent faults; otherwise a fault + a deploy
                 minors = [
-                    k for k in KNOWN_KEYS
+                    k
+                    for k in KNOWN_KEYS
                     if SCENARIOS[k].fault.origin != SCENARIOS[major].fault.origin
                     and SCENARIOS[k].fault.mode != "none"
-                ]  # fmt: skip
+                ]
                 keys.append(rng.choice(minors))
             ambiguous_seen += 1
             out.append((difficulty, keys))
@@ -178,7 +179,7 @@ def plan_incidents(rng: random.Random, scale: str, start: datetime) -> Plan:
                 {},
                 changes,
                 SCENARIOS[keys[1]] if len(keys) == 2 else None,
-            )  # fmt: skip
+            )
         )
         cursor = end + (spec.gap_min + rng.randint(0, 15)) * MIN
     if windows[-1].end_ms + 10 * MIN > total_ms:
@@ -210,12 +211,24 @@ def _incident_changes(
     out: list[dict] = []
     spec = SCENARIOS[keys[0]].change
     if spec and rng.random() < spec.probability:
-        out.append(_change(rng, onset - rng.randint(2, 10) * MIN, spec.service, spec.change_type,
-                           dict(spec.details), spec.bump_version, minor=True))  # fmt: skip
+        out.append(
+            _change(
+                rng,
+                onset - rng.randint(2, 10) * MIN,
+                spec.service,
+                spec.change_type,
+                dict(spec.details),
+                spec.bump_version,
+                minor=True,
+            )
+        )
     if difficulty == D.NOISY:  # red herring on a service outside the failure path
         involved = {SCENARIOS[keys[0]].fault.origin, *SCENARIOS[keys[0]].fault.echoes}
-        others = [s for s in (S.NOTIFICATION_SERVICE, S.AUTH_SERVICE, S.INVENTORY_SERVICE,
-                              S.ORDER_SERVICE) if s not in involved]  # fmt: skip
+        others = [
+            s
+            for s in (S.NOTIFICATION_SERVICE, S.AUTH_SERVICE, S.INVENTORY_SERVICE, S.ORDER_SERVICE)
+            if s not in involved
+        ]
         out.append(
             _change(
                 rng,
@@ -241,9 +254,14 @@ def _incident_changes(
 
 
 def _change(
-    rng: random.Random, t: int, service: ServiceId, change_type: str, details: dict,
-    bump: bool, minor: bool = False,
-) -> dict:  # fmt: skip
+    rng: random.Random,
+    t: int,
+    service: ServiceId,
+    change_type: str,
+    details: dict,
+    bump: bool,
+    minor: bool = False,
+) -> dict:
     return {
         "t": t + rng.randrange(60_000),
         "service": service.value,

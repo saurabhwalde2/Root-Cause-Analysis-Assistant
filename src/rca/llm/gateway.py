@@ -63,9 +63,15 @@ class LLMGateway(Protocol):
 
 class LLMClient(Protocol):
     def generate(
-        self, *, model: str, system: str, contents: list[str], schema: dict | None,
-        thinking: str, tools: list[ToolDecl] | None = None,
-    ) -> RawResponse: ...  # fmt: skip
+        self,
+        *,
+        model: str,
+        system: str,
+        contents: list[str],
+        schema: dict | None,
+        thinking: str,
+        tools: list[ToolDecl] | None = None,
+    ) -> RawResponse: ...
 
 
 class CallStore(Protocol):
@@ -99,11 +105,15 @@ class GeminiGateway:
         rpm = settings.llm_rpm * settings.llm_rpm_target_fraction
         self._buckets = {
             m: TokenBucket(rpm)  # real time; `sleep` is only for retry backoff
-            for m in {settings.llm_model_default, settings.llm_model_fallback,
-                      settings.llm_model_quality}
-        }  # fmt: skip
-        self._quota = DailyQuota(settings.llm_rpd, settings.llm_rpd_stop_fraction,
-                                 store.requests_today)  # fmt: skip
+            for m in {
+                settings.llm_model_default,
+                settings.llm_model_fallback,
+                settings.llm_model_quality,
+            }
+        }
+        self._quota = DailyQuota(
+            settings.llm_rpd, settings.llm_rpd_stop_fraction, store.requests_today
+        )
         self.payload_log: list[str] = []  # filled only when LLM_LOG_PAYLOADS=true (tests)
 
     # ------------------------------------------------------------------ public
@@ -133,10 +143,14 @@ class GeminiGateway:
         ctx = {"task": task, "run_id": run_id, "agent_name": agent}
 
         key = cache_key(
-            model=model, prompt_version=prompt_version, system=system, user_parts=parts,
-            schema=json_schema, tools=[t.model_dump() for t in tools] if tools else None,
+            model=model,
+            prompt_version=prompt_version,
+            system=system,
+            user_parts=parts,
+            schema=json_schema,
+            tools=[t.model_dump() for t in tools] if tools else None,
             thinking=thinking,
-        )  # fmt: skip
+        )
         if self._s.llm_cache_enabled and (hit := self._store.cache_get(key)) is not None:
             self._store.record_llm_call(LLMCallRecord(model=model, cached=True, **ctx))
             raw = RawResponse(text=hit.get("text"), function_calls=hit.get("function_calls", []))
@@ -148,15 +162,24 @@ class GeminiGateway:
         raw, used_model, record = self._call_with_fallback(
             model, system, parts, json_schema, thinking, tools, deadline, ctx
         )
-        result = self._parse(raw, record, schema, tools, used_model, max_calls,
-                             (system, parts, json_schema, thinking, deadline, ctx))  # fmt: skip
+        result = self._parse(
+            raw,
+            record,
+            schema,
+            tools,
+            used_model,
+            max_calls,
+            (system, parts, json_schema, thinking, deadline, ctx),
+        )
         result.used_fallback_model = used_model != model
         if self._s.llm_cache_enabled and not result.repaired:
             self._store.cache_put(
-                key, used_model,
+                key,
+                used_model,
                 {"text": raw.text, "function_calls": [list(c) for c in raw.function_calls]},
-                raw.tokens_in, raw.tokens_out,
-            )  # fmt: skip
+                raw.tokens_in,
+                raw.tokens_out,
+            )
         return result
 
     # ------------------------------------------------------------------ internals
@@ -166,17 +189,25 @@ class GeminiGateway:
         return clean
 
     def _call_with_fallback(
-        self, model: str, system: str, parts: list[str], schema: dict | None, thinking: str,
-        tools: list[ToolDecl] | None, deadline: float | None, ctx: dict,
-    ) -> tuple[RawResponse, str, LLMCallRecord]:  # fmt: skip
+        self,
+        model: str,
+        system: str,
+        parts: list[str],
+        schema: dict | None,
+        thinking: str,
+        tools: list[ToolDecl] | None,
+        deadline: float | None,
+        ctx: dict,
+    ) -> tuple[RawResponse, str, LLMCallRecord]:
         candidates = list(dict.fromkeys([model, self._s.llm_model_fallback]))
         errors: list[str] = []
         quota_hits = 0
         for candidate in candidates:
             try:
                 self._quota.check(candidate)
-                raw, record = self._call(candidate, system, parts, schema, thinking, tools,
-                                         deadline, ctx)  # fmt: skip
+                raw, record = self._call(
+                    candidate, system, parts, schema, thinking, tools, deadline, ctx
+                )
                 return raw, candidate, record
             except RETRYABLE as exc:  # retries exhausted on this model; try the fallback
                 errors.append(f"{candidate}: {type(exc).__name__}")
@@ -190,9 +221,16 @@ class GeminiGateway:
         raise LLMUnavailable("; ".join(errors))
 
     def _call(
-        self, model: str, system: str, parts: list[str], schema: dict | None, thinking: str,
-        tools: list[ToolDecl] | None, deadline: float | None, ctx: dict,
-    ) -> tuple[RawResponse, LLMCallRecord]:  # fmt: skip
+        self,
+        model: str,
+        system: str,
+        parts: list[str],
+        schema: dict | None,
+        thinking: str,
+        tools: list[ToolDecl] | None,
+        deadline: float | None,
+        ctx: dict,
+    ) -> tuple[RawResponse, LLMCallRecord]:
         """One logical call: physical attempts with backoff until success, limit or deadline."""
 
         def stop(state: RetryCallState) -> bool:
@@ -206,13 +244,22 @@ class GeminiGateway:
                 return exc.retry_after_s
             return 2**state.attempt_number + random.uniform(0, 1)  # noqa: S311 (jitter)
 
-        for attempt in Retrying(stop=stop, wait=wait, reraise=True, sleep=self._sleep,
-                                retry=retry_if_exception_type(RETRYABLE)):  # fmt: skip
+        for attempt in Retrying(
+            stop=stop,
+            wait=wait,
+            reraise=True,
+            sleep=self._sleep,
+            retry=retry_if_exception_type(RETRYABLE),
+        ):
             with attempt:
                 if not self._time_left(deadline):
                     raise DeadlineExceeded(f"{ctx['task']}: run deadline too close")
-                record = LLMCallRecord(model=model, attempt=attempt.retry_state.attempt_number,
-                                       wait_ms=self._buckets[model].acquire(), **ctx)  # fmt: skip
+                record = LLMCallRecord(
+                    model=model,
+                    attempt=attempt.retry_state.attempt_number,
+                    wait_ms=self._buckets[model].acquire(),
+                    **ctx,
+                )
                 try:
                     raw = self._client.generate(
                         model=model,
@@ -235,11 +282,18 @@ class GeminiGateway:
         return deadline is None or deadline - self._clock() >= self._s.llm_timeout_s
 
     def _parse(
-        self, raw: RawResponse, record: LLMCallRecord | None, schema: type[T],
-        tools: list[ToolDecl] | None, model: str, max_calls: int = 1, retry: tuple | None = None,
-    ) -> LLMResult[T]:  # fmt: skip
-        usage = Usage(tokens_in=raw.tokens_in, tokens_out=raw.tokens_out,
-                      tokens_thinking=raw.tokens_thinking)  # fmt: skip
+        self,
+        raw: RawResponse,
+        record: LLMCallRecord | None,
+        schema: type[T],
+        tools: list[ToolDecl] | None,
+        model: str,
+        max_calls: int = 1,
+        retry: tuple | None = None,
+    ) -> LLMResult[T]:
+        usage = Usage(
+            tokens_in=raw.tokens_in, tokens_out=raw.tokens_out, tokens_thinking=raw.tokens_thinking
+        )
         if tools:
             reqs = [ToolRequest(name=n, args=a) for n, a in raw.function_calls]
             self._finish(record, valid=True)
@@ -260,9 +314,14 @@ class GeminiGateway:
             self._store.record_llm_call(record)
 
     def _repair(
-        self, raw: RawResponse, exc: ValidationError, schema: type[T], model: str, usage: Usage,
+        self,
+        raw: RawResponse,
+        exc: ValidationError,
+        schema: type[T],
+        model: str,
+        usage: Usage,
         retry: tuple,
-    ) -> LLMResult[T]:  # fmt: skip
+    ) -> LLMResult[T]:
         system, parts, json_schema, thinking, deadline, ctx = retry
         fix = (
             "Your previous answer did not match the required JSON schema.\n"
@@ -271,8 +330,9 @@ class GeminiGateway:
             "Return only the corrected JSON."
         )
         ctx = {**ctx, "task": f"{ctx['task']}.repair"}
-        raw2, record = self._call(model, system, [*parts, fix], json_schema, thinking, None,
-                                  deadline, ctx)  # fmt: skip
+        raw2, record = self._call(
+            model, system, [*parts, fix], json_schema, thinking, None, deadline, ctx
+        )
         try:
             data = schema.model_validate_json(raw2.text or "")
         except ValidationError as exc2:
@@ -293,5 +353,10 @@ def _short(exc: ValidationError) -> str:
 
 def describe(result: LLMResult[Any]) -> dict[str, Any]:
     """Small summary for step logs."""
-    return {"model": result.model, "cached": result.cached, "calls": result.calls,
-            "repaired": result.repaired, "fallback": result.used_fallback_model}  # fmt: skip
+    return {
+        "model": result.model,
+        "cached": result.cached,
+        "calls": result.calls,
+        "repaired": result.repaired,
+        "fallback": result.used_fallback_model,
+    }

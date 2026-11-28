@@ -72,7 +72,7 @@ def _known_issues(rng: random.Random) -> list[Doc]:
                     "/v1/charge drops below 400 ms.",
                 ),
             ),
-        ),  # fmt: skip
+        ),
         Doc(
             "KI-010",
             "known_issue",
@@ -97,7 +97,7 @@ def _known_issues(rng: random.Random) -> list[Doc]:
                     "No DB-2001 bursts during the window; pool wait time under 50 ms.",
                 ),
             ),
-        ),  # fmt: skip
+        ),
         Doc(
             "KI-003",
             "known_issue",
@@ -129,7 +129,7 @@ def _known_issues(rng: random.Random) -> list[Doc]:
                     "REDIS-2001 warnings stop; INV-5031 back to zero; cart p95 normal.",
                 ),
             ),
-        ),  # fmt: skip
+        ),
         Doc(
             "KI-014",
             "known_issue",
@@ -147,7 +147,7 @@ def _known_issues(rng: random.Random) -> list[Doc]:
                 ("Resolution", "Raise maxmemory or shard the dataset; shorten TTLs of bulky keys."),
                 ("Verification", "Evicted-keys rate flat; INV-5031 absent."),
             ),
-        ),  # fmt: skip
+        ),
         Doc(
             "KI-005",
             "known_issue",
@@ -173,7 +173,7 @@ def _known_issues(rng: random.Random) -> list[Doc]:
                 ),
                 ("Verification", "TLS-4950 stops immediately after restart; charges succeed."),
             ),
-        ),  # fmt: skip
+        ),
         Doc(
             "KI-002",
             "known_issue",
@@ -200,7 +200,7 @@ def _known_issues(rng: random.Random) -> list[Doc]:
                 ),
                 ("Verification", "CFG-4001 and ORD-5001 disappear; order creation rate normal."),
             ),
-        ),  # fmt: skip
+        ),
         Doc(
             "KI-011",
             "known_issue",
@@ -217,7 +217,7 @@ def _known_issues(rng: random.Random) -> list[Doc]:
                 ("Resolution", "Re-create the flag with its previous value; ship a code default."),
                 ("Verification", "Pods stay up; no CFG-4001 for 15 minutes."),
             ),
-        ),  # fmt: skip
+        ),
         Doc(
             "KI-008",
             "known_issue",
@@ -246,7 +246,7 @@ def _known_issues(rng: random.Random) -> list[Doc]:
                     "PAY-5041 rate falls after fail-over; provider status page green.",
                 ),
             ),
-        ),  # fmt: skip
+        ),
         Doc(
             "KI-004",
             "known_issue",
@@ -272,7 +272,7 @@ def _known_issues(rng: random.Random) -> list[Doc]:
                 ),
                 ("Verification", "Lag trends to zero; NOTIF-4301 clears."),
             ),
-        ),  # fmt: skip
+        ),
         Doc(
             "KI-006",
             "known_issue",
@@ -298,7 +298,7 @@ def _known_issues(rng: random.Random) -> list[Doc]:
                 ),
                 ("Verification", "Heap flat over an hour; no SYS-1370."),
             ),
-        ),  # fmt: skip
+        ),
         Doc(
             "KI-012",
             "known_issue",
@@ -312,7 +312,7 @@ def _known_issues(rng: random.Random) -> list[Doc]:
                 ("Resolution", "Warm up lazily or in batches; raise the memory limit temporarily."),
                 ("Verification", "New pods reach ready without restarts."),
             ),
-        ),  # fmt: skip
+        ),
         Doc(
             "KI-009",
             "known_issue",
@@ -338,7 +338,7 @@ def _known_issues(rng: random.Random) -> list[Doc]:
                 ),
                 ("Verification", "PAY-4290 under 0.1 % of calls."),
             ),
-        ),  # fmt: skip
+        ),
         Doc(
             "KI-001",
             "known_issue",
@@ -363,7 +363,7 @@ def _known_issues(rng: random.Random) -> list[Doc]:
                 ),
                 ("Verification", "AUTH-4010 returns to baseline; 401 rate normal."),
             ),
-        ),  # fmt: skip
+        ),
         Doc(
             "KI-013",
             "known_issue",
@@ -377,7 +377,7 @@ def _known_issues(rng: random.Random) -> list[Doc]:
                 ("Resolution", "Flush the key set cache; reduce its TTL."),
                 ("Verification", "401 rate equal across gateway nodes."),
             ),
-        ),  # fmt: skip
+        ),
     ]
 
 
@@ -404,7 +404,7 @@ def _runbooks(rng: random.Random) -> list[Doc]:
                 ),
                 ("Verification", "Pool utilisation below 70 %; no PAY-4012 for 10 minutes."),
             ),
-        ),  # fmt: skip
+        ),
         Doc(
             "RB-DB-03",
             "runbook",
@@ -426,7 +426,7 @@ def _runbooks(rng: random.Random) -> list[Doc]:
                 ),
                 ("Verification", "No sessions waiting on locks; DB-5301 cleared."),
             ),
-        ),  # fmt: skip
+        ),
         Doc(
             "RB-CACHE-01",
             "runbook",
@@ -443,7 +443,7 @@ def _runbooks(rng: random.Random) -> list[Doc]:
                 ("Resolution", "Split hot keys, add a local cache, or scale the cluster."),
                 ("Verification", "Command latency p99 under 10 ms."),
             ),
-        ),  # fmt: skip
+        ),
         Doc(
             "RB-TLS-01",
             "runbook",
@@ -461,7 +461,7 @@ def _runbooks(rng: random.Random) -> list[Doc]:
                 ),
                 ("Verification", "Handshakes succeed; expiry date more than 30 days away."),
             ),
-        ),  # fmt: skip
+        ),
         Doc(
             "RB-MQ-01",
             "runbook",
@@ -478,7 +478,7 @@ def _runbooks(rng: random.Random) -> list[Doc]:
                 ),
                 ("Verification", "Lag decreasing on every partition."),
             ),
-        ),  # fmt: skip
+        ),
         Doc(
             "RB-KAFKA-01",
             "runbook",
@@ -503,7 +503,7 @@ def _runbooks(rng: random.Random) -> list[Doc]:
                 ),
                 ("Verification", "Disk below 75 %; producers publishing without errors."),
             ),
-        ),  # fmt: skip
+        ),
         Doc(
             "RB-NET-01",
             "runbook",
@@ -528,7 +528,7 @@ def _runbooks(rng: random.Random) -> list[Doc]:
                 ),
                 ("Verification", "Lookups succeed from an affected pod; NET-5300 stops."),
             ),
-        ),  # fmt: skip
+        ),
         Doc(
             "RB-DEPLOY-01",
             "runbook",
@@ -542,7 +542,7 @@ def _runbooks(rng: random.Random) -> list[Doc]:
                 ("Resolution", "Roll back with the deployment tool; keep one pod for debugging."),
                 ("Verification", "Error rate back to the pre-release baseline."),
             ),
-        ),  # fmt: skip
+        ),
         Doc(
             "RB-K8S-01",
             "runbook",
@@ -556,7 +556,7 @@ def _runbooks(rng: random.Random) -> list[Doc]:
                 ("Resolution", "Restart one pod at a time and wait for readiness between pods."),
                 ("Verification", "All pods ready; no error spike during the restart."),
             ),
-        ),  # fmt: skip
+        ),
         Doc(
             "RB-SEC-01",
             "runbook",
@@ -574,7 +574,7 @@ def _runbooks(rng: random.Random) -> list[Doc]:
                 ),
                 ("Verification", "AUTH-4010 flat during and after the rotation."),
             ),
-        ),  # fmt: skip
+        ),
         Doc(
             "RB-PAY-02",
             "runbook",
@@ -591,7 +591,7 @@ def _runbooks(rng: random.Random) -> list[Doc]:
                 ),
                 ("Verification", "429 responses under 0.1 %."),
             ),
-        ),  # fmt: skip
+        ),
         Doc(
             "RB-OBS-01",
             "runbook",
@@ -610,7 +610,7 @@ def _runbooks(rng: random.Random) -> list[Doc]:
                 ("Resolution", "Escalate to the owner of the first failing service."),
                 ("Verification", "The owner confirms the failure in their service."),
             ),
-        ),  # fmt: skip
+        ),
     ]
 
 
@@ -738,7 +738,7 @@ def _postmortems(rng: random.Random) -> list[Doc]:
                             "tracked in the team board.",
                         ),
                     ),
-                )  # fmt: skip
+                )
             )
     return docs
 

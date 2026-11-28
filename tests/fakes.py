@@ -76,8 +76,9 @@ class FakeLLMGateway:
         self.responses = responses or {}
         self.calls: list[dict[str, Any]] = []
 
-    def generate_structured(self, *, task: str, schema: type, tools: list[ToolDecl] | None = None,
-                            **kwargs: Any) -> LLMResult:  # fmt: skip
+    def generate_structured(
+        self, *, task: str, schema: type, tools: list[ToolDecl] | None = None, **kwargs: Any
+    ) -> LLMResult:
         self.calls.append({"task": task, "schema": schema, "tools": tools, **kwargs})
         resp = self.responses.get(task)
         if resp is None:

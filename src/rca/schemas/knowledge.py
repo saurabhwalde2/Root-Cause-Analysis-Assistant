@@ -18,6 +18,7 @@ class KbHit(BaseModel):
     cosine: float
     rrf: float
     code_match: bool
+    doc_codes: list[str] = Field(default_factory=list)
 
     @property
     def ref_id(self) -> str:
@@ -31,6 +32,8 @@ class KnowledgeResult(BaseModel):
     relevant: bool
     top_cosine: float = 0.0
     attempts: int = 1
+    origin_code: str | None = None  # the origin's main error code, if it has one
+    origin_code_known: bool = False  # True if any retrieved document lists origin_code
 
     def evidence(self) -> list[Evidence]:
         return [

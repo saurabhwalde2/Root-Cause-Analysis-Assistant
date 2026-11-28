@@ -50,6 +50,11 @@ def get_kb_doc(args: KbDocArgs, conn: psycopg.Connection) -> KbDocView | None:
         if m:
             sections.setdefault(m.group(1), m.group(2))
     return KbDocView(
-        doc_id=doc[0], doc_type=doc[1], title=doc[2], category=doc[3], error_codes=list(doc[4]),
-        sections=sections, chunk_ids=[c for c, _ in chunks],
-    )  # fmt: skip
+        doc_id=doc[0],
+        doc_type=doc[1],
+        title=doc[2],
+        category=doc[3],
+        error_codes=list(doc[4]),
+        sections=sections,
+        chunk_ids=[c for c, _ in chunks],
+    )

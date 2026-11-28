@@ -30,10 +30,17 @@ GOOD = Answer(category="DB_POOL_EXHAUSTION", confidence=0.8)
 
 def settings(**over) -> Settings:
     base = dict(
-        _env_file=None, llm_model_default="m-default", llm_model_fallback="m-fallback",
-        llm_model_quality="m-quality", llm_rpm=60000, llm_rpd=100, llm_cache_enabled=True,
-        llm_max_input_tokens=8000, llm_timeout_s=30, pseudonym_secret=SecretStr("s"),
-    )  # fmt: skip
+        _env_file=None,
+        llm_model_default="m-default",
+        llm_model_fallback="m-fallback",
+        llm_model_quality="m-quality",
+        llm_rpm=60000,
+        llm_rpd=100,
+        llm_cache_enabled=True,
+        llm_max_input_tokens=8000,
+        llm_timeout_s=30,
+        pseudonym_secret=SecretStr("s"),
+    )
     base.update(over)
     return Settings(**base)
 
@@ -171,8 +178,9 @@ def test_oversized_prompt_is_refused_without_a_call() -> None:
 
 def test_deadline_too_close_raises_before_calling() -> None:
     client = ScriptedClient(ok(GOOD))
-    gw = GeminiGateway(client, settings(), MemoryStore(), b"s", sleep=lambda s: None,
-                       clock=lambda: 1000.0)  # fmt: skip
+    gw = GeminiGateway(
+        client, settings(), MemoryStore(), b"s", sleep=lambda s: None, clock=lambda: 1000.0
+    )
     with pytest.raises(DeadlineExceeded):
         call(gw, deadline=1010.0)  # 10 s left, timeout is 30 s
     assert client.calls == []

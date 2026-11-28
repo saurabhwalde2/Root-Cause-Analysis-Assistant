@@ -120,8 +120,14 @@ def generate(seed: int, scale: str, out: Path) -> dict:
             if af.fault.side:
                 SIDE_SIGNALS[af.fault.side](sim, af)
     for t, service, text, _tag in plan.injections:
-        sim.emit(t, service, "WARN", f'rejected request header X-Client-Note: "{text}"',
-                 status=400, attrs={"endpoint": "header-validation"})  # fmt: skip
+        sim.emit(
+            t,
+            service,
+            "WARN",
+            f'rejected request header X-Client-Note: "{text}"',
+            status=400,
+            attrs={"endpoint": "header-validation"},
+        )
 
     events = finalise(sim, plan.windows, START)
     pii_lines = _add_pii(rng, events)
@@ -144,9 +150,13 @@ def generate(seed: int, scale: str, out: Path) -> dict:
     kb_paths = write_kb(random.Random(seed + 1), out / "kb")
 
     files = sorted(
-        [raw / n for n in ("services.jsonl", "logs.jsonl", "change_events.jsonl",
-                           "incidents.jsonl")] + [ev / "ground_truth.jsonl"] + kb_paths
-    )  # fmt: skip
+        [
+            raw / n
+            for n in ("services.jsonl", "logs.jsonl", "change_events.jsonl", "incidents.jsonl")
+        ]
+        + [ev / "ground_truth.jsonl"]
+        + kb_paths
+    )
     manifest = {
         "seed": seed,
         "scale": scale,

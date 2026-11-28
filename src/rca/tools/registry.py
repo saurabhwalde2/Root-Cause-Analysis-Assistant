@@ -24,9 +24,15 @@ from rca.tools import kb_tools, log_tools
 
 class ToolRecorder(Protocol):
     def record_tool_call(
-        self, step_id: int | None, tool_name: str, args: dict, rows: int | None,
-        allowed: bool, duration_ms: int, error: str | None,
-    ) -> None: ...  # fmt: skip
+        self,
+        step_id: int | None,
+        tool_name: str,
+        args: dict,
+        rows: int | None,
+        allowed: bool,
+        duration_ms: int,
+        error: str | None,
+    ) -> None: ...
 
 
 @dataclass(frozen=True)
@@ -47,14 +53,15 @@ TOOLS: dict[str, ToolSpec] = {
         ToolSpec("get_error_summary", targs.ErrorSummaryArgs, log_tools.get_error_summary),
         ToolSpec("query_logs", targs.QueryLogsArgs, log_tools.query_logs),
         ToolSpec("get_trace", targs.TraceArgs, log_tools.get_trace),
-        ToolSpec("get_failing_spans", targs.FailingSpansArgs, log_tools.get_failing_spans,
-                 ("latency_k",)),
+        ToolSpec(
+            "get_failing_spans", targs.FailingSpansArgs, log_tools.get_failing_spans, ("latency_k",)
+        ),
         ToolSpec("get_service_graph", targs.ServiceGraphArgs, log_tools.get_service_graph),
         ToolSpec("get_deploy_events", targs.DeployEventsArgs, log_tools.get_deploy_events),
         ToolSpec("search_kb", targs.SearchKbArgs, kb_tools.search_kb, ("embedder", "params")),
         ToolSpec("get_kb_doc", targs.KbDocArgs, kb_tools.get_kb_doc),
     )
-}  # fmt: skip
+}
 
 TOOLS_BY_AGENT: dict[str, tuple[str, ...]] = {
     "log_analysis": ("get_error_summary", "query_logs"),
@@ -101,10 +108,13 @@ class ToolRunner:
     def declarations(self, agent: str, only: tuple[str, ...] | None = None) -> list[ToolDecl]:
         names = [n for n in TOOLS_BY_AGENT.get(agent, ()) if only is None or n in only]
         return [
-            ToolDecl(name=n, description=TOOLS[n].description,
-                     parameters=TOOLS[n].args_model.model_json_schema())
+            ToolDecl(
+                name=n,
+                description=TOOLS[n].description,
+                parameters=TOOLS[n].args_model.model_json_schema(),
+            )
             for n in names
-        ]  # fmt: skip
+        ]
 
     def call(self, agent: str, name: str, args: dict | BaseModel, step_id: int | None) -> Any:
         """Run a tool for `agent`; raises ToolNotAllowed / ValidationError on bad requests."""
@@ -157,9 +167,14 @@ class ToolRunner:
 
 def retrieval_params(s: Settings) -> RetrievalParams:
     return RetrievalParams(
-        candidates=s.rag_candidates, top_k=s.rag_top_k, max_per_doc=s.rag_max_chunks_per_doc,
-        rrf_k=s.rrf_k, code_boost=s.rrf_code_boost, ef_search=s.hnsw_ef_search,
-    )  # fmt: skip
+        candidates=s.rag_candidates,
+        top_k=s.rag_top_k,
+        max_per_doc=s.rag_max_chunks_per_doc,
+        rrf_k=s.rrf_k,
+        code_boost=s.rrf_code_boost,
+        known_issue_bonus=s.rrf_known_issue_bonus,
+        ef_search=s.hnsw_ef_search,
+    )
 
 
 class _Gateway(Protocol):
@@ -185,9 +200,15 @@ def run_tool_round(
     if not decls:
         return [], 0
     result = gateway.generate_structured(
-        task=f"{agent}.tool_round", system=system, user_parts=user_parts, schema=ToolPlanLLM,
-        tools=decls, thinking="low", run_id=run_id, agent=agent,
-    )  # fmt: skip
+        task=f"{agent}.tool_round",
+        system=system,
+        user_parts=user_parts,
+        schema=ToolPlanLLM,
+        tools=decls,
+        thinking="low",
+        run_id=run_id,
+        agent=agent,
+    )
     limit = runner.settings.tool_max_calls_per_turn
     outcomes = [
         runner.try_call(agent, req.name, req.args, step_id) for req in result.tool_requests[:limit]

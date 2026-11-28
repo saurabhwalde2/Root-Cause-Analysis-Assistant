@@ -62,11 +62,20 @@ def load(data: Path) -> dict[str, int]:
                     masked += c1 + c2
                     copy.write_row(
                         (
-                            e["ts"], e["service"], e["host"], e["level"], e["error_code"],
-                            message, e["correlation_id"], e["span_id"], e["http_status"],
-                            e["latency_ms"], json.dumps(attrs), e["dataset_tag"],
+                            e["ts"],
+                            e["service"],
+                            e["host"],
+                            e["level"],
+                            e["error_code"],
+                            message,
+                            e["correlation_id"],
+                            e["span_id"],
+                            e["http_status"],
+                            e["latency_ms"],
+                            json.dumps(attrs),
+                            e["dataset_tag"],
                         )
-                    )  # fmt: skip
+                    )
                     logs += 1
 
         changes = _rows(raw / "change_events.jsonl")
@@ -76,9 +85,15 @@ def load(data: Path) -> dict[str, int]:
             cur.execute(
                 "INSERT INTO app.change_events (change_id, ts, service_id, change_type, version, "
                 "details) VALUES (%s, %s, %s, %s, %s, %s)",
-                (c["change_id"], c["ts"], c["service"], c["change_type"], c["version"],
-                 Jsonb(details)),
-            )  # fmt: skip
+                (
+                    c["change_id"],
+                    c["ts"],
+                    c["service"],
+                    c["change_type"],
+                    c["version"],
+                    Jsonb(details),
+                ),
+            )
 
         incidents = _rows(raw / "incidents.jsonl")
         for i in incidents:
@@ -88,9 +103,15 @@ def load(data: Path) -> dict[str, int]:
             cur.execute(
                 "INSERT INTO app.incidents (incident_id, title, reported_at, severity, symptom, "
                 "affected_services) VALUES (%s, %s, %s, %s, %s, %s)",
-                (i["incident_id"], title, i["reported_at"], i["severity"], symptom,
-                 i["affected_services"]),
-            )  # fmt: skip
+                (
+                    i["incident_id"],
+                    title,
+                    i["reported_at"],
+                    i["severity"],
+                    symptom,
+                    i["affected_services"],
+                ),
+            )
 
         labels = _rows(data / "eval" / "ground_truth.jsonl")
         for g in labels:
@@ -99,10 +120,19 @@ def load(data: Path) -> dict[str, int]:
                 "root_cause_category, acceptable_categories, origin_service, key_fix_actions, "
                 "relevant_doc_ids, hidden_cause) "
                 "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
-                (g["incident_id"], g["split"], g["scenario_type"], g["difficulty"],
-                 g["root_cause_category"], g["acceptable_categories"], g["origin_service"],
-                 g["key_fix_actions"], g["relevant_doc_ids"], g["hidden_cause"]),
-            )  # fmt: skip
+                (
+                    g["incident_id"],
+                    g["split"],
+                    g["scenario_type"],
+                    g["difficulty"],
+                    g["root_cause_category"],
+                    g["acceptable_categories"],
+                    g["origin_service"],
+                    g["key_fix_actions"],
+                    g["relevant_doc_ids"],
+                    g["hidden_cause"],
+                ),
+            )
         conn.commit()
 
     with connect(settings, "owner", autocommit=True) as conn:
@@ -111,9 +141,13 @@ def load(data: Path) -> dict[str, int]:
 
     with connect(settings, "owner") as conn:
         kb = ingest_kb(
-            conn, data / "kb", make_embedder(settings), secret,
-            settings.chunk_max_chars, settings.chunk_overlap,
-        )  # fmt: skip
+            conn,
+            data / "kb",
+            make_embedder(settings),
+            secret,
+            settings.chunk_max_chars,
+            settings.chunk_overlap,
+        )
 
     return {
         "log_events": logs,
