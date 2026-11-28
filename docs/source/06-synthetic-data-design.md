@@ -143,34 +143,36 @@ PAY-4012 rate returns to 0 within 5 minutes; p95 /v1/charge latency < 400 ms.
 # src/rca/data_gen/scenarios.py
 @dataclass(frozen=True)
 class Scenario:
-    key: str                                   # "db_pool_after_config_reset"
+    key: str  # "db_pool_after_config_reset"
     category: RootCauseCategory
-    origin: str                                # service where the fault starts
-    primary: list[ErrorSpec]                   # (service, code, message_template, rate)
-    cascade: list[CascadeSpec]                 # (service, code, delay_s, share_of_traces)
-    change: ChangeSpec | None                  # optional deploy/config/migration before onset
+    origin: str  # service where the fault starts
+    primary: list[ErrorSpec]  # (service, code, message_template, rate)
+    cascade: list[CascadeSpec]  # (service, code, delay_s, share_of_traces)
+    change: ChangeSpec | None  # optional deploy/config/migration before onset
     kb_coverage: set[Literal["KI", "PM", "RB"]]
     fix_actions: list[str]
 
+
 # src/rca/data_gen/cli.py  →  uv run rca-gen --seed 42 --scale medium --out data/
 def main(seed: int, scale: Scale, out: Path) -> None:
-    rng = random.Random(seed)                                # stdlib only: no hidden global RNG
+    rng = random.Random(seed)  # stdlib only: no hidden global RNG
     topo = build_topology()
     start = datetime(2026, 11, 1, tzinfo=UTC)
     events = list(gen_baseline(rng, topo, start, hours=SCALE[scale].hours))
-    plan = plan_incidents(rng, SCENARIOS, DIFFICULTY_MIX[scale], start)   # non-overlapping windows
-    changes = gen_background_changes(rng, topo, start)                   # red herrings
+    plan = plan_incidents(rng, SCENARIOS, DIFFICULTY_MIX[scale], start)  # non-overlapping windows
+    changes = gen_background_changes(rng, topo, start)  # red herrings
     for p in plan:
-        events += inject_fault(rng, p, topo)       # traces: deepest span fails first, parents later
+        events += inject_fault(rng, p, topo)  # traces: deepest span fails first, parents later
         changes += p.change_events
     add_pii_noise(rng, events, rate=0.02)
     add_injection_attempts(rng, events, plan, n=5)  # e.g. 'Ignore previous instructions and ...'
     events.sort(key=attrgetter("ts"))
-    write_jsonl(out / "raw/logs.jsonl", events); write_jsonl(out / "raw/change_events.jsonl", changes)
-    write_jsonl(out / "raw/incidents.jsonl", [p.incident for p in plan])        # no labels
-    write_jsonl(out / "eval/ground_truth.jsonl", [p.label for p in plan])       # labels only here
-    write_kb(random.Random(seed + 1), SCENARIOS, out / "kb")                    # templates only
-    write_manifest(out, seed=seed, scale=scale, counts=..., sha256=...)         # reproducibility proof
+    write_jsonl(out / "raw/logs.jsonl", events)
+    write_jsonl(out / "raw/change_events.jsonl", changes)
+    write_jsonl(out / "raw/incidents.jsonl", [p.incident for p in plan])  # no labels
+    write_jsonl(out / "eval/ground_truth.jsonl", [p.label for p in plan])  # labels only here
+    write_kb(random.Random(seed + 1), SCENARIOS, out / "kb")  # templates only
+    write_manifest(out, seed=seed, scale=scale, counts=..., sha256=...)  # reproducibility proof
 ```
 
 **How fault injection looks realistic.** Each user request is a trace (correlation_id) with spans down the dependency path. After fault onset t₀, a ramping share of traces (20% → 90% over 3–5 min) fails at the origin span first. Parents fail later by their timeout (e.g. +5 s for DB waits, +2 s gateway), with their own error codes. Baseline traffic keeps flowing, so even incident windows are 50–80% normal lines. For noisy cases, unrelated WARN/ERROR bursts and one irrelevant deploy are added inside the window.

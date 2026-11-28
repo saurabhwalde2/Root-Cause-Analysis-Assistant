@@ -107,4 +107,3 @@ def test_every_package_module_has_a_layer() -> None:
         if layer_of(module_name(p)) is None and p.name != "__init__.py" and p.parent != SRC
     ]
     assert not unmapped, f"add these modules to LAYER_BY_PREFIX: {unmapped}"
-

@@ -1,0 +1,49 @@
+# Secrets come from .env and are passed per service, so each container gets only what it needs.
+# Tunables come from config/rca.env (committed, no secrets).
+# api and ui services are added on Day 3.
+name: rca
+
+x-app-image: &app-image
+  build: { context: ., dockerfile: docker/app.Dockerfile }
+  image: rca-app:local
+
+services:
+  db:
+    image: pgvector/pgvector:0.8.7-pg18
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-rca}
+      POSTGRES_USER: ${POSTGRES_USER:-rca_owner}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      RCA_APP_PASSWORD: ${RCA_APP_PASSWORD:?set RCA_APP_PASSWORD in .env}
+      RCA_AGENT_RO_PASSWORD: ${RCA_AGENT_RO_PASSWORD:?set RCA_AGENT_RO_PASSWORD in .env}
+      RCA_EVAL_PASSWORD: ${RCA_EVAL_PASSWORD:?set RCA_EVAL_PASSWORD in .env}
+    ports: ["127.0.0.1:${DB_HOST_PORT:-5433}:5432"]
+    volumes:
+      - pgdata:/var/lib/postgresql              # PG18 images keep data under /var/lib/postgresql/18/
+      - ./db/init:/docker-entrypoint-initdb.d:ro  # runs only on first start (empty volume)
+    shm_size: 256mb
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  # docker compose --profile seed run --rm seed
+  # Generates the dataset inside the container (deterministic from the seed) and loads it.
+  seed:
+    <<: *app-image
+    profiles: ["seed"]
+    env_file: [config/rca.env]
+    environment:
+      DB_HOST: db
+      DB_PORT: "5432"
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      PSEUDONYM_SECRET: ${PSEUDONYM_SECRET:?set PSEUDONYM_SECRET in .env}
+      SEED: ${SEED:-42}
+      SCALE: ${SCALE:-medium}
+    command: ["sh", "-c", "rca-gen --seed $$SEED --scale $$SCALE --out /tmp/data && rca-seed --data /tmp/data"]
+    depends_on: { db: { condition: service_healthy } }
+
+volumes:
+  pgdata: {}
