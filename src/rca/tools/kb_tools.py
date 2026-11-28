@@ -39,6 +39,7 @@ def get_kb_doc(args: KbDocArgs, conn: psycopg.Connection) -> KbDocView | None:
     ).fetchone()
     if doc is None:
         return None
+    doc_id, doc_type, title, category, error_codes = doc
     chunks = conn.execute(
         "SELECT chunk_id, content FROM kb.chunks WHERE doc_id = %s ORDER BY chunk_index",
         (args.doc_id,),
@@ -46,15 +47,15 @@ def get_kb_doc(args: KbDocArgs, conn: psycopg.Connection) -> KbDocView | None:
     sections: dict[str, str] = {}
     for _, content in chunks:
         body = content.split("\n", 1)[1] if "\n" in content else content  # drop the header
-        m = _SECTION.match(body)
-        if m:
-            sections.setdefault(m.group(1), m.group(2))
+        section = _SECTION.match(body)
+        if section:
+            sections.setdefault(section.group(1), section.group(2))
     return KbDocView(
-        doc_id=doc[0],
-        doc_type=doc[1],
-        title=doc[2],
-        category=doc[3],
-        error_codes=list(doc[4]),
+        doc_id=doc_id,
+        doc_type=doc_type,
+        title=title,
+        category=category,
+        error_codes=list(error_codes),
         sections=sections,
-        chunk_ids=[c for c, _ in chunks],
+        chunk_ids=[chunk_id for chunk_id, _ in chunks],
     )

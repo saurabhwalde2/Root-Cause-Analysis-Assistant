@@ -67,8 +67,8 @@ GW_401 = Echo("GW-4011", "request rejected by {child}; responding 401", 401)
 ORD_TIMEOUT = Echo("ORD-5003", "call to {child} timed out after {ms}ms", 504)
 
 SCENARIOS: dict[str, Scenario] = {
-    s.key: s
-    for s in (
+    scenario.key: scenario
+    for scenario in (
         Scenario(
             key="db_pool_after_config_reset",
             category=RootCauseCategory.DB_POOL_EXHAUSTION,

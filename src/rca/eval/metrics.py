@@ -1,5 +1,6 @@
 """Pure metric functions (no I/O), unit-tested with hand-computed values."""
 
+import math
 from collections.abc import Sequence
 
 
@@ -8,7 +9,7 @@ def recall_at_k(retrieved_doc_ids: Sequence[str], relevant: Sequence[str], k: in
     if not relevant:
         return float("nan")
     top = list(dict.fromkeys(retrieved_doc_ids))[:k]
-    return sum(1 for d in relevant if d in top) / len(relevant)
+    return sum(1 for doc_id in relevant if doc_id in top) / len(relevant)
 
 
 def reciprocal_rank(retrieved_doc_ids: Sequence[str], relevant: Sequence[str]) -> float:
@@ -22,5 +23,6 @@ def reciprocal_rank(retrieved_doc_ids: Sequence[str], relevant: Sequence[str]) -
 
 
 def mean(values: Sequence[float]) -> float:
-    vals = [v for v in values if v == v]  # drop NaN
-    return sum(vals) / len(vals) if vals else float("nan")
+    """Mean of the values that are not NaN (NaN if there are none)."""
+    numbers = [value for value in values if not math.isnan(value)]
+    return sum(numbers) / len(numbers) if numbers else float("nan")

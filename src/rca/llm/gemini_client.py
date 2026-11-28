@@ -67,11 +67,11 @@ class GeminiClient:
                 types.Tool(
                     function_declarations=[
                         types.FunctionDeclaration(
-                            name=t.name,
-                            description=t.description,
-                            parameters_json_schema=t.parameters,
+                            name=tool.name,
+                            description=tool.description,
+                            parameters_json_schema=tool.parameters,
                         )
-                        for t in tools
+                        for tool in tools
                     ]
                 )
             ]
@@ -112,7 +112,7 @@ def _text(resp: types.GenerateContentResponse) -> str | None:
     if not resp.candidates or not resp.candidates[0].content:
         return None
     parts = resp.candidates[0].content.parts or []
-    text = "".join(p.text for p in parts if p.text and not p.thought)
+    text = "".join(part.text for part in parts if part.text and not part.thought)
     return text or None
 
 

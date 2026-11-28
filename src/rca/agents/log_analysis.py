@@ -60,7 +60,9 @@ def _deterministic_findings(summary: ErrorSummary, window: TimeWindow) -> LogFin
         if row.baseline_p95_ms > 0
         and row.window_p95_ms >= LATENCY_SHIFT_FACTOR * row.baseline_p95_ms
     ]
-    suspects = [cluster.service for cluster in clusters] + [s.service for s in latency_shifts]
+    suspects = [cluster.service for cluster in clusters] + [
+        shift.service for shift in latency_shifts
+    ]
     return LogFindings(
         window_start=window.start,
         window_end=window.end,

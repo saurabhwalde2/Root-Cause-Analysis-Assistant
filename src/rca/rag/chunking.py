@@ -39,11 +39,11 @@ class Chunk:
 def parse_document(path: Path, root: Path | None = None) -> KbDocument:
     """Parse one Markdown file with YAML front-matter into a KbDocument."""
     raw = path.read_text(encoding="utf-8").replace("\r\n", "\n")
-    m = _FRONT_MATTER.match(raw)
-    if not m:
+    front_matter = _FRONT_MATTER.match(raw)
+    if not front_matter:
         raise ValueError(f"{path}: missing front-matter")
-    meta = yaml.safe_load(m.group(1)) or {}
-    body = raw[m.end() :]
+    meta = yaml.safe_load(front_matter.group(1)) or {}
+    body = raw[front_matter.end() :]
     sections: list[tuple[str, str]] = []
     for block in re.split(r"(?m)^## ", body):
         block = block.strip()
@@ -51,7 +51,7 @@ def parse_document(path: Path, root: Path | None = None) -> KbDocument:
             continue
         heading, _, text = block.partition("\n")
         sections.append((heading.strip(), " ".join(text.split())))
-    rel = path.relative_to(root).as_posix() if root else path.name
+    source_path = path.relative_to(root).as_posix() if root else path.name
     return KbDocument(
         doc_id=str(meta["doc_id"]),
         doc_type=str(meta["doc_type"]),
@@ -60,7 +60,7 @@ def parse_document(path: Path, root: Path | None = None) -> KbDocument:
         error_codes=tuple(meta.get("error_codes") or ()),
         category=(str(meta["category"]) if meta.get("category") else None),
         sections=tuple(sections),
-        source_path=rel,
+        source_path=source_path,
         sha256=hashlib.sha256(raw.encode()).hexdigest(),
     )
 
@@ -75,19 +75,20 @@ def _header(doc: KbDocument) -> str:
 
 
 def _windows(text: str, size: int, overlap: int) -> list[str]:
+    """Split text into pieces of at most `size` characters that overlap by about `overlap`."""
     if len(text) <= size:
         return [text]
-    out, start = [], 0
+    pieces, start = [], 0
     while start < len(text):
         end = min(len(text), start + size)
         if end < len(text):  # break on a space, not mid-word
             space = text.rfind(" ", start + size // 2, end)
             end = space if space > start else end
-        out.append(text[start:end].strip())
+        pieces.append(text[start:end].strip())
         if end >= len(text):
             break
         start = max(end - overlap, start + 1)
-    return out
+    return pieces
 
 
 def chunk_document(doc: KbDocument, max_chars: int = 1200, overlap: int = 150) -> list[Chunk]:
@@ -97,10 +98,9 @@ def chunk_document(doc: KbDocument, max_chars: int = 1200, overlap: int = 150) -
     chunks: list[Chunk] = []
     for heading, text in doc.sections:
         for piece in _windows(f"{heading}: {text}", budget, overlap):
-            n = len(chunks) + 1
-            chunks.append(
-                Chunk(f"{doc.doc_id}#c{n}", doc.doc_id, n, f"{header}\n{piece}", (heading,))
-            )
+            number = len(chunks) + 1
+            chunk_id = f"{doc.doc_id}#c{number}"
+            chunks.append(Chunk(chunk_id, doc.doc_id, number, f"{header}\n{piece}", (heading,)))
     return chunks
 
 

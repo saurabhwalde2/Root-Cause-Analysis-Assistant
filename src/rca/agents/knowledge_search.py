@@ -10,7 +10,7 @@ from typing import NamedTuple
 from rca.agents.context import FALLBACK_ERRORS, AgentContext
 from rca.agents.log_analysis import digest
 from rca.agents.prompts import load_prompt
-from rca.schemas.findings import CorrelationReport, LogFindings
+from rca.schemas.findings import CorrelationReport, ErrorCluster, LogFindings
 from rca.schemas.incident import IncidentInput
 from rca.schemas.knowledge import ChangeReport, KbHit, KnowledgeResult
 from rca.schemas.llm import QueryRewriteLLM
@@ -61,14 +61,14 @@ def build_query(
 
 
 def _origin_code(
-    origin: ServiceId | None, origin_clusters: list, findings: LogFindings
+    origin: ServiceId | None, origin_clusters: list[ErrorCluster], findings: LogFindings
 ) -> str | None:
     """The error code that best represents the origin.
 
     Usually the origin's own first coded error. An origin that cannot log (the external payment
     provider) has none, so we take the code another service uses to blame it (PAY-5041).
     """
-    own_code = next((c.error_code for c in origin_clusters if c.error_code), None)
+    own_code = next((cluster.error_code for cluster in origin_clusters if cluster.error_code), None)
     if own_code is not None or origin is None:
         return own_code
     return next(

@@ -37,8 +37,10 @@ class KnowledgeResult(BaseModel):
 
     def evidence(self) -> list[Evidence]:
         return [
-            Evidence(ref_id=h.ref_id, kind="kb", snippet=h.content[:400], score=round(h.rrf, 4))
-            for h in self.hits
+            Evidence(
+                ref_id=hit.ref_id, kind="kb", snippet=hit.content[:400], score=round(hit.rrf, 4)
+            )
+            for hit in self.hits
         ]
 
 
