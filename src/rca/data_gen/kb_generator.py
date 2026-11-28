@@ -5,6 +5,7 @@ instances, so no incident ID, trace ID, timestamp or magnitude from the evaluati
 appear here. The two hidden scenarios (clock skew, worker deadlock) are deliberately absent.
 """
 
+import json
 import random
 from dataclasses import dataclass
 from pathlib import Path
@@ -796,7 +797,7 @@ def render(doc: Doc) -> str:
         "---",
         f"doc_id: {doc.doc_id}",
         f"doc_type: {doc.doc_type}",
-        f"title: {doc.title}",
+        f"title: {json.dumps(doc.title)}",  # quoted: titles may contain colons
         f"services: {yaml_list(doc.services)}",
         f"error_codes: {yaml_list(doc.error_codes)}",
         f"category: {doc.category.value if doc.category else ''}",

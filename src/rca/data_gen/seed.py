@@ -5,7 +5,7 @@
 Masks every free-text field on the way in (log messages, attrs, ticket text, change details),
 then replaces the contents of the app tables and eval.ground_truth. Reseeding resets the
 database: earlier runs, reports and reviews are removed with the incidents they belong to.
-KB ingestion (embeddings) is added on Day 2.
+The knowledge base is embedded locally and ingested idempotently (unchanged documents are skipped).
 """
 
 import argparse
@@ -18,6 +18,8 @@ from psycopg.types.json import Jsonb
 from rca.config import get_settings
 from rca.db.pool import connect
 from rca.privacy.masking import mask_json, mask_text
+from rca.rag.embedder import make_embedder
+from rca.rag.ingest import ingest_kb
 
 LOG_COLUMNS = (
     "ts, service_id, host, level, error_code, message, correlation_id, span_id, "
@@ -107,11 +109,20 @@ def load(data: Path) -> dict[str, int]:
         conn.execute("ANALYZE app.log_events")
         conn.execute("ANALYZE app.change_events")
 
+    with connect(settings, "owner") as conn:
+        kb = ingest_kb(
+            conn, data / "kb", make_embedder(settings), secret,
+            settings.chunk_max_chars, settings.chunk_overlap,
+        )  # fmt: skip
+
     return {
         "log_events": logs,
         "change_events": len(changes),
         "incidents": len(incidents),
         "ground_truth": len(labels),
+        "kb_documents": kb.documents,
+        "kb_unchanged": kb.unchanged,
+        "kb_chunks_written": kb.chunks_written,
         **{f"masked_{k.lower()}": v for k, v in sorted(masked.items())},
     }
 
@@ -123,7 +134,6 @@ def main(argv: list[str] | None = None) -> None:
     args = parser.parse_args(argv)
     counts = load(args.data)
     print("rca-seed loaded: " + ", ".join(f"{k}={v}" for k, v in counts.items()))
-    print("KB ingestion is not wired in yet (Day 2).")
 
 
 if __name__ == "__main__":

@@ -1,0 +1,96 @@
+"""Hybrid retrieval: pgvector cosine + Postgres full-text, fused with Reciprocal Rank Fusion.
+
+Full-text terms are OR-joined, so a chunk needs only one matching term to be a candidate (the
+default AND semantics would require every term). Chunks whose document lists one of the query's
+error codes get a fixed boost, because embeddings blur exact codes such as PAY-4012.
+"""
+
+import re
+from dataclasses import dataclass
+
+import psycopg
+
+from rca.rag.embedder import Embedder
+from rca.schemas.knowledge import KbHit
+
+_SQL = """
+WITH v AS (
+  SELECT chunk_id, row_number() OVER (ORDER BY embedding <=> %(qvec)s::vector) AS r
+  FROM kb.chunks ORDER BY embedding <=> %(qvec)s::vector LIMIT %(cand)s),
+f AS (
+  SELECT chunk_id, row_number() OVER (ORDER BY ts_rank_cd(tsv, q) DESC) AS r
+  FROM kb.chunks, websearch_to_tsquery('english', %(qtext)s) AS q
+  WHERE tsv @@ q ORDER BY ts_rank_cd(tsv, q) DESC LIMIT %(cand)s)
+SELECT c.chunk_id, c.doc_id, d.doc_type, d.title, d.category, c.content,
+       1 - (c.embedding <=> %(qvec)s::vector) AS cosine,
+       COALESCE(1.0 / (%(k)s + v.r), 0) + COALESCE(1.0 / (%(k)s + f.r), 0)
+         + CASE WHEN d.error_codes && %(codes)s::text[] THEN %(boost)s ELSE 0 END AS rrf,
+       d.error_codes && %(codes)s::text[] AS code_match
+FROM kb.chunks c
+JOIN kb.documents d USING (doc_id)
+LEFT JOIN v USING (chunk_id)
+LEFT JOIN f USING (chunk_id)
+WHERE v.chunk_id IS NOT NULL OR f.chunk_id IS NOT NULL
+ORDER BY rrf DESC, c.chunk_id
+"""
+
+_TERM = re.compile(r"[A-Za-z][A-Za-z0-9_-]{2,}")
+
+
+@dataclass(frozen=True)
+class RetrievalParams:
+    candidates: int = 20
+    top_k: int = 5
+    max_per_doc: int = 2
+    rrf_k: int = 60
+    code_boost: float = 0.02
+    ef_search: int = 100
+
+
+def or_query(text: str, codes: list[str]) -> str:
+    """Return a websearch query that matches any one of the codes or terms."""
+    terms: list[str] = []
+    for t in [*codes, *_TERM.findall(text)]:
+        if t.lower() not in {x.lower() for x in terms}:
+            terms.append(t)
+    return " or ".join(terms[:24])
+
+
+def hybrid_search(
+    conn: psycopg.Connection,
+    embedder: Embedder,
+    query: str,
+    codes: list[str],
+    params: RetrievalParams,
+) -> list[KbHit]:
+    """Return up to `top_k` fused hits, at most `max_per_doc` chunks per document."""
+    qvec = "[" + ",".join(f"{x:.7f}" for x in embedder.embed_query(query)) + "]"
+    with conn.transaction():
+        conn.execute(f"SET LOCAL hnsw.ef_search = {int(params.ef_search)}")
+        rows = conn.execute(
+            _SQL,
+            {
+                "qvec": qvec,
+                "qtext": or_query(query, codes) or "none",
+                "codes": codes,
+                "cand": params.candidates,
+                "k": params.rrf_k,
+                "boost": params.code_boost,
+            },
+        ).fetchall()
+    hits: list[KbHit] = []
+    per_doc: dict[str, int] = {}
+    for chunk_id, doc_id, doc_type, title, category, content, cosine, rrf, code_match in rows:
+        if per_doc.get(doc_id, 0) >= params.max_per_doc:
+            continue
+        per_doc[doc_id] = per_doc.get(doc_id, 0) + 1
+        hits.append(
+            KbHit(
+                chunk_id=chunk_id, doc_id=doc_id, doc_type=doc_type, title=title,
+                category=category, content=content, cosine=round(float(cosine), 4),
+                rrf=round(float(rrf), 5), code_match=bool(code_match),
+            )
+        )  # fmt: skip
+        if len(hits) == params.top_k:
+            break
+    return hits

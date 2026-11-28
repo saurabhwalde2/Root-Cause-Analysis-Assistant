@@ -13,6 +13,7 @@ SRC = Path(__file__).resolve().parents[2] / "src" / "rca"
 LAYER_BY_PREFIX: list[tuple[str, int]] = [
     ("rca.schemas", 0),
     ("rca.taxonomy", 0),
+    ("rca.errors", 0),
     ("rca.api", 1),
     ("rca.ui", 1),
     ("rca.data_gen", 1),
