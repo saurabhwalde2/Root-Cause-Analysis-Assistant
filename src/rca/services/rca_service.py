@@ -33,8 +33,11 @@ class Conflict(RuntimeError):
 
 
 class RCAService:
-    def __init__(self, deps: Deps, checkpointer: Any, workers: int = 2) -> None:
+    def __init__(
+        self, deps: Deps, checkpointer: Any, workers: int = 2, default_run_mode: str = "demo"
+    ) -> None:
         self.deps = deps
+        self.default_run_mode = default_run_mode
         self.graph = build_graph(deps, checkpointer)
         self._pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="rca-run")
 
@@ -55,7 +58,8 @@ class RCAService:
         return masked
 
     # ------------------------------------------------------------------ runs
-    def start_run(self, incident_id: str, run_mode: str = "demo", wait: bool = False) -> str:
+    def start_run(self, incident_id: str, run_mode: str | None = None, wait: bool = False) -> str:
+        run_mode = run_mode or self.default_run_mode
         row = self.deps.repo.get_incident(incident_id)
         if row is None:
             raise NotFound(f"incident {incident_id} not found")

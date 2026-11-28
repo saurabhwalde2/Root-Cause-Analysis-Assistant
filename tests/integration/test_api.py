@@ -1,0 +1,124 @@
+"""API behaviour against the real database (deterministic mode: no LLM calls). TC-20, TC-22."""
+
+import time
+
+import pytest
+from fastapi.testclient import TestClient
+
+from rca.api.main import create_app
+from rca.orchestration.graph import make_checkpointer
+from rca.services.deps import build_deps
+from rca.services.rca_service import RCAService
+
+pytestmark = pytest.mark.integration
+
+
+@pytest.fixture(scope="module")
+def client(settings, db_available):
+    if not db_available:
+        pytest.skip("database not reachable")
+
+    def factory():
+        deps = build_deps(settings, use_llm=False)
+        pool, saver = make_checkpointer(settings)
+        svc = RCAService(deps, saver, default_run_mode="test")
+        return svc, lambda: (svc.shutdown(), pool.close())
+
+    with TestClient(create_app(factory)) as c:
+        if not c.get("/incidents").json():
+            pytest.skip("no dataset loaded")
+        yield c
+
+
+def wait_for(client: TestClient, run_id: str, timeout: float = 60) -> dict:
+    end = time.time() + timeout
+    while time.time() < end:
+        run = client.get(f"/runs/{run_id}").json()
+        if run["status"] != "running":
+            return run
+        time.sleep(0.5)
+    raise AssertionError("run did not finish")
+
+
+def test_health(client) -> None:
+    body = client.get("/health").json()
+    assert body["status"] == "ok" and body["db"] is True
+
+
+def test_analyze_returns_202_and_the_run_ends_awaiting_review(client) -> None:
+    incident = client.get("/incidents").json()[0]["incident_id"]
+    r = client.post("/analyze", json={"incident_id": incident})
+    assert r.status_code == 202
+    run = wait_for(client, r.json()["run_id"])
+    # deterministic reports are capped at 0.4 confidence, so every one asks for review
+    assert run["status"] == "awaiting_review"
+    agents = [s["agent"] for s in run["steps"]]
+    assert agents[:3] == ["intake_guard", "log_analysis", "error_correlation"]
+    assert "solution" in agents and "verifier" in agents
+
+
+def test_review_flow_approve_then_correct(client) -> None:  # TC-22
+    incident = client.get("/incidents").json()[1]["incident_id"]
+    run_id = client.post("/analyze", json={"incident_id": incident}).json()["run_id"]
+    assert wait_for(client, run_id)["status"] == "awaiting_review"
+    approved = client.post(f"/runs/{run_id}/review", json={"decision": "approved"}).json()
+    assert approved["status"] == "completed" and len(approved["reviews"]) == 1
+    assert approved["report"] is not None
+    corrected = client.post(
+        f"/runs/{run_id}/review",
+        json={
+            "decision": "corrected",
+            "corrected_category": "DNS_FAILURE",
+            "corrected_origin": "auth-service",
+            "comments": "it's DNS; it's always DNS",
+        },
+    ).json()
+    assert corrected["status"] == "completed" and len(corrected["reviews"]) == 2
+    assert corrected["reviews"][1]["corrected_category"] == "DNS_FAILURE"
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"incident_id": "INC-1'; DROP TABLE x;--"},  # TC-20
+        {"incident_id": "INC-2041", "extra": 1},
+        {},
+    ],
+)
+def test_bad_analyze_requests_are_422(client, body) -> None:
+    r = client.post("/analyze", json=body)
+    assert r.status_code == 422 and "error" in r.json()
+
+
+def test_oversized_body_is_rejected(client) -> None:
+    r = client.post(
+        "/analyze",
+        content=b'{"incident_id": "' + b"x" * 70_000 + b'"}',
+        headers={"content-type": "application/json"},
+    )
+    assert r.status_code == 413
+
+
+def test_unknown_or_malformed_run_is_404(client) -> None:
+    assert client.get("/runs/00000000-0000-0000-0000-000000000000").status_code == 404
+    assert client.get("/runs/not-a-uuid").status_code == 404
+    assert client.post("/analyze", json={"incident_id": "INC-999998"}).status_code == 404
+
+
+def test_free_text_with_quotes_round_trips(client) -> None:
+    text = "can't connect; DB says 'too many clients' -- \"retry\" didn't help"
+    body = {
+        "incident_id": f"INC-{int(time.time()) % 900000 + 100000}",
+        "title": "DB errors",
+        "symptom": text,
+        "severity": "SEV3",
+        "reported_at": "2026-11-02T10:48:00Z",
+    }
+    r = client.post("/incidents", json=body)
+    assert r.status_code == 201 and r.json()["symptom"] == text
+    assert client.post("/incidents", json=body).status_code == 409
+
+
+def test_quota_endpoint(client) -> None:
+    q = client.get("/quota").json()
+    assert q["llm_enabled"] is False and "IST" in q["resets_at_ist"]

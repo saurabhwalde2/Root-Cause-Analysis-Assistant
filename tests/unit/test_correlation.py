@@ -46,7 +46,9 @@ def span(
 
 def run(spans: list[FailingSpan], untraced: dict | None = None, findings=FINDINGS):
     data = FailingSpans(spans=spans, baseline_p95_ms={}, untraced_signals=untraced or {})
-    return correlation.run(INC, findings, make_ctx(FakeTools({"get_failing_spans": data, "get_deploy_events": []})))
+    return correlation.run(
+        INC, findings, make_ctx(FakeTools({"get_failing_spans": data, "get_deploy_events": []}))
+    )
 
 
 def db_pool_cascade(n: int = 10, skew_gateway_ms: int = 0) -> list[FailingSpan]:

@@ -192,7 +192,7 @@ class Repository:
                          COALESCE(sum(tokens_in), 0) AS tin, COALESCE(sum(tokens_out), 0) AS tout,
                          COALESCE(sum(tokens_thinking), 0) AS tth,
                          COALESCE(sum(wait_ms), 0) AS wait,
-                         bool_or(model = %(fb)s AND error IS NULL AND NOT cached) AS fb
+                         COALESCE(bool_or(model = %(fb)s AND error IS NULL AND NOT cached), false) AS fb
                   FROM app.llm_calls WHERE run_id = %(run)s) c
             WHERE r.run_id = %(run)s
             """,
