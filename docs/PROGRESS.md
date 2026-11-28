@@ -4,20 +4,21 @@ Single place to see where the project stands. Newest entries on top.
 
 ## Status
 
-**Phase:** Intake complete (§1–§10 received and reviewed). Building waits for the user to say "start".
-**Optional, not blocking:** the six Day 1A–3B AI prompts (needed only for other AI tools; I can write equivalents).
+**Phase:** Day 1 (Foundations) done, except D1.1, which needs your Gemini key. Next: Day 2 (knowledge base, retrieval, LLM gateway, tools, the four core agents).
 
-### What "start" kicks off (Day 1)
-1. `git init` with `.gitignore`, `.gitattributes` and `.dockerignore` before anything else (R69, R44).
-2. Docs v1 at the repo root, with every review fix folded in: RULES, AGENTS (corrected context block, R82), CLAUDE, REQUIREMENTS, ARCHITECTURE, DESIGN, DATA_DICTIONARY, TASK (decisions log starts from the review), SECURITY/TEST_PLAN/EVALUATION/ANALYTICS outlines.
-3. uv project, config, taxonomy, schemas (contracts layer 0), DB in Docker with 4 schemas + 4 roles + grant tests.
-4. Synthetic data generator (scale=small first, then medium at 72 h), masking, loader.
+| Area | State |
+|---|---|
+| Design docs | ARCHITECTURE, DESIGN, REQUIREMENTS, RULES, AGENTS, DATA_DICTIONARY written; SECURITY, TEST_PLAN, EVALUATION, ANALYTICS as outlines |
+| Database | Postgres 18.7 + pgvector 0.8.7 in Docker, 4 schemas, 4 roles, grant matrix tested |
+| Data | 72-hour synthetic dataset: 153,854 log lines, 40 incidents, 67 changes, 52 KB docs; byte-identical from seed 42 on Windows and Linux |
+| Masking | keyed-hash placeholders; 3,057 PII lines masked at load; 0 raw PII left (tested) |
+| Tests | 166 passing (unit, integration, security); Ruff clean |
+| Commits | 8 on `main`, no remote |
 
-### What only you can do (Day 1, task 1.1)
-- Create the Gemini API key in AI Studio and restrict it to the Generative Language API. Put it in `.env` yourself; I won't see or handle it (R89).
-- Read the real RPM/RPD for the three models from the rate-limit page and tell me the numbers.
-- Confirm the key's Google Cloud project has **no billing account** linked, so spend stays ₹0 (R99).
-- Have Docker Desktop, git and uv installed.
+### Waiting on you (D1.1)
+1. Create a Gemini API key in Google AI Studio, restricted to the Generative Language API, in a project **with no billing account**.
+2. Open `.env` (already created, with random local DB passwords), replace `GEMINI_API_KEY=replace-me` with your key, and set `LLM_RPM` / `LLM_RPD` to the numbers shown on AI Studio's rate-limit page.
+3. Run `uv run python scripts/smoke_gemini.py` (3 requests) and send me the output.
 
 ## Source docs received
 
@@ -38,30 +39,61 @@ Single place to see where the project stands. Newest entries on top.
 
 Review findings per doc, and the status of each earlier finding: [REVIEW.md](REVIEW.md) (112 findings, R1–R112).
 
-## Planned docs (created once building starts)
+## Project docs
 
-The file set from §6, at the repo root, as §3.11 lays it out. `docs/` keeps the source material, this log and the review.
+All at the repo root, as §3.11 lays out. `docs/` keeps the spec (`source/`), the review and this log.
 
-| Doc | Purpose | Covers your ask for |
-|-----|---------|------|
-| `README.md` | What it is, quick start (PowerShell and Docker), demo steps, limitations | — |
-| `REQUIREMENTS.md` | FR-1…FR-9, NFR-1…NFR-5, scope, success targets | — |
-| `ARCHITECTURE.md` | Context, containers, layers (with contracts layer 0), tech choices, data flow, deployment, ADK path | **architecture** |
-| `DESIGN.md` | State, graph + routing + budgets, RAG parameters, prompts, error matrix, confidence caps, API, DB summary | — |
-| `RULES.md` | Non-negotiable rules (§6 template + R71–R73) | — |
-| `AGENTS.md` + `CLAUDE.md` | Assistant entry point + agent catalogue; CLAUDE.md is a one-line pointer | — |
-| `TASK.md` | Day-by-day checklist, **the single dated decisions log** (each entry names its review finding), known issues, prompt changes | — |
-| `DATA_DICTIONARY.md` | Every table/column (with PII flag), error codes, taxonomy, file formats, generator settings | — |
-| `SECURITY.md` | Threat model (OWASP LLM Top 10 incl. LLM09), roles, masking, free-tier statement, §5.1 checklist, backlog | — |
-| `TEST_PLAN.md` | Test levels, test-case table, fixtures, how to run, entry/exit criteria | **testing** |
-| `EVALUATION.md` | Metrics, dev/test split, targets, results per run with intervals, calibration, error analysis | — |
-| `ANALYTICS.md` | Operational metrics: latency (with/without rate-limit wait), LLM calls and quota, cache hit rate, fallback rate, review/approval rate, time-to-diagnose estimate | **analytics** |
-| `.env.example`, `.gitignore`, `.dockerignore`, `.gitattributes` | Config contract and repo hygiene (§6 templates + R75–R78, R81) | — |
-| `docs/PROGRESS.md` | This log: what changed and why, for you | **progress** |
+| Doc | Status | Covers your ask for |
+|-----|--------|------|
+| [ARCHITECTURE.md](../ARCHITECTURE.md) | v1 | **architecture** |
+| [DESIGN.md](../DESIGN.md) | v1 | detailed design |
+| [REQUIREMENTS.md](../REQUIREMENTS.md) | v1 | requirements |
+| [RULES.md](../RULES.md) · [AGENTS.md](../AGENTS.md) · [CLAUDE.md](../CLAUDE.md) | v1 (agent specs filled in on Day 2–3) | rules for anyone changing the code |
+| [DATA_DICTIONARY.md](../DATA_DICTIONARY.md) | v1 | data |
+| [TASK.md](../TASK.md) | live | task board + decisions log |
+| [TEST_PLAN.md](../TEST_PLAN.md) | Day 1 inventory | **testing** |
+| [EVALUATION.md](../EVALUATION.md) | metrics defined; results Day 2/4 | evaluation |
+| [ANALYTICS.md](../ANALYTICS.md) | metrics defined; figures Day 3/4 | **analytics** |
+| [SECURITY.md](../SECURITY.md) | outline; final Day 4 | security |
+| [README.md](../README.md) | quick start | front door |
+| docs/PROGRESS.md | live | **progress** |
 
 ## Change log
 
-### 2026-11-28
+### 2026-11-28: Day 1 build
+
+**Repo and docs**
+- Git repo on `main` with `.gitignore`, `.gitattributes` (LF for scripts and SQL, so they run in Linux containers), `.dockerignore`.
+- Wrote ARCHITECTURE, DESIGN, REQUIREMENTS, RULES, AGENTS (with the corrected AI context block), CLAUDE, TASK (decisions log seeded from the review), DATA_DICTIONARY, SECURITY, TEST_PLAN, EVALUATION, ANALYTICS, README. Every review fix is written into the design rather than listed separately.
+
+**Project**
+- `pyproject.toml` (Python 3.12 via uv, Ruff, pytest), `config/rca.env` (all tunables, committed), `.env.example` (secrets only), `src/rca/config.py` (settings, secrets via `require()`), `taxonomy.py` (categories, 10 services with dependency graph and owners, 25 error codes), contracts in `schemas/`.
+- `.env` created locally with random DB passwords; Gemini key left for you.
+
+**Database**
+- `docker-compose.yml` (db on 127.0.0.1:5433; seed profile), `db/init/00–03` (roles from env vars, pgvector, 15 tables in `app`/`kb`/`eval`/`orchestration`, least-privilege grants), `docker/app.Dockerfile` (one image, non-root), `db/pool.py`.
+- Schema additions over the spec: `app.llm_calls` (per-request records, replaces the daily-usage table), run mode / thinking tokens / rate-limit wait / fallback flags on runs, `split` on ground truth, `dataset_tag` hidden by a column grant, `search_path` so the checkpointer creates its tables in `orchestration`.
+
+**Data**
+- Generator (`rca-gen`): trace-based traffic for 9 services, 12 scenarios plus 2 hidden ones, cascades with real timeouts, clock skew, missing trace IDs, red-herring changes, fake PII, 5 injection lines, 40 tickets, stratified dev/test labels, 52 KB documents, manifest with hashes.
+- Loader (`rca-seed`): masks everything at ingestion and bulk-loads; the seed container now generates and loads inside Docker, so a fresh clone needs no data files.
+- Masking rewritten from the appendix version after testing it (stable keyed placeholders; no damage to versions, IDs or timestamps).
+
+**Found and fixed along the way**
+- Ruff's Markdown formatting rewrote three verbatim spec files; restored them byte-for-byte from git and excluded `docs/` from Ruff.
+- 5 small-scale incidents didn't fit in 6 h; small scale is now 10 h.
+- The first scenario mix was lumpy (one scenario 7 times, another once); rebalanced so all 12 known scenarios appear.
+- `rca_app` needed `public` on its search path for pgvector's type, alongside `orchestration` for the checkpointer.
+
+**Verified**
+- 166 tests pass. The grant matrix was checked against the real database; there's no raw PII in the 154k loaded rows; the dataset hashes identically across processes; the Docker seed job reproduces the host counts exactly.
+- From the installed SDK: `thinking_level` is an enum, the timeout is in ms, and the usage and error type names are recorded in TASK.md.
+
+**Not done / not verified**
+- D1.1: the model IDs, quota, billing state and "tools + schema in one call" need your key.
+- `FakeLLMGateway` moves to Day 2 together with the gateway port it fakes.
+
+### 2026-11-28: spec intake
 - Saved source doc 12 (§10 appendix code) and reviewed it: 9 findings (R104–R112). I **ran the appendix masking code** against sample lines and confirmed six bugs: inconsistent and colliding placeholders, a swallowed space after card numbers, version numbers masked as IPs, 10-digit IDs (even inside `log:` citations) masked as phones, and ~10 % of long numbers masked as cards. Other findings: the LangGraph checkpointer needs `search_path = orchestration` for `rca_app`; `FASTEMBED_CACHE` is probably the wrong env-var name; the fresh-clone quick start has no data to seed (the seed container should generate it) and `down -v` wipes the model volume; tunables in `.env` never reach the containers; `set -u` in 00_roles.sh can break DB init.
 - Saved source doc 11 (§9 Research and references) and reviewed it: 3 findings (R101–R103). Day 1 research becomes a checklist that answers this review's open "verify first" questions, split between you (account checks) and me (docs and package source). Check OWASP numbering before finalising SECURITY.md. RAGAS, Presidio and ADK stay references, not new dependencies.
 - Saved source doc 10 (§8 Testing and evaluation) and reviewed it: 10 findings (R91–R100). The biggest: a per-call `app.llm_calls` table is needed for schema-validity, fallback and latency metrics, and it replaces the separate quota-counter table (R39); test groups are small (≈ 4 unknowns in test, so 60 % means 3/4); TC-04 expects a change report that may not exist; the UI must not render untrusted text as Markdown; the baseline and fallback report become one code path; ₹0 needs a project with no billing account.

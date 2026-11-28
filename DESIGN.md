@@ -162,7 +162,7 @@ Validation: `extra="forbid"` everywhere. `incident_id` must match `^INC-\d{4,6}$
 `privacy/masking.py` runs at ingestion (logs, `attrs`, incidents, KB) and again in the gateway before every LLM call.
 
 - Placeholders are **keyed hashes**: `<EMAIL_3fa2c1>` = label + the first 6 hex characters of `HMAC(PSEUDONYM_SECRET, value)`. The same value gets the same placeholder on every line, in every run, at both layers. Masking already-masked text leaves it unchanged.
-- Patterns: JWT, bearer token, API-key formats, email, card number (13–19 digits, known prefix, Luhn), phone (`+91` prefix or a phone-like key), IPv4 (octets ≤ 255, not part of a version string), IPv6.
+- Patterns: JWT, bearer token, API-key formats, email, card number (starts with 3–6 and passes Luhn; 13–19 digits when grouped, 15–16 digits when written as one run, so 13-digit epoch milliseconds don't match), phone (`+91` prefix or a phone-like key), IPv6, and IPv4. A bare dotted quad can't be told apart from a version string such as `2.14.0.1`, so IPv4 is masked when it's in a private, loopback or link-local range, or when it follows an IP-like key (`ip`, `client`, `addr`, `host`, `from`).
 - Never masked: our own identifiers (`log:…`, `kb:…`, `chg:…`, `INC-…`, `c-…`, `s-…`, error codes) and existing placeholders.
 - User IDs become `user_<hmac8>`.
 
@@ -172,11 +172,13 @@ Validation: `extra="forbid"` everywhere. `incident_id` must match `^INC-\d{4,6}$
 
 | | small | medium |
 |---|---|---|
-| simulated hours | 6 | 72 |
+| simulated hours | 10 | 72 |
 | incidents | 5 | 40 (10 known, 8 noisy, 10 cascading, 6 ambiguous, 6 unknown) |
 | min gap between incident windows | 45 min | 60 min |
+| log lines (seed 42) | ~15.4 k | ~154 k |
 
-- Traces propagate a `correlation_id` down the dependency path. After onset, a ramping share of traces fails at the origin first, and parents fail after their timeouts. About 3 % of lines carry no correlation ID, and each host has ±0–30 ms clock skew.
+- Traces propagate a `correlation_id` down the dependency path. After onset, a ramping share of traces (20 % → the scenario's maximum over 3–5 min) fails at the origin first. Each caller logs its own error 5–30 ms after a failed call returns, or when its timeout expires. About 3 % of lines carry no correlation ID, and each host has ±0–30 ms clock skew. Naive "earliest timestamp" ordering is therefore unreliable on purpose, and correlation has to use the skew tolerance.
+- The known and noisy groups together cover all 12 known scenarios. Every scenario appears at least once.
 - The thread-deadlock scenario (U2) has no error at its origin, only rising latency. Correlation has to catch it through the latency rule in §3.
 - Every line inside an incident window, baseline or fault, carries the same opaque `dataset_tag`.
 - Determinism: sets are sorted before iteration, IDs come from the seeded RNG, and JSON is written with sorted keys. The test runs the generator in two subprocesses with different `PYTHONHASHSEED` values and compares hashes.

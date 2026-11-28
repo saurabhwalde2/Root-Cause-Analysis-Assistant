@@ -1,16 +1,16 @@
 # TASK.md
 
-Current phase: **D1 Foundations** · Status: in progress · Last updated: 2026-11-28
+Current phase: **D1 Foundations** · Status: done except D1.1 (needs the API key) · Last updated: 2026-11-28
 
 ## D1: Foundations
 
 - [ ] D1.1 Verify facts. **Owner action:** create the Gemini key in AI Studio (restricted to the Generative Language API), put it in `.env`, record RPM/RPD for the three models, confirm no billing account is linked. Then run `scripts/smoke_gemini.py`.
 - [x] D1.2 Docs v1: README, REQUIREMENTS, ARCHITECTURE, DESIGN, RULES, AGENTS, CLAUDE, TASK, DATA_DICTIONARY; outlines of SECURITY, TEST_PLAN, EVALUATION, ANALYTICS
-- [ ] D1.3 uv project, Ruff, pytest, config, taxonomy, contracts, fakes
-- [ ] D1.4 Compose db service, init SQL, roles, grants, pools, role tests
-- [ ] D1.5 Synthetic data generator (small, then medium), manifest, determinism test
-- [ ] D1.6 Masking + loader (`rca-seed`)
-- [ ] D1.7 Verify counts and leakage; update docs
+- [x] D1.3 uv project, Ruff, pytest, config (`config/rca.env` + `.env`), taxonomy, contracts, layer tests. *(FakeLLMGateway moves to D2 with the gateway port.)*
+- [x] D1.4 Compose db service, init SQL, roles, grants, pools, role tests (12 passing against Postgres 18.7 + pgvector 0.8.7)
+- [x] D1.5 Synthetic data generator (small and medium), manifest, determinism test across processes
+- [x] D1.6 Masking + loader (`rca-seed`); seed container generates and loads inside Docker
+- [x] D1.7 Verify counts and leakage; docs updated (DATA_DICTIONARY written)
 
 ### D1.1 research checklist
 
@@ -19,12 +19,12 @@ Current phase: **D1 Foundations** · Status: in progress · Last updated: 2026-1
 | Stable Flash-Lite / Flash IDs available to this project | owner | | AI Studio |
 | RPM / RPD per model | owner | | AI Studio rate-limit page |
 | Billing account linked? (must be none) | owner | | Cloud console |
-| Tools + response_schema in one call on Flash-Lite | smoke script | | `scripts/smoke_gemini.py` |
+| Tools + response_schema in one call on Flash-Lite | smoke script | pending key | `scripts/smoke_gemini.py` (check 3) |
 | Which Pydantic features `response_schema` accepts | Claude | | SDK docs + installed source |
-| `thinking_level`, usage field names, error types in google-genai | Claude | | installed SDK |
+| `thinking_level`, usage field names, error types in google-genai | Claude | google-genai 3.6.1: `ThinkingConfig.thinking_level` takes the `ThinkingLevel` enum (MINIMAL/LOW/MEDIUM/HIGH/XHIGH); usage has `prompt_token_count`, `candidates_token_count`, `thoughts_token_count`; `HttpOptions.timeout` is in ms; errors are `ClientError` (4xx incl. 429) and `ServerError` (5xx) under `APIError` with `.code` | installed SDK |
 | FastEmbed cache env var / `cache_dir`, `query_embed` vs `passage_embed` | Claude | | installed FastEmbed |
 | LangGraph: Pydantic state, list-returning conditional edges, `interrupt()` with PostgresSaver, `setup()` schema | Claude | | installed LangGraph |
-| pgvector image tag `0.8.7-pg18` exists | Claude | | `docker pull` |
+| pgvector image tag `0.8.7-pg18` exists | Claude | yes; runs Postgres 18.7 with pgvector 0.8.7 | `docker compose up` |
 
 ## D2: Intelligence
 - [ ] KB ingestion + embeddings · hybrid retriever · LLM gateway · tools + allow-list · 4 core agents · retrieval metrics on dev
@@ -65,11 +65,19 @@ Each entry names the review finding in [docs/REVIEW.md](docs/REVIEW.md) it comes
 - 2026-11-28: Top-1 is strict over known + noisy + cascading; acceptable categories count only for top-3 on ambiguous cases. (R85, spec §8.1)
 - 2026-11-28: No-LLM baseline and the deterministic fallback report are the same code path. (R97)
 - 2026-11-28: TASK.md holds the decisions log; docs/PROGRESS.md is the change summary for the project owner. (R70, R80)
+- 2026-11-28: IPv4 masked only in private/loopback/link-local ranges or after an IP-like key, because bare dotted quads collide with version strings; unseparated card numbers must be 15–16 digits (13-digit epoch-ms values pass Luhn ~10 % of the time). Found by testing. (R104)
+- 2026-11-28: Small scale is 10 h (5 incidents did not fit in 6 h with the baseline lead and 45-min gaps). (R50)
+- 2026-11-28: Callers log their error 5–30 ms after a failed call; with ±30 ms host skew, timestamp order alone is unreliable, by design. (R43)
+- 2026-11-28: Known + noisy incidents cover all 12 known scenarios; ambiguous majors exclude the no-user-impact consumer-lag scenario.
+- 2026-11-28: Added PAY-5004 (DB query timeout, points to postgres-payments), REDIS-2001 (slow command) and benign codes GW-4290, AUTH-4012, ORD-4040; error codes can name the dependency they blame (`points_to`), used for the external-provider origin. (R54)
+- 2026-11-28: Reseeding resets the database (TRUNCATE ... CASCADE); runs and reviews go with it.
+- 2026-11-28: docs/ excluded from Ruff, after its Markdown formatting rewrote the verbatim spec files (restored from git).
 
 ## Known issues / risks
 
-- Gemini model IDs and quotas are unverified until D1.1 is done.
-- Docker Desktop must be running for the DB steps and integration tests.
+- Gemini model IDs, quotas and "tools + schema in one call" are unverified until D1.1 is done (needs the key).
+- Docker Desktop must be running for the DB steps and integration tests (they skip otherwise).
+- Reseeding wipes runs and reviews; fine for the POC, noted for the demo.
 
 ## Prompt changes
 
@@ -78,4 +86,5 @@ Each entry names the review finding in [docs/REVIEW.md](docs/REVIEW.md) it comes
 
 ## Next steps
 
-- Finish D1.3–D1.7.
+- Owner: create the Gemini key, set it in `.env`, record RPM/RPD in `.env` and here, confirm billing is off, run `uv run python scripts/smoke_gemini.py`.
+- D2: KB ingestion (FastEmbed, baked into the image), hybrid retriever + Recall@5 on dev, LLM gateway with `app.llm_calls`, tools + allow-list, the 4 core agents, FakeLLMGateway.

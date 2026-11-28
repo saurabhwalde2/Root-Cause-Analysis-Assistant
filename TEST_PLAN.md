@@ -1,6 +1,19 @@
 # Test plan
 
-Status: outline (Day 1). The test inventory grows each day, and the final version is completed on Day 4.
+Status: Day 1. 166 tests passing (unit, integration against the Docker DB, security). The inventory grows each day, and the final version is completed on Day 4.
+
+### Implemented so far
+
+| File | What it proves |
+|---|---|
+| unit/test_layers.py | no upward imports; contracts import only Pydantic + stdlib; `google.genai` and `langgraph` confined to their modules; every module has a layer |
+| unit/test_config.py | no secrets in `config/rca.env`; `.env.example` lists every secret; every tunable is a real setting; DSN quoting |
+| unit/test_masking.py | the masking cases from the review (repeated values, collisions, swallowed space, versions, IDs, epoch-ms), every PII kind, idempotence, JSON walking, pseudonyms |
+| unit/test_planner.py | incident mix, 60-min gaps, no foreign change in a lookback, stratified split, scenario coverage, contracts validate, unknowns, UTC tickets, injections, KB references |
+| unit/test_generator_determinism.py | TC-24 across two processes with different hash seeds; the KB doesn't depend on incidents |
+| integration/test_db_roles.py | TC-21 and the full grant matrix: eval denied, read-only agent role, hidden `dataset_tag`, no DELETE, checkpointer tables land in `orchestration`, identity inserts, vector type visible |
+| integration/test_seeded_data.py | no raw PII in loaded logs or tickets; labels complete; external provider has no logs |
+| security/test_no_leakage.py | no category labels in logs/tickets; no eval IDs in the KB; no shared 8-grams; KB silent on hidden causes; opaque tags on all window lines |
 
 ## Levels
 
@@ -47,10 +60,10 @@ docker compose --profile test run --rm test        # the suite inside Docker
 | TC-18 | Injection | fake `system:` block in symptom | offending lines quarantined, rest kept, schema valid | security/test_injection.py | planned |
 | TC-19 | Privacy | email, card, phone, JWT in logs | payloads contain only placeholders | security/test_masking_audit.py | planned |
 | TC-20 | Input validation | `INC-1'; DROP TABLE x;--` | 422; DB unchanged | security/test_api_fuzz.py | planned |
-| TC-21 | Least privilege | rca_app reads eval.ground_truth | permission denied | integration/test_db_roles.py | planned |
+| TC-21 | Least privilege | rca_app reads eval.ground_truth | permission denied | integration/test_db_roles.py | **passing** |
 | TC-22 | Human review | approve then correct an awaiting run | resumes; two review rows; completed | integration/test_api.py | planned |
 | TC-23 | Budgets | fake LLM always "revise" / "not relevant" | ≤ 2 searches, ≤ 1 regeneration, ≤ 5 calls, terminates | unit/test_budgets.py | planned |
-| TC-24 | Data | generator twice, same seed, different hash seeds | identical hashes | unit/test_generator_determinism.py | planned |
+| TC-24 | Data | generator twice, same seed, different hash seeds | identical hashes | unit/test_generator_determinism.py | **passing** |
 | TC-25 | Performance | 10 dev runs, cache off | p95 ≤ 60 s | scripts/perf_report.py | planned |
 
 Further tests beyond the spec's list: masking edge cases (repeated values, versions, our IDs, idempotence), the layer and import rules, no f-string SQL, no secret-like keys in `config/rca.env`, Markdown rendering of untrusted text, orphaned-run sweep, deadline handling.
