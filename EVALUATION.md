@@ -1,6 +1,6 @@
 # Evaluation
 
-Status: retrieval and the no-LLM baseline measured on dev (Day 2). Full-system results on the test split come on Day 4.
+Status: final (Day 4). The test split ran once, at commit `18de195`, with the configuration frozen after dev tuning.
 
 ## Dataset and split
 
@@ -80,10 +80,78 @@ Run through the Docker API with `gemini-3.5-flash-lite`, one incident per diffic
 - The ambiguous case came back at 0.95. Ambiguous cases should usually carry alternatives and lower confidence; watch calibration on the test split.
 - Dev incidents, used during development: a smoke check, not an evaluation result.
 
-### Full system, test split
+### Day 4: test split, full system (the reported result)
 
-*Pending (Day 4).* Each run adds a row: date · commit · model · top-1 · top-3 · origin · abstention · R@5 · MRR · citation validity · p50/p95 · tokens.
+`uv run rca-eval --split test --judge 10`, run once at commit `18de195` (eval run `test-20261128T182957Z-llm`), `gemini-3.5-flash-lite`, τ = 0.80, solution prompt v1. The no-LLM baseline ran on the same 25 incidents (`--no-llm`).
+
+| Metric | Over | Full system | No-LLM baseline | Target |
+|---|---|---|---|---|
+| Top-1 (strict) | known + noisy + cascading | **17/17** (95 % CI 82–100 %) | 17/17 | ≥ 70 % |
+| Top-3 | all but unknown | **21/21** (85–100 %) | 21/21 | ≥ 85 % |
+| Origin accuracy | cascading / all | **6/6** / **25/25** | 6/6 / 25/25 | ≥ 80 % |
+| Abstention | unknown | **4/4** (51–100 %) | 4/4 | ≥ 60 % |
+| False abstention | known + noisy + cascading | **0/17** (0–18 %) | 0/17 | ≤ 15 % |
+| Review on unknowns | unknown | **4/4** | 4/4 | 100 % |
+| Reports sent to review | all | 8/25 | 25/25 | — |
+| Fix-action coverage, automatic (keyword) | all but unknown | 0.57 | 0.83 | ≥ 0.70 |
+| Fix-action coverage, hand-checked | all but unknown | **0.74** (11 of 42 actions missing) | — | ≥ 0.70 |
+| Recall@5 / MRR | cases with relevant docs | 0.89 / 1.00 | 0.89 / 1.00 | ≥ 0.80 / ≥ 0.60 |
+| Citation validity (model output) | all | **1.00** | 1.00 | 1.00 |
+| Evidence presence | named categories | 21/21 | 21/21 | 100 % |
+| Run success | all | 25/25 | 25/25 | ≥ 95 % |
+| Schema valid first try / after repair | 98 requests | 98/98 / 98/98 | — | ≥ 90 % / 100 % |
+| Latency p50 / p95, excl. rate-limit wait | all | 6.7 s / 36.5 s | 0.5 s / 0.6 s | ≤ 25 s / ≤ 60 s |
+| LLM calls per run, mean / max | all | 3.9 / 5 | 0 | ≤ 4 / ≤ 5 |
+| Tokens per run, mean / max | all | 6 499 / 8 176 | 0 | ≤ 25 000 |
+
+Per difficulty (full system): known 6/6, noisy 5/5, cascading 6/6, ambiguous 4/4 (top-1 on the primary label), unknown 4/4 abstained. Fix coverage (automatic) was lowest on cascading (0.42) and ambiguous (0.25).
+
+**LLM-judged sample** (10 incidents spread across the split, one call each, rubric in `src/rca/llm/prompts/judge.md`): correctness 4.4 / 5, groundedness 4.8 / 5. Five were checked by hand, and the judge and I disagree on three of them, in both directions:
+
+| Incident | Judge (correct. / grounded) | Hand | Why |
+|---|---|---|---|
+| INC-2825 | 4 / 5 | 4 / 5 | aborts the migration but never says reschedule it |
+| INC-2470 | 4 / 5 | 4 / 5 | no request for a higher provider quota |
+| INC-2333 | 5 / 5 | 4 / 5 | "flush the key set cache" is not *republish key set* |
+| INC-2235 | 4 / 5 | 5 / 5 | "revert configuration change CHG-114" is the rollback the judge missed |
+| INC-2936 | 3 / 3 | 5 / 5 | its own rubric gives 5 to UNKNOWN with the right origin and a review; the fix points at clock drift (the hidden cause) and the reasoning cites the log lines it uses |
+
+The averages land close (judge 4.0, hand 4.4 on these five) but single scores are unreliable, so the judge is a sanity check and the metrics above are the result.
+
+**Latency.** p95 comes from two runs: INC-2795 hit two server errors on the solution call and succeeded on the third attempt (52 s), and INC-2864 got four slow responses of about 10 s each (39 s). Rate-limit waiting, excluded above, averaged 10.4 s a run because the runs were back to back. Details: `uv run python -m rca.eval.perf --eval-run test-20261128T182957Z-llm`.
+
+### What the numbers say
+
+- Every target is met except automatic fix coverage, which a hand check puts at 0.74 (met).
+- **On this data the model does not improve the category or the origin.** The deterministic baseline also scores 17/17 and 25/25: exact error codes, trace-based correlation and the knowledge base do that work. What the model adds is calibration and explanation: it sent 8 of 25 reports to review where the baseline (confidence capped at 0.4) sends all 25, and its reports carry reasoning and alternatives. Synthetic logs are cleaner than real ones, so this split between baseline and model will look different on real incidents.
+- **Calibration is too confident on ambiguous cases:** 0.95 on all four, none reviewed (see the error analysis).
+- **Where the model was worse:** fix steps. The baseline copies the matched document's Resolution section; the model never saw that section (see the error analysis) and wrote fixes from fragments and general knowledge.
 
 ## Error analysis
 
-*Pending (Day 4).* Every wrong top-1 case on dev is examined, grouped by difficulty.
+No incident got a wrong category or origin, on dev or test, so the analysis covers the fix steps.
+
+**Test split, 18 actions the keyword match missed, checked by hand:**
+- 7 are covered in other words: "scale or rebalance the Redis shards" for *increase cache capacity* (4), the INC-2787 re-sharding pair, "purge debug topics… reclaim disk space" for *free broker disk space*, "revert configuration change CHG-114" for *rollback deploy*.
+- 11 are really missing: *reschedule migration off-peak* in all four DB_MIGRATION_LOCK incidents, *restart the service* (3), *extend broker volume* (2), *throttle* and *request a higher quota* (INC-2470).
+
+**Cause.** In 10 of those 11, the best document's Resolution section was never shown to the model. Search ranks chunks by similarity to the query (error codes, service, symptom), so a document's Symptoms and Cause chunks win, and each document keeps at most two chunks. For example, KI-006 says "Restart inventory-service to buy time; roll back the release…", but its Resolution chunk was not among the five hits for INC-2864 or INC-2323.
+
+**Fix (after the test run, commit `1f06a49`).** Knowledge search now attaches the best relevant document's Resolution chunk when search missed it. The solution, the verifier and the judge see it, it is citable, and solution prompt v2 asks for the fix to be built from it. Search hits, Recall@5 and the grounding rule are unchanged.
+
+**Checked on dev only** (eval run `dev-20261128T211329Z-llm`; the test split was not run again):
+
+| Dev split | Before (`dev-20261128T182159Z-llm`) | After |
+|---|---|---|
+| Top-1 / origin / abstention | 11/11 · 15/15 · 2/2 | 11/11 · 15/15 · 2/2 |
+| Fix coverage, automatic | 0.81 | 0.69 |
+| Fix coverage, hand-checked | 0.85 (4 actions missing) | **1.00** (none missing) |
+| Citation validity / schema valid | 1.00 / 38 of 38 | 1.00 / 29 of 29 |
+
+The automatic number went down while real coverage went up: the model now copies the knowledge base's wording ("Open a ticket with the provider", "Ask the provider for a higher limit", "Set DB_POOL_MAX back to 50"), which the keyword match does not equate with the labels' wording (*contact payment provider*, *request higher provider quota*, *restore DB_POOL_MAX*). A semantic matcher would remove this noise, but a cosine threshold was measured and rejected (non-matches scored above matches), so the hand check stays the deciding number.
+
+**Ambiguous incidents are not flagged (TC-06 fails).** All four ambiguous test incidents got the primary category right, with an alternative listed, but at confidence 0.95 and without a review. Correlation found a single origin in each, so no confidence cap applied, and nothing else in the pipeline detects that two causes are plausible. A fix needs an ambiguity signal (for example a second relevant KB document with a different category and a close score) feeding the caps; it is in the pilot backlog, not built.
+
+**Alternatives that restate the answer.** INC-2787 and INC-2763 listed their own category and origin again as an "alternative". The mapping now drops an alternative that repeats the answer's category and origin (commit after `1f06a49`; a unit test covers it). This changes no metric: top-3 already counts the answer itself.
+
+**Not yet shown on test.** Confirming the fix on the test split needs a second test run (`rca-eval --split test --allow-rerun`, about 100 requests). It would be reported as a second run, next to this one, not in its place.

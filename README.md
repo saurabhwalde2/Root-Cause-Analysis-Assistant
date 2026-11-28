@@ -8,7 +8,7 @@ Built with Python 3.12, LangGraph, Gemini Flash-Lite, PostgreSQL 18 + pgvector, 
 
 ## Status
 
-Day 3 of 4 complete: the LangGraph workflow with on-demand specialists, a verifier and human review; the API and the Streamlit UI; everything running in Docker Compose (476 passing tests, also inside Docker). On 5 dev incidents run live, one per difficulty, all 5 categories were right and the unknown case abstained and went to review. Day 4 is the evaluation. The design is in [ARCHITECTURE.md](ARCHITECTURE.md) and [DESIGN.md](DESIGN.md); progress is tracked in [TASK.md](TASK.md).
+POC complete (Day 4). On the test split (25 synthetic incidents, run once with a frozen configuration) it named the right root-cause category in 17/17 known, noisy and cascading cases, the right origin service in 25/25, and answered UNKNOWN and asked for review on all 4 unknown ones, with every citation valid and a median of 6.7 s per analysis. The full results, the no-LLM baseline and their limits are in [EVALUATION.md](EVALUATION.md); the one-page summary is [docs/manager_summary.md](docs/manager_summary.md). 548 tests pass, on the host and inside Docker.
 
 ## Prerequisites
 
@@ -36,11 +36,12 @@ uv run pytest -q
 docker compose --profile test run --rm test   # the same suite inside Docker
 uv run ruff check .
 uv run rca-gen --seed 42 --scale small --out data
+uv run rca-eval --split dev                   # evaluation report in reports/
 ```
 
 ## Demo
 
-Pick a cascading incident → Analyze → watch the agent trace → read the root cause and its evidence → Approve or Correct. The full script is in `docs/demo_script.md` (Day 4).
+Pick an incident in the sidebar → Analyze → watch the agent trace fill in → read the root cause, its evidence and the fix steps → Approve or Correct. Good first picks: INC-2253 (a database pool exhausted behind a cascade) and INC-2736 (a fault no document describes: the assistant says UNKNOWN and asks for review). The 10-minute script is [docs/demo_script.md](docs/demo_script.md).
 
 ## Documentation
 
@@ -54,6 +55,7 @@ Pick a cascading incident → Analyze → watch the agent trace → read the roo
 | [SECURITY.md](SECURITY.md) | threat model, data-use statement, checklist |
 | [TEST_PLAN.md](TEST_PLAN.md) / [EVALUATION.md](EVALUATION.md) / [ANALYTICS.md](ANALYTICS.md) | how it's tested, measured and monitored |
 | [TASK.md](TASK.md) | task board and decisions log |
+| [docs/demo_script.md](docs/demo_script.md) / [docs/manager_summary.md](docs/manager_summary.md) | the 10-minute demo and the one-page summary |
 
 ## Limitations and next steps
 

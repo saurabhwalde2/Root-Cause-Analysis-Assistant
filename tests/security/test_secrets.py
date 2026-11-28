@@ -41,6 +41,8 @@ def test_env_file_is_not_tracked() -> None:
 
 
 def test_env_file_is_ignored_by_git_and_docker() -> None:
+    if not (ROOT / ".gitignore").exists():
+        pytest.skip("needs a git checkout (not available inside the Docker image)")
     assert ".env" in (ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
     assert ".env" in (ROOT / ".dockerignore").read_text(encoding="utf-8").splitlines()
 

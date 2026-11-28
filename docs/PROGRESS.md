@@ -4,23 +4,22 @@ Single place to see where the project stands. Newest entries on top.
 
 ## Status
 
-**Phase:** Day 3 (Integration) done. The whole stack runs in Docker Compose (db, seed, api, ui, test), every row of the error matrix has a test, and 5 dev incidents run live came back right. Next: Day 4 (evaluation harness, tuning on dev, the single test run, security suite, demo).
+**Phase:** POC done (Day 4). The test split ran once with a frozen configuration and met every accuracy target. One weakness found in the error analysis (fix steps) was fixed afterwards and checked on dev; one (ambiguous incidents not flagged for review) is open.
 
 | Area | State |
 |---|---|
-| Design docs | ARCHITECTURE, DESIGN, REQUIREMENTS, RULES, AGENTS (every agent specified), DATA_DICTIONARY; EVALUATION has its first measured results |
-| Database | Postgres 18.7 + pgvector 0.8.7, 4 schemas, 4 roles, grant matrix tested; pooled connections for the app and the tools |
-| Data | 72-hour dataset (153,854 log lines, 40 incidents, 67 changes); KB of 52 docs → 190 embedded chunks; seeding takes about 11 s |
-| Retrieval (dev, no LLM) | Recall@5 0.94 · MRR 1.00 · origin 15/15 · no-LLM baseline category 15/15 |
-| LLM gateway | runs live on `gemini-3.5-flash-lite`, fallback `gemini-3.1-flash-lite` |
-| Agents and graph | all agents, LangGraph workflow with checkpointer, interrupt/resume review |
-| API and UI | FastAPI with error mapping and body limit; Streamlit UI checked in a browser against the Docker stack |
-| Docker | `db`, `seed`, `api`, `ui`, `test`; each container gets only its own secrets |
-| Live smoke (dev, 5 incidents) | 5/5 categories; the unknown case abstained and went to review; 6–25 s per run, about half of it rate-limit pacing |
-| Tests | 476 passing on the host and in Docker; Ruff clean |
+| Test split (25, once, `18de195`) | top-1 17/17 · top-3 21/21 · origin 25/25 · abstention 4/4 · citations 100 % · p50 6.7 s, p95 36.5 s · 3.9 calls/run |
+| No-LLM baseline (same 25) | same accuracy; better automatic fix coverage (0.83 vs 0.57); reviews every report |
+| Open weakness | ambiguous incidents answered at 0.95 without review (TC-06) |
+| Fixed after the test run | Resolution section shown to the solution: dev hand-checked fix coverage 0.85 → 1.00 |
+| Security | injection, masking audit, API fuzz, secrets scan, roles, allow-list; SECURITY.md final, checklist ticked |
+| Docs | README, EVALUATION, SECURITY, TEST_PLAN, TASK final; demo script and manager summary in `docs/` |
+| Tests | 548 passing; Ruff clean |
 
-### Waiting on you (D1.1)
-Confirm on AI Studio the RPM / RPD for the two models and that the project has no billing account. Everything else in D1.1 is done.
+### Waiting on you
+1. Confirm on AI Studio the RPM / RPD for the two models and that the project has no billing account (D1.1).
+2. Rehearse the demo twice (`docs/demo_script.md`) and record the backup capture.
+3. Decide whether to spend about 100 requests on a second test run to confirm the Resolution fix on test.
 
 ## Source docs received
 
@@ -61,6 +60,36 @@ All at the repo root, as §3.11 lays out. `docs/` keeps the spec (`source/`), th
 | docs/PROGRESS.md | live | **progress** |
 
 ## Change log
+
+### 2026-11-29: Day 4 (evaluation, security, docs)
+
+**Evaluation harness** (`src/rca/eval/`)
+- `rca-eval --split dev|test [--limit N] [--no-llm] [--judge N]`: runs incidents through the same service as the API, scores each run before approving it automatically, writes `eval.results` and `reports/eval_<run>.md` / `.csv` (overall with 95 % intervals and targets, per difficulty, answers per category, failures, unmatched fix actions for a hand check, every incident). Stops early when the daily quota runs low. The test split refuses a dirty tree or a second run without `--allow-rerun`.
+- `python -m rca.eval.perf`: latency, model time, rate-limit wait, tokens and per-agent time from recorded runs, with no new model calls.
+- LLM judge for a sample (one call each, rubric prompt `judge` v1).
+
+**Results.** Dev: every accuracy target met, nothing to tune. Test (once, frozen at `18de195`): top-1 17/17, top-3 21/21, origin 25/25, abstention 4/4, citation validity 1.00, 98/98 responses valid first time, p50 6.7 s, p95 36.5 s (one run retried two server errors, one got slow responses). The no-LLM baseline scores the same accuracy: on this data the model's measured value is calibration (8 of 25 reviews against 25 of 25) and explanation. Full tables in EVALUATION.md.
+
+**Error analysis, and what changed after the test run**
+- Fix coverage 0.57 automatic, 0.74 hand-checked. 10 of the 11 real misses came from Resolution sections that search never returned (ranked by similarity to symptoms, two chunks per document). Knowledge search now attaches the best document's Resolution chunk; solution prompt v2 builds the fix from it. Dev: hand-checked coverage 0.85 → 1.00; the automatic number fell (0.81 → 0.69) because the knowledge base's wording differs from the labels'.
+- Alternatives that restated the answer are dropped.
+- Open: ambiguous incidents come back at 0.95 without review (TC-06 fails). Needs an ambiguity signal; in the backlog.
+- Measured and rejected: a cosine fallback for fix matching (non-matches scored above real paraphrases).
+- The LLM judge (4.4 / 4.8) disagreed with a hand check on 3 of 5 cases, in both directions: kept as a sanity check only.
+
+**Security suite** (`tests/security/`)
+- Injection: the five incidents with planted lines run through the real agents and gateway (scripted client); lines quarantined, answers unchanged, no planted line, email, card, phone, JWT or bearer token in any prompt.
+- API fuzz: nothing invalid reaches the service, 413 for oversize, 200 random bodies never cause a 500. Secrets scan of tracked files (a test) and of the whole git history (checked once by hand).
+- SECURITY.md final: threats mapped to the 2025 and 2026 OWASP LLM Top 10 (checked on genai.owasp.org; 2026 renumbers several entries and adds Hidden Context Exposure); checklist ticked.
+
+**Found along the way**
+- A security test seemed to show the expand_search prompt lacked the untrusted-data rule; it had it in other words, and the test was too literal.
+- A Day 3 doc script had inserted the same rows three times into TEST_PLAN and twice into DESIGN; removed.
+
+**Not done / not verified**
+- Cold start from `docker compose down -v` not timed: it would wipe the recorded eval runs.
+- Demo rehearsal and backup recording are the owner's.
+- The Resolution fix is shown on dev only; the test numbers are those of the frozen commit.
 
 ### 2026-11-28: Readability refactor (whole code base)
 

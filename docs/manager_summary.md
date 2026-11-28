@@ -1,0 +1,42 @@
+# RCA Assistant POC: one-page summary
+
+**What it is.** A local assistant that takes an incident ticket, reads the logs around it, works out which service failed first, finds the matching known issue, postmortem or runbook, and proposes a root cause with cited evidence, a confidence score and fix steps. An engineer approves or corrects every answer; the assistant never runs a fix.
+
+**What was built in four days.** A bounded LangGraph workflow of specialised agents (log analysis, error correlation, on-demand cascade and change analysers, hybrid knowledge search, solution, verifier, human review), a FastAPI service, a Streamlit UI, and a PostgreSQL + pgvector store, all in Docker Compose. A deterministic synthetic dataset stands in for production: 154 k log lines over 72 h across 10 services, 40 labelled incidents, 52 knowledge-base documents. 548 automated tests, including a security suite.
+
+## Results (test split: 25 incidents, run once with a frozen configuration)
+
+| | Result | Target |
+|---|---|---|
+| Right root-cause category (known, noisy, cascading) | **17/17** (95 % CI 82–100 %) | ≥ 70 % |
+| Right category among top 3 (all but unknown) | **21/21** (85–100 %) | ≥ 85 % |
+| Right origin service (all 25) | **25/25** (87–100 %) | ≥ 80 % (cascading) |
+| Unknown incidents answered "UNKNOWN" and sent to review | **4/4** (51–100 %) | ≥ 60 % |
+| Citations that point at real retrieved evidence | **100 %** | 100 % |
+| Fix steps covering the expected actions | 0.57 automatic, **0.74** after a hand check | ≥ 0.70 |
+| Time per analysis, p50 / p95 (excluding rate-limit waits) | **6.7 s / 36.5 s** | ≤ 25 s / ≤ 60 s |
+| Model calls per analysis, mean / max | 3.9 / 5 | ≤ 4 / ≤ 5 |
+
+A model-judged sample of 10 scored 4.4/5 for correctness and 4.8/5 for staying within the evidence; a hand check of five agreed on the average but not case by case, so treat it as a sanity check.
+
+**Read these numbers carefully.** The data is synthetic and cleaner than real logs, n = 25, and one model was tested, so this is an upper bound. A deterministic baseline with no model at all also gets every category right on this data: on clean logs, exact error codes plus the knowledge base do most of the work. What the model adds is calibrated confidence (it sent 8 of 25 reports to review against 25 of 25 for the baseline), readable reasoning, and alternatives. Its weak spot was fix steps: the baseline covered more expected actions (0.83) because it copies the matched document's resolution. The cause was found (search rarely returned the Resolution section) and fixed after the test run: on the dev split, hand-checked fix coverage went from 0.85 to 1.00 with accuracy unchanged. Confirming that on the test split needs a second test run.
+
+## Cost
+
+₹0. The Gemini free tier on a project without billing, local embeddings, local database. A full analysis uses about 4 model requests and 6 500 tokens; the free daily quota allows roughly 100 analyses.
+
+## Risks
+
+- **Real data.** The free tier lets Google use submitted content; real logs need a paid tier or a self-hosted model, plus a data-processing review.
+- **Messier logs.** Real logs have inconsistent error codes and missing traces; accuracy will be lower than here.
+- **Over-trust.** All four ambiguous test incidents were answered correctly but at 0.95 confidence and without review; the system cannot yet tell when two causes are plausible. That is the first thing to build in a pilot.
+- **Single user, no authentication, localhost only.**
+
+## Proposal: a 4–6 week pilot
+
+1. One real log source and one team's past incidents (read-only access).
+2. A paid-tier or self-hosted model under a data-processing agreement.
+3. Evaluate on 50–100 real past incidents with the same harness, against the same targets.
+4. Authentication and per-team access; secrets in a secret manager.
+
+Decision needed: whether to run the pilot, with which team, and which model hosting option.

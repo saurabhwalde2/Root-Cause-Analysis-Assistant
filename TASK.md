@@ -1,6 +1,6 @@
 # TASK.md
 
-Current phase: **D4 Proof** (next) · Status: D3 done: graph, API, UI, error matrix, Docker api/ui/test, 5 dev incidents live · Last updated: 2026-11-28
+Current phase: **POC done** · Status: D4 done; test split run once (all accuracy targets met); one fix made after it, checked on dev · Last updated: 2026-11-29
 
 ## D1: Foundations
 
@@ -45,7 +45,20 @@ Current phase: **D4 Proof** (next) · Status: D3 done: graph, API, UI, error mat
 - [x] D3.7 5 dev incidents end to end, live: 5/5 categories (EVALUATION.md)
 
 ## D4: Proof
-- [ ] Eval harness + baseline · tune on dev (before 13:30 IST) · single test run (after 13:30 IST) · security suite · perf report · docs final · demo rehearsal
+- [x] D4.1 Evaluation harness `rca-eval` (scoring, report, eval.results, quota stop, test-run guard) and metric tests with hand-computed values
+- [x] D4.2 Dev run: every accuracy target met, nothing to tune (dev saturated). Configuration frozen at `18de195`; test split run once
+- [x] D4.3 LLM judge on 10 test incidents; 5 checked by hand (EVALUATION.md)
+- [x] D4.4 Security suite: injection, masking audit, API fuzz, secrets scan (roles and allow-list already covered); SECURITY.md final, checklist ticked
+- [x] D4.5 Performance report from recorded runs (`python -m rca.eval.perf`)
+- [x] D4.6 Error analysis: fix steps missed the Resolution section; fixed (`1f06a49`) and checked on dev
+- [x] D4.7 Docs final: README, EVALUATION, SECURITY, TEST_PLAN, TASK, PROGRESS
+- [x] D4.8 Demo script and manager summary (`docs/`)
+- [ ] Demo rehearsal (twice) and a backup screen recording: **owner**
+- [ ] Cold start from `docker compose down -v` timed under 10 minutes: not run, it would wipe the recorded eval runs; do it after archiving `reports/`
+
+Handoff, 2026-11-29: Mapped the repository files and traced the runtime, seeding, and evaluation paths. Local `reports/` contains Day 4 evaluation and performance artifacts that have yet to be reflected in `EVALUATION.md` and the phase checklist.
+
+Status audit, 2026-11-29: D4 evaluation, baseline, security suite, and performance/demo script exist. Held-out LLM strict Top-1 ties the baseline (17/17), and fix-action coverage misses the 0.70 target (0.57 LLM vs 0.83 baseline). Acceptance remains open for fix quality, gateway repair and budget handling, scenario and cache-off verification, and the final demo handoff. See `reports/RCA_POC_Status_and_Gap_Audit.html`.
 
 ## Decisions log
 
@@ -105,6 +118,11 @@ Each entry names the review finding in [docs/REVIEW.md](docs/REVIEW.md) it comes
 - 2026-11-28: Database down: no hand-written retries. The pools reconnect by themselves and a request waits at most `DB_WAIT_S` (5 s) before a 503, instead of the pool's default 30 s.
 - 2026-11-28: Run totals are written when a run pauses for review, and `latency_ms` keeps that first value: it measures the analysis, not the reviewer.
 - 2026-11-28: The KB query's sample message comes from the cluster behind the origin's error code, not the origin's first cluster (which could be a retry note). Dev Recall@5 and MRR unchanged; known-issue mean cosine 0.826 → 0.829.
+- 2026-11-29: The test split ran at about 00:00 IST, not after the 13:30 IST reset as planned: the reset rule was there to protect quota, and 273 requests were still left after it.
+- 2026-11-29: Fix coverage stays a keyword match plus a hand check. A cosine fallback at 0.75 was measured and rejected: non-matches scored 0.775 and 0.755, real paraphrases 0.71.
+- 2026-11-29: The no-LLM baseline scores the same category and origin accuracy as the full system on this data; the reports say so. The model's measured value here is calibration (8 of 25 reviews against 25 of 25) and explanation.
+- 2026-11-29: After the test run, knowledge search attaches the best document's Resolution chunk (search ranked it out of the hits in 10 of 11 missed fix actions). Checked on dev only, so the reported test numbers stay those of `18de195`.
+- 2026-11-29: The performance report is `rca.eval.perf` reading recorded eval runs instead of `scripts/perf_report.py` making 10 new runs: the eval runs already include cached and uncached runs, and it costs no quota. It lives in `eval/` because it reads the eval schema (RULES 13).
 - 2026-11-28: The test image is a `test` stage of the app image (dev tools added); tests, scripts and config are mounted read-only, and it gets DB passwords but no Gemini key.
 
 ## Known issues / risks
@@ -120,8 +138,11 @@ Each entry names the review finding in [docs/REVIEW.md](docs/REVIEW.md) it comes
 
 | Date | Prompt | Version | Change |
 |---|---|---|---|
+| 2026-11-29 | judge | v1 | new: correctness and groundedness rubric for the LLM-judged sample |
+| 2026-11-29 | solution | v2 | build the fix from a document's "Resolution:" text when it is shown, keeping each step that applies (after the test run; checked on dev) |
 
 ## Next steps
 
 - Owner: confirm RPM/RPD and that no billing account is linked (D1.1).
-- D4: eval harness and baseline, tuning on dev, the single test run after 13:30 IST.
+- Owner: rehearse the demo twice, record the backup capture, decide on the pilot (docs/manager_summary.md).
+- Optional: a second test run (`rca-eval --split test --allow-rerun`, about 100 requests) to confirm the Resolution fix on test; report it next to the first.

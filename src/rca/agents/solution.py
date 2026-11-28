@@ -176,6 +176,7 @@ def _regeneration_feedback(
 def to_report(draft: RootCauseDraftLLM, correlation: CorrelationReport) -> RootCauseReport:
     """Map the flat draft onto the domain report, enforcing every bound in code."""
     origin = parse_service(draft.origin_service) or correlation.origin_service
+    category = parse_category(draft.root_cause_category)
     reasoning = [step.strip()[:300] for step in draft.reasoning_steps if step.strip()][:6]
     alternatives = [
         Hypothesis(
@@ -187,6 +188,12 @@ def to_report(draft: RootCauseDraftLLM, correlation: CorrelationReport) -> RootC
         )
         for alternative in draft.alternative_hypotheses[:2]
     ]
+    # The model sometimes restates its own answer as an "alternative"; that adds nothing.
+    alternatives = [
+        alternative
+        for alternative in alternatives
+        if alternative.category != category or alternative.origin_service not in (origin, None)
+    ]
     fix_steps = [
         FixStep(order=number, action=step.action.strip()[:300], risk=step.risk)
         for number, step in enumerate(draft.recommended_fix[:6], start=1)
@@ -194,7 +201,7 @@ def to_report(draft: RootCauseDraftLLM, correlation: CorrelationReport) -> RootC
     verification = [step.strip()[:300] for step in draft.verification_steps if step.strip()]
     escalate_to = draft.escalate_to.strip() or (SERVICES[origin].owner_team if origin else "")
     return RootCauseReport(
-        root_cause_category=parse_category(draft.root_cause_category),
+        root_cause_category=category,
         origin_service=origin,
         summary=draft.summary.strip()[:600],
         reasoning_steps=reasoning or [draft.summary[:300]],

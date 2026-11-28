@@ -17,6 +17,8 @@ uv run pytest -q                                     # unit tests; integration t
 docker compose --profile test run --rm test          # the same suite inside Docker
 uv run ruff check . ; uv run ruff format --check .
 docker compose up -d api ui                          # API :8000, UI http://127.0.0.1:8501
+uv run rca-eval --split dev [--limit 3] [--no-llm]    # evaluation; the test split runs once
+uv run python -m rca.eval.perf --eval-run <id>       # latency and token report for an eval run
 uv run uvicorn rca.api.main:app --reload             # or: API on the host
 uv run streamlit run src/rca/ui/streamlit_app.py     # or: UI on the host
 ```

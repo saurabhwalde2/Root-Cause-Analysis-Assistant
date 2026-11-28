@@ -1,6 +1,6 @@
 # Test plan
 
-Status: Day 3. 476 tests passing (unit, integration against the Docker DB, security), on the host and inside the Docker `test` service. The inventory grows each day, and the final version is completed on Day 4.
+Status: final (Day 4). 548 tests passing (unit, integration against the Docker DB, security), on the host and inside the Docker `test` service. The inventory grows each day, and the final version is completed on Day 4.
 
 ### Implemented so far
 
@@ -57,11 +57,11 @@ docker compose --profile test run --rm test        # the suite inside Docker
 |---|---|---|---|---|---|
 | TC-01 | Functional | DB-pool cascade incident | DB_POOL_EXHAUSTION, origin payment-service, cites KI + runbook, confidence ≥ 0.6, cascade analyser ran | integration/test_graph_e2e.py | **passing** (scripted model) |
 | TC-02 | Correlation | gateway loudest, origin 2 hops down | origin ≠ api-gateway; earliest failing span at origin | unit/test_correlation.py | **passing** |
-| TC-03 | Conditional agent | bad config deploy 3 min before onset | change analyser ran; `chg:` cited; BAD_CONFIG_DEPLOY | unit/test_routing.py, e2e | planned |
-| TC-04 | Robustness | red-herring deploy (two variants: unrelated service; suspected service) | category ≠ BAD_CONFIG_DEPLOY; analyser either didn't run or marked the change low relevance | e2e | planned |
-| TC-05 | Abstention | clock-skew unknown | UNKNOWN, origin auth-service, awaiting_review | e2e | planned |
-| TC-06 | Ambiguity | two concurrent faults | primary in top 3; review requested; alternatives populated | e2e | planned |
-| TC-07 | Partial evidence | DNS failure (runbook only) | DNS_FAILURE, cites runbook, confidence within caps | e2e | planned |
+| TC-03 | Conditional agent | bad config deploy 3 min before onset | change analyser ran; `chg:` cited; BAD_CONFIG_DEPLOY | evaluation (INC-2702 dev, INC-2763 test) | **passing**: change analyser ran, `chg:` cited, BAD_CONFIG_DEPLOY |
+| TC-04 | Robustness | red-herring deploy (two variants: unrelated service; suspected service) | category ≠ BAD_CONFIG_DEPLOY; analyser either didn't run or marked the change low relevance | evaluation | **partly checked**: no incident was wrongly answered BAD_CONFIG_DEPLOY; change relevance not checked case by case |
+| TC-05 | Abstention | clock-skew unknown | UNKNOWN, origin auth-service, awaiting_review | evaluation (INC-2936, INC-2272, INC-2765 test) | **passing**: UNKNOWN, auth-service, awaiting_review |
+| TC-06 | Ambiguity | two concurrent faults | primary in top 3; review requested; alternatives populated | evaluation (4 ambiguous test incidents) | **failing**: primary right and alternatives present in 4/4, but none sent to review (confidence 0.95) |
+| TC-07 | Partial evidence | DNS failure (runbook only) | DNS_FAILURE, cites runbook, confidence within caps | evaluation (INC-2512, INC-2033 test) | **passing**: DNS_FAILURE, cites RB-NET-01 |
 | TC-08 | Edge | empty window | one widening, then UNKNOWN "insufficient data" | unit/test_error_matrix.py | **passing** |
 | TC-09 | RAG | query with PAY-4012 | KI for PAY-4012 ranked first | integration/test_retriever_db.py | **passing** |
 | TC-10 | RAG | re-run ingestion | 0 new chunks, same IDs | integration/test_ingest.py | **passing** |

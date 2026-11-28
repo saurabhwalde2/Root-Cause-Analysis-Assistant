@@ -311,6 +311,27 @@ def test_solution_maps_draft_and_bounds_values() -> None:
     assert "Citable references:" in prompt and "kb:KI-007#c1" in prompt
 
 
+def test_an_alternative_that_restates_the_answer_is_dropped() -> None:
+    def alternative(origin: str) -> AlternativeLLM:
+        return AlternativeLLM(
+            category="DB_POOL_EXHAUSTION",
+            origin_service=origin,
+            statement="pool",
+            supporting_refs=[],
+            score=0.3,
+        )
+
+    draft = DRAFT.model_copy(
+        update={
+            "alternative_hypotheses": [alternative("payment-service"), alternative("auth-service")]
+        }
+    )
+    report = solution.to_report(draft, CORR)
+    assert [hyp.origin_service for hyp in report.alternative_hypotheses] == [
+        ServiceId.AUTH_SERVICE  # same category on another service is a real alternative
+    ]
+
+
 @pytest.mark.parametrize(
     ("know_update", "pattern", "cap"),
     [
