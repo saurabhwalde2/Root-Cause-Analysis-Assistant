@@ -72,11 +72,24 @@ def connect_as_module(settings, db_available):
         c.close()
 
 
-def service(settings, gateway) -> tuple[RCAService, object]:
+class _Closer:
+    """Closes the service, its checkpointer pool and its dependency pools together."""
+
+    def __init__(self, svc: RCAService, checkpoint_pool) -> None:
+        self.svc, self.checkpoint_pool = svc, checkpoint_pool
+
+    def close(self) -> None:
+        self.svc.shutdown()
+        self.checkpoint_pool.close()
+        self.svc.deps.close()
+
+
+def service(settings, gateway) -> tuple[RCAService, _Closer]:
     deps = build_deps(settings, use_llm=False)
     deps.gateway = gateway
-    pool, saver = make_checkpointer(settings)
-    return RCAService(deps, saver, default_run_mode="test"), pool
+    checkpoint_pool, saver = make_checkpointer(settings)
+    svc = RCAService(deps, saver, default_run_mode="test")
+    return svc, _Closer(svc, checkpoint_pool)
 
 
 def pick(truth: dict, scenario: str) -> tuple[str, str, str]:
@@ -110,7 +123,6 @@ def test_cascade_incident_end_to_end(settings, truth) -> None:  # TC-01 shape
     try:
         run = svc.get_run(svc.start_run(incident, wait=True))
     finally:
-        svc.shutdown()
         pool.close()
     rep = run["report"]
     assert run["status"] == "completed", run["error"]
@@ -133,7 +145,6 @@ def test_hallucinated_citation_is_regenerated_then_sent_to_review(settings, trut
         assert len(solutions) == 2 and "regeneration" in (solutions[1]["reason"] or "")
         run = svc.review(run_id, HumanReview(decision="rejected", comments="made-up reference"))
     finally:
-        svc.shutdown()
         pool.close()
     rep = run["report"]
     assert "kb:KI-999#c1" not in rep["evidence_refs"]
@@ -162,7 +173,6 @@ def test_a_model_that_is_always_flagged_still_terminates(settings, truth) -> Non
         assert sum(s["llm_calls"] for s in run["steps"]) <= 5
         run = svc.review(run_id, HumanReview(decision="approved"))
     finally:
-        svc.shutdown()
         pool.close()
     # No retrieved KB document supports CACHE_TIMEOUT here, so the verifier demoted it.
     assert run["report"]["root_cause_category"] == "UNKNOWN"

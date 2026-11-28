@@ -39,6 +39,7 @@ def _default_service() -> tuple[RCAService, Callable[[], None]]:
     def close() -> None:
         service.shutdown()
         pool.close()
+        deps.close()
 
     return service, close
 

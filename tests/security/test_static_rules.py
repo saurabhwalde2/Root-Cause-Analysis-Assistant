@@ -7,8 +7,9 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 SOURCES = sorted([*(ROOT / "src").rglob("*.py"), *(ROOT / "scripts").rglob("*.py")])
+# f"...", f'...', f"""...""" and f'''...''' whose text starts with a SQL keyword.
 SQL_FSTRING = re.compile(
-    r"""f["'](?:\s*)(SELECT|INSERT|UPDATE|DELETE|SET|WITH|CREATE|DROP)\b""", re.I
+    r"""f(?:\"\"\"|'''|"|')\s*(SELECT|INSERT|UPDATE|DELETE|SET|WITH|CREATE|DROP)\b""", re.I
 )
 SQL_FORMAT = re.compile(
     r"""["'](SELECT|INSERT|UPDATE|DELETE)\b[^"']*["']\s*(%\s|\.format\()""", re.I

@@ -23,13 +23,17 @@ def _configure(conn: psycopg.Connection) -> None:
 
 
 def make_pool(
-    settings: Settings, role: Literal["app", "agent_ro"], max_size: int = 5
+    settings: Settings,
+    role: Literal["app", "agent_ro"],
+    max_size: int = 5,
+    autocommit: bool = False,
 ) -> ConnectionPool:
     """Open a pool for `role`; raises if the database is unreachable within 10 s."""
     pool = ConnectionPool(
         settings.dsn(role),
         min_size=1,
         max_size=max_size,
+        kwargs={"autocommit": autocommit},
         configure=_configure,
         open=False,
         name=f"rca-{role}",

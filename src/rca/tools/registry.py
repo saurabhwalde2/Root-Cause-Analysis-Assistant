@@ -17,7 +17,7 @@ from pydantic import BaseModel, TypeAdapter, ValidationError
 from rca.config import Settings
 from rca.rag.embedder import Embedder
 from rca.rag.retriever import RetrievalParams
-from rca.schemas import tools as targs
+from rca.schemas import tools as tool_args
 from rca.schemas.llm import ToolDecl, ToolPlanLLM
 from rca.tools import kb_tools, log_tools
 
@@ -48,18 +48,21 @@ class ToolSpec:
 
 
 TOOLS: dict[str, ToolSpec] = {
-    t.name: t
-    for t in (
-        ToolSpec("get_error_summary", targs.ErrorSummaryArgs, log_tools.get_error_summary),
-        ToolSpec("query_logs", targs.QueryLogsArgs, log_tools.query_logs),
-        ToolSpec("get_trace", targs.TraceArgs, log_tools.get_trace),
+    spec.name: spec
+    for spec in (
+        ToolSpec("get_error_summary", tool_args.ErrorSummaryArgs, log_tools.get_error_summary),
+        ToolSpec("query_logs", tool_args.QueryLogsArgs, log_tools.query_logs),
+        ToolSpec("get_trace", tool_args.TraceArgs, log_tools.get_trace),
         ToolSpec(
-            "get_failing_spans", targs.FailingSpansArgs, log_tools.get_failing_spans, ("latency_k",)
+            "get_failing_spans",
+            tool_args.FailingSpansArgs,
+            log_tools.get_failing_spans,
+            ("latency_k",),
         ),
-        ToolSpec("get_service_graph", targs.ServiceGraphArgs, log_tools.get_service_graph),
-        ToolSpec("get_deploy_events", targs.DeployEventsArgs, log_tools.get_deploy_events),
-        ToolSpec("search_kb", targs.SearchKbArgs, kb_tools.search_kb, ("embedder", "params")),
-        ToolSpec("get_kb_doc", targs.KbDocArgs, kb_tools.get_kb_doc),
+        ToolSpec("get_service_graph", tool_args.ServiceGraphArgs, log_tools.get_service_graph),
+        ToolSpec("get_deploy_events", tool_args.DeployEventsArgs, log_tools.get_deploy_events),
+        ToolSpec("search_kb", tool_args.SearchKbArgs, kb_tools.search_kb, ("embedder", "params")),
+        ToolSpec("get_kb_doc", tool_args.KbDocArgs, kb_tools.get_kb_doc),
     )
 }
 
@@ -111,14 +114,14 @@ class ToolRunner:
     calls: list[ToolOutcome] = field(default_factory=list)
 
     def declarations(self, agent: str, only: tuple[str, ...] | None = None) -> list[ToolDecl]:
-        names = [n for n in TOOLS_BY_AGENT.get(agent, ()) if only is None or n in only]
+        names = [name for name in TOOLS_BY_AGENT.get(agent, ()) if only is None or name in only]
         return [
             ToolDecl(
-                name=n,
-                description=TOOLS[n].description,
-                parameters=TOOLS[n].args_model.model_json_schema(),
+                name=name,
+                description=TOOLS[name].description,
+                parameters=TOOLS[name].args_model.model_json_schema(),
             )
-            for n in names
+            for name in names
         ]
 
     def call(self, agent: str, name: str, args: dict | BaseModel, step_id: int | None) -> Any:
@@ -143,8 +146,8 @@ class ToolRunner:
         try:
             parsed = spec.args_model.model_validate(raw)
         except ValidationError as exc:
-            msg = "; ".join(e["msg"] for e in exc.errors())[:300]
-            return self._done(ToolOutcome(name, True, False, error=msg), step_id, raw, t0, None)
+            message = "; ".join(error["msg"] for error in exc.errors())[:300]
+            return self._done(ToolOutcome(name, True, False, error=message), step_id, raw, t0, None)
         kwargs: dict[str, Any] = {}
         if "embedder" in spec.needs:
             kwargs["embedder"] = self.embedder

@@ -45,7 +45,7 @@ def span(
 
 
 def run(spans: list[FailingSpan], untraced: dict | None = None, findings=FINDINGS):
-    data = FailingSpans(spans=spans, baseline_p95_ms={}, untraced_signals=untraced or {})
+    data = FailingSpans(spans=spans, untraced_signals=untraced or {})
     return correlation.run(
         INC, findings, make_ctx(FakeTools({"get_failing_spans": data, "get_deploy_events": []}))
     )

@@ -1,71 +1,104 @@
-"""Retrieval quality and the deterministic baseline on one split, without spending LLM quota.
+"""Retrieval quality and the no-LLM baseline on one split, without spending LLM quota.
 
     uv run python -m rca.eval.retrieval_check --split dev
 
-Runs log analysis -> correlation -> knowledge search -> deterministic report for each incident
-of the split and compares with eval.ground_truth (read with the rca_eval role; this package is
-the only code allowed to). Prints Recall@5, MRR, origin and baseline-category accuracy, and the
-top cosine of known vs unknown cases (the numbers tau is tuned from).
+For each incident of the split, runs log analysis -> correlation -> knowledge search ->
+deterministic report, and compares the result with eval.ground_truth. This package is the only
+code allowed to read the eval schema (using the rca_eval role). Prints Recall@5, MRR, origin and
+baseline-category accuracy, and the top cosine of known vs unknown cases (what tau is tuned on).
 """
 
 import argparse
+from dataclasses import dataclass
+
+from psycopg.rows import dict_row
 
 from rca.config import get_settings
 from rca.db.pool import connect
 from rca.eval.metrics import mean, recall_at_k, reciprocal_rank
 from rca.orchestration.sequential import run_sequential
-from rca.services.deps import build_deps
+from rca.services.deps import Deps, build_deps
 
-COLS = ("incident_id", "title", "symptom", "severity", "reported_at", "affected_services")
+
+@dataclass
+class IncidentCheck:
+    incident_id: str
+    difficulty: str
+    true_category: str
+    baseline_category: str
+    origin_correct: bool
+    recall_at_5: float
+    reciprocal_rank: float
+    top_cosine: float
+
+    @property
+    def category_correct(self) -> bool:
+        return self.baseline_category == self.true_category
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--split", choices=("dev", "test"), default="dev")
-    args = ap.parse_args()
-    s = get_settings()
-    with connect(s, "eval") as conn:
-        truth = {
-            r[0]: r
-            for r in conn.execute(
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--split", choices=("dev", "test"), default="dev")
+    split = parser.parse_args().split
+    settings = get_settings()
+
+    with connect(settings, "eval") as conn, conn.cursor(row_factory=dict_row) as cursor:
+        labels = {
+            row["incident_id"]: row
+            for row in cursor.execute(
                 "SELECT incident_id, difficulty, root_cause_category, origin_service, "
-                "relevant_doc_ids FROM eval.ground_truth WHERE split = %s ORDER BY incident_id",
-                (args.split,),
+                "relevant_doc_ids FROM eval.ground_truth WHERE split = %s",
+                (split,),
             ).fetchall()
         }
-        rows = conn.execute(
+        incidents = cursor.execute(
             "SELECT incident_id, title, symptom, severity, reported_at, affected_services "
-            "FROM app.incidents WHERE incident_id = ANY(%s)",
-            (list(truth),),
+            "FROM app.incidents WHERE incident_id = ANY(%s) ORDER BY reported_at",
+            (list(labels),),
         ).fetchall()
-    deps = build_deps(s, use_llm=False)
-    recalls, rrs, origin_ok, cat_ok, cos_known, cos_unknown = [], [], [], [], [], []
-    print(f"{'incident':10} {'difficulty':10} {'truth':22} {'baseline':22} origin  R@5   RR    cos")
-    for row in sorted(rows, key=lambda r: r[4]):
-        inc = dict(zip(COLS, row, strict=True))
-        _, diff, cat, origin, relevant = truth[inc["incident_id"]]
-        r = run_sequential(deps, inc, run_mode="eval")
-        docs = [h.doc_id for h in r.knowledge.hits]
-        rec, rr = recall_at_k(docs, relevant), reciprocal_rank(docs, relevant)
-        o_ok = (r.correlation.origin_service and r.correlation.origin_service.value) == origin
-        c_ok = r.report.root_cause_category.value == cat
-        recalls.append(rec)
-        rrs.append(rr)
-        origin_ok.append(o_ok)
-        cat_ok.append(c_ok)
-        (cos_unknown if diff == "unknown" else cos_known).append(r.knowledge.top_cosine)
+
+    with build_deps(settings, use_llm=False) as deps:
+        checks = [_check(deps, incident, labels[incident["incident_id"]]) for incident in incidents]
+    _print_report(split, checks)
+
+
+def _check(deps: Deps, incident: dict, label: dict) -> IncidentCheck:
+    result = run_sequential(deps, incident, run_mode="eval")
+    retrieved_docs = [hit.doc_id for hit in result.knowledge.hits]
+    found_origin = result.correlation.origin_service
+    return IncidentCheck(
+        incident_id=incident["incident_id"],
+        difficulty=label["difficulty"],
+        true_category=label["root_cause_category"],
+        baseline_category=result.report.root_cause_category.value,
+        origin_correct=(found_origin.value if found_origin else None) == label["origin_service"],
+        recall_at_5=recall_at_k(retrieved_docs, label["relevant_doc_ids"]),
+        reciprocal_rank=reciprocal_rank(retrieved_docs, label["relevant_doc_ids"]),
+        top_cosine=result.knowledge.top_cosine,
+    )
+
+
+def _print_report(split: str, checks: list[IncidentCheck]) -> None:
+    header = f"{'incident':10} {'difficulty':10} {'truth':22} {'baseline':22} origin  R@5   RR"
+    print(header + "    cos")
+    for check in checks:
         print(
-            f"{inc['incident_id']:10} {diff:10} {cat:22} {r.report.root_cause_category.value:22} "
-            f"{'ok ' if o_ok else 'MISS'}    {rec:.2f}  {rr:.2f}  {r.knowledge.top_cosine:.3f}"
+            f"{check.incident_id:10} {check.difficulty:10} {check.true_category:22} "
+            f"{check.baseline_category:22} {'ok ' if check.origin_correct else 'MISS'}    "
+            f"{check.recall_at_5:.2f}  {check.reciprocal_rank:.2f}  {check.top_cosine:.3f}"
         )
-    n = len(rows)
+    total = len(checks)
+    known = [check.top_cosine for check in checks if check.difficulty != "unknown"]
+    unknown = [check.top_cosine for check in checks if check.difficulty == "unknown"]
     print(
-        f"\n{args.split}: n={n}  Recall@5={mean(recalls):.2f}  MRR={mean(rrs):.2f}  "
-        f"origin={sum(origin_ok)}/{n}  baseline category={sum(cat_ok)}/{n}"
+        f"\n{split}: n={total}  Recall@5={mean([c.recall_at_5 for c in checks]):.2f}  "
+        f"MRR={mean([c.reciprocal_rank for c in checks]):.2f}  "
+        f"origin={sum(c.origin_correct for c in checks)}/{total}  "
+        f"baseline category={sum(c.category_correct for c in checks)}/{total}"
     )
     print(
-        f"top cosine: known min={min(cos_known):.3f} mean={mean(cos_known):.3f}; "
-        f"unknown max={max(cos_unknown, default=0):.3f} mean={mean(cos_unknown):.3f}"
+        f"top cosine: known min={min(known, default=0):.3f} mean={mean(known):.3f}; "
+        f"unknown max={max(unknown, default=0):.3f} mean={mean(unknown):.3f}"
     )
 
 

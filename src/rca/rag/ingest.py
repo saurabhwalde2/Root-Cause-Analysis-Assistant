@@ -11,7 +11,7 @@ import psycopg
 
 from rca.privacy.masking import mask_text
 from rca.rag.chunking import chunk_document, parse_document
-from rca.rag.embedder import Embedder
+from rca.rag.embedder import Embedder, to_vector_literal
 
 
 @dataclass
@@ -43,7 +43,7 @@ def ingest_kb(
             stats.unchanged += 1
             continue
         chunks = chunk_document(doc, max_chars, overlap)
-        contents = [mask_text(c.content, secret)[0] for c in chunks]
+        contents = [mask_text(chunk.content, secret)[0] for chunk in chunks]
         vectors = embedder.embed_documents(contents)
         conn.execute("DELETE FROM kb.documents WHERE doc_id = %s", (doc.doc_id,))
         conn.execute(
@@ -65,8 +65,15 @@ def ingest_kb(
                 "INSERT INTO kb.chunks (chunk_id, doc_id, chunk_index, content, embedding, "
                 "embed_model) VALUES (%s, %s, %s, %s, %s::vector, %s)",
                 [
-                    (c.chunk_id, c.doc_id, c.index, text, _vec(v), embedder.model_name)
-                    for c, text, v in zip(chunks, contents, vectors, strict=True)
+                    (
+                        chunk.chunk_id,
+                        chunk.doc_id,
+                        chunk.index,
+                        text,
+                        to_vector_literal(vector),
+                        embedder.model_name,
+                    )
+                    for chunk, text, vector in zip(chunks, contents, vectors, strict=True)
                 ],
             )
         stats.chunks_written += len(chunks)
@@ -75,7 +82,3 @@ def ingest_kb(
         stats.removed += 1
     conn.commit()
     return stats
-
-
-def _vec(v: list[float]) -> str:
-    return "[" + ",".join(f"{x:.7f}" for x in v) + "]"

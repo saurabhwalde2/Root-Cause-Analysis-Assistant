@@ -1,12 +1,15 @@
-"""Read-only log, trace, topology and change tools. Typed args in, fixed parameterised SQL out.
+"""Read-only log, trace, topology and change tools: typed arguments in, fixed SQL out.
 
-All functions take a connection for rca_agent_ro (SELECT only, 5 s statement timeout).
+Every function takes a connection for rca_agent_ro (SELECT only, 5 s statement timeout). Rows
+are mapped straight onto result models with psycopg's `class_row`, so SQL column aliases must
+match the model field names.
 """
 
 from datetime import datetime, timedelta
 from typing import Any
 
 import psycopg
+from psycopg.rows import class_row, dict_row
 from pydantic import BaseModel
 
 from rca.schemas.tools import (
@@ -17,9 +20,10 @@ from rca.schemas.tools import (
     ServiceGraphArgs,
     TraceArgs,
 )
-from rca.taxonomy import ERROR_CODES
+from rca.taxonomy import is_benign
 
-BASELINE_LOOKBACK = timedelta(minutes=120)
+BASELINE_LOOKBACK = timedelta(minutes=120)  # "normal" latency is measured before the window
+MESSAGE_LIMIT = 300  # characters of a log message passed on to agents and prompts
 
 
 class LogLine(BaseModel):
@@ -43,7 +47,7 @@ class ClusterRow(BaseModel):
     last_seen: datetime
     sample_log_ids: list[int]
     sample_message: str
-    benign: bool
+    benign: bool = False
 
 
 class LatencyRow(BaseModel):
@@ -73,217 +77,177 @@ class FailingSpan(BaseModel):
 
 class FailingSpans(BaseModel):
     spans: list[FailingSpan]
-    baseline_p95_ms: dict[str, float]
     untraced_signals: dict[str, int]  # service -> error/fatal/coded-warning lines without a trace
 
 
-def _is_benign(code: str | None) -> bool:
-    return bool(code and code in ERROR_CODES and ERROR_CODES[code].benign)
-
-
 def get_error_summary(args: ErrorSummaryArgs, conn: psycopg.Connection) -> ErrorSummary:
-    """Cluster WARN/ERROR/FATAL lines by (service, level, error code); add latency shifts."""
-    totals = conn.execute(
-        "SELECT count(*), count(*) FILTER (WHERE level IN ('ERROR','FATAL')) "
+    """Cluster WARN/ERROR/FATAL lines by (service, level, error code), plus latency shifts."""
+    total_events, error_events = conn.execute(
+        "SELECT count(*), count(*) FILTER (WHERE level IN ('ERROR', 'FATAL')) "
         "FROM app.log_events WHERE ts BETWEEN %s AND %s",
         (args.start, args.end),
     ).fetchone()
-    rows = conn.execute(
-        """
-        SELECT service_id, level, error_code, count(*), min(ts), max(ts),
-               (array_agg(log_id ORDER BY ts))[1:5], (array_agg(message ORDER BY ts))[1]
-        FROM app.log_events
-        WHERE ts BETWEEN %s AND %s AND level IN ('WARN', 'ERROR', 'FATAL')
-        GROUP BY service_id, level, error_code
-        ORDER BY min(ts)
-        LIMIT 40
-        """,
-        (args.start, args.end),
-    ).fetchall()
-    clusters = [
-        ClusterRow(
-            service=s,
-            level=lvl,
-            error_code=code,
-            count=n,
-            first_seen=first,
-            last_seen=last,
-            sample_log_ids=list(ids),
-            sample_message=msg[:300],
-            benign=_is_benign(code),
-        )
-        for s, lvl, code, n, first, last, ids, msg in rows
-    ]
-    lat = conn.execute(
-        """
-        SELECT service_id,
-               percentile_cont(0.95) WITHIN GROUP (ORDER BY latency_ms)
-                 FILTER (WHERE ts < %(start)s),
-               percentile_cont(0.95) WITHIN GROUP (ORDER BY latency_ms)
-                 FILTER (WHERE ts >= %(start)s)
-        FROM app.log_events
-        WHERE ts BETWEEN %(base)s AND %(end)s AND latency_ms IS NOT NULL
-          AND correlation_id IS NOT NULL
-        GROUP BY service_id
-        """,
-        {"start": args.start, "end": args.end, "base": args.start - BASELINE_LOOKBACK},
-    ).fetchall()
-    latency = [
-        LatencyRow(service=s, baseline_p95_ms=int(b), window_p95_ms=int(w))
-        for s, b, w in lat
-        if b is not None and w is not None
-    ]
+
+    with conn.cursor(row_factory=class_row(ClusterRow)) as cursor:
+        clusters = cursor.execute(
+            """
+            SELECT service_id AS service, level, error_code, count(*) AS count,
+                   min(ts) AS first_seen, max(ts) AS last_seen,
+                   (array_agg(log_id ORDER BY ts))[1:5] AS sample_log_ids,
+                   left((array_agg(message ORDER BY ts))[1], %(message_limit)s) AS sample_message
+            FROM app.log_events
+            WHERE ts BETWEEN %(start)s AND %(end)s AND level IN ('WARN', 'ERROR', 'FATAL')
+            GROUP BY service_id, level, error_code
+            ORDER BY min(ts)
+            LIMIT 40
+            """,
+            {"start": args.start, "end": args.end, "message_limit": MESSAGE_LIMIT},
+        ).fetchall()
+    for cluster in clusters:
+        cluster.benign = is_benign(cluster.error_code)
+
+    with conn.cursor(row_factory=class_row(LatencyRow)) as cursor:
+        latency = cursor.execute(
+            """
+            SELECT service, baseline_p95_ms::int, window_p95_ms::int FROM (
+              SELECT service_id AS service,
+                     percentile_cont(0.95) WITHIN GROUP (ORDER BY latency_ms)
+                       FILTER (WHERE ts < %(start)s) AS baseline_p95_ms,
+                     percentile_cont(0.95) WITHIN GROUP (ORDER BY latency_ms)
+                       FILTER (WHERE ts >= %(start)s) AS window_p95_ms
+              FROM app.log_events
+              WHERE ts BETWEEN %(baseline_start)s AND %(end)s
+                AND latency_ms IS NOT NULL AND correlation_id IS NOT NULL
+              GROUP BY service_id) per_service
+            WHERE baseline_p95_ms IS NOT NULL AND window_p95_ms IS NOT NULL
+            """,
+            {
+                "start": args.start,
+                "end": args.end,
+                "baseline_start": args.start - BASELINE_LOOKBACK,
+            },
+        ).fetchall()
+
     return ErrorSummary(
-        total_events=totals[0], error_events=totals[1], clusters=clusters, latency=latency
+        total_events=total_events, error_events=error_events, clusters=clusters, latency=latency
     )
 
 
 def query_logs(args: QueryLogsArgs, conn: psycopg.Connection) -> list[LogLine]:
     """Raw lines for one service in a window (at most 200)."""
-    rows = conn.execute(
-        """
-        SELECT log_id, ts, service_id, host, level, error_code, message, correlation_id, latency_ms
-        FROM app.log_events
-        WHERE service_id = %(svc)s AND ts BETWEEN %(start)s AND %(end)s
-          AND (%(level)s::text IS NULL OR level = %(level)s)
-          AND (%(code)s::text IS NULL OR error_code = %(code)s)
-        ORDER BY ts
-        LIMIT %(limit)s
-        """,
-        {
-            "svc": args.service.value,
-            "start": args.start,
-            "end": args.end,
-            "level": args.level,
-            "code": args.error_code,
-            "limit": args.limit,
-        },
-    ).fetchall()
-    return [_line(r) for r in rows]
+    with conn.cursor(row_factory=class_row(LogLine)) as cursor:
+        return cursor.execute(
+            """
+            SELECT log_id, ts, service_id AS service, host, level, error_code,
+                   left(message, %(message_limit)s) AS message, correlation_id, latency_ms
+            FROM app.log_events
+            WHERE service_id = %(service)s AND ts BETWEEN %(start)s AND %(end)s
+              AND (%(level)s::text IS NULL OR level = %(level)s)
+              AND (%(code)s::text IS NULL OR error_code = %(code)s)
+            ORDER BY ts
+            LIMIT %(limit)s
+            """,
+            {
+                "message_limit": MESSAGE_LIMIT,
+                "service": args.service.value,
+                "start": args.start,
+                "end": args.end,
+                "level": args.level,
+                "code": args.error_code,
+                "limit": args.limit,
+            },
+        ).fetchall()
 
 
 def get_trace(args: TraceArgs, conn: psycopg.Connection) -> list[LogLine]:
     """Every line carrying one correlation ID, oldest first."""
-    rows = conn.execute(
-        "SELECT log_id, ts, service_id, host, level, error_code, message, correlation_id, "
-        "latency_ms FROM app.log_events WHERE correlation_id = %s ORDER BY ts LIMIT 200",
-        (args.correlation_id,),
-    ).fetchall()
-    return [_line(r) for r in rows]
+    with conn.cursor(row_factory=class_row(LogLine)) as cursor:
+        return cursor.execute(
+            """
+            SELECT log_id, ts, service_id AS service, host, level, error_code,
+                   left(message, %(message_limit)s) AS message, correlation_id, latency_ms
+            FROM app.log_events WHERE correlation_id = %(trace_id)s ORDER BY ts LIMIT 200
+            """,
+            {"trace_id": args.correlation_id, "message_limit": MESSAGE_LIMIT},
+        ).fetchall()
 
 
 def get_failing_spans(
     args: FailingSpansArgs, conn: psycopg.Connection, latency_k: float = 3.0
 ) -> FailingSpans:
-    """Spans that errored, or ran >= latency_k x their service's baseline p95 (and >= 100 ms)."""
+    """Spans that errored, or ran at least `latency_k` x their service's baseline p95.
+
+    Slow spans must also take at least 100 ms, so tiny services (redis at ~4 ms) don't turn
+    ordinary jitter into "anomalies". Benign error codes are left out.
+    """
     params = {
         "start": args.start,
         "end": args.end,
-        "base": args.start - BASELINE_LOOKBACK,
+        "baseline_start": args.start - BASELINE_LOOKBACK,
         "k": latency_k,
     }
-    base = dict(
-        conn.execute(
+    with conn.cursor(row_factory=class_row(FailingSpan)) as cursor:
+        spans = cursor.execute(
             """
-            SELECT service_id, percentile_cont(0.95) WITHIN GROUP (ORDER BY latency_ms)
-            FROM app.log_events
-            WHERE ts >= %(base)s AND ts < %(start)s AND level = 'INFO'
-              AND latency_ms IS NOT NULL AND correlation_id IS NOT NULL
-            GROUP BY service_id
+            WITH baseline AS (
+              SELECT service_id, percentile_cont(0.95) WITHIN GROUP (ORDER BY latency_ms) AS p95
+              FROM app.log_events
+              WHERE ts >= %(baseline_start)s AND ts < %(start)s AND level = 'INFO'
+                AND latency_ms IS NOT NULL AND correlation_id IS NOT NULL
+              GROUP BY service_id)
+            SELECT l.log_id, l.ts, l.service_id AS service, l.level, l.error_code,
+                   left(l.message, %(message_limit)s) AS message, l.correlation_id,
+                   l.latency_ms, baseline.p95 AS baseline_p95_ms
+            FROM app.log_events l LEFT JOIN baseline USING (service_id)
+            WHERE l.ts BETWEEN %(start)s AND %(end)s AND l.correlation_id IS NOT NULL
+              AND (l.level IN ('ERROR', 'FATAL')
+                   OR (baseline.p95 IS NOT NULL
+                       AND l.latency_ms >= GREATEST(100, %(k)s * baseline.p95)))
+            ORDER BY l.ts
+            LIMIT 5000
             """,
-            params,
+            {**params, "message_limit": MESSAGE_LIMIT},
         ).fetchall()
-    )
-    rows = conn.execute(
+
+    untraced_rows = conn.execute(
         """
-        WITH b AS (
-          SELECT service_id, percentile_cont(0.95) WITHIN GROUP (ORDER BY latency_ms) AS p95
-          FROM app.log_events
-          WHERE ts >= %(base)s AND ts < %(start)s AND level = 'INFO'
-            AND latency_ms IS NOT NULL AND correlation_id IS NOT NULL
-          GROUP BY service_id)
-        SELECT l.log_id, l.ts, l.service_id, l.level, l.error_code, l.message, l.correlation_id,
-               l.latency_ms, b.p95
-        FROM app.log_events l LEFT JOIN b USING (service_id)
-        WHERE l.ts BETWEEN %(start)s AND %(end)s AND l.correlation_id IS NOT NULL
-          AND (l.level IN ('ERROR', 'FATAL')
-               OR (b.p95 IS NOT NULL AND l.latency_ms >= GREATEST(100, %(k)s * b.p95)))
-        ORDER BY l.ts
-        LIMIT 5000
+        SELECT service_id, count(*) FROM app.log_events
+        WHERE ts BETWEEN %(start)s AND %(end)s AND correlation_id IS NULL
+          AND (level IN ('ERROR', 'FATAL') OR (level = 'WARN' AND error_code IS NOT NULL))
+        GROUP BY service_id
         """,
         params,
     ).fetchall()
-    spans = [
-        FailingSpan(
-            log_id=i,
-            ts=ts,
-            service=s,
-            level=lvl,
-            error_code=code,
-            message=msg[:300],
-            correlation_id=corr,
-            latency_ms=lat,
-            baseline_p95_ms=p95,
-        )
-        for i, ts, s, lvl, code, msg, corr, lat, p95 in rows
-        if not _is_benign(code)
-    ]
-    untraced = dict(
-        conn.execute(
-            """
-            SELECT service_id, count(*) FROM app.log_events
-            WHERE ts BETWEEN %(start)s AND %(end)s AND correlation_id IS NULL
-              AND (level IN ('ERROR', 'FATAL') OR (level = 'WARN' AND error_code IS NOT NULL))
-            GROUP BY service_id
-            """,
-            params,
-        ).fetchall()
-    )
     return FailingSpans(
-        spans=spans,
-        baseline_p95_ms={k: float(v) for k, v in base.items()},
-        untraced_signals=untraced,
+        spans=[span for span in spans if not is_benign(span.error_code)],
+        untraced_signals=dict(untraced_rows),
     )
 
 
 def get_service_graph(_: ServiceGraphArgs, conn: psycopg.Connection) -> list[dict[str, Any]]:
-    """The service catalogue."""
-    rows = conn.execute(
-        "SELECT service_id, tier, owner_team, depends_on FROM app.services ORDER BY service_id"
-    ).fetchall()
-    return [
-        {"service": s, "tier": t, "owner_team": o, "depends_on": list(d)} for s, t, o, d in rows
-    ]
+    """The service catalogue: tier, owning team and dependencies of every service."""
+    with conn.cursor(row_factory=dict_row) as cursor:
+        return cursor.execute(
+            "SELECT service_id AS service, tier, owner_team, depends_on "
+            "FROM app.services ORDER BY service_id"
+        ).fetchall()
 
 
 def get_deploy_events(args: DeployEventsArgs, conn: psycopg.Connection) -> list[dict[str, Any]]:
     """Change events in a window, optionally for some services only."""
-    rows = conn.execute(
-        """
-        SELECT change_id, ts, service_id, change_type, version, details
-        FROM app.change_events
-        WHERE ts BETWEEN %(start)s AND %(end)s
-          AND (cardinality(%(svcs)s::text[]) = 0 OR service_id = ANY(%(svcs)s::text[]))
-        ORDER BY ts
-        """,
-        {"start": args.start, "end": args.end, "svcs": [s.value for s in args.services]},
-    ).fetchall()
-    return [
-        {"change_id": c, "ts": ts, "service": s, "change_type": t, "version": v, "details": d}
-        for c, ts, s, t, v, d in rows
-    ]
-
-
-def _line(r: tuple) -> LogLine:
-    log_id, ts, svc, host, level, code, msg, corr, lat = r
-    return LogLine(
-        log_id=log_id,
-        ts=ts,
-        service=svc,
-        host=host,
-        level=level,
-        error_code=code,
-        message=msg[:300],
-        correlation_id=corr,
-        latency_ms=lat,
-    )
+    with conn.cursor(row_factory=dict_row) as cursor:
+        return cursor.execute(
+            """
+            SELECT change_id, ts, service_id AS service, change_type, version, details
+            FROM app.change_events
+            WHERE ts BETWEEN %(start)s AND %(end)s
+              AND (cardinality(%(services)s::text[]) = 0
+                   OR service_id = ANY(%(services)s::text[]))
+            ORDER BY ts
+            """,
+            {
+                "start": args.start,
+                "end": args.end,
+                "services": [service.value for service in args.services],
+            },
+        ).fetchall()

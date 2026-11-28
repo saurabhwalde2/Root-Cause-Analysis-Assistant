@@ -22,7 +22,7 @@ def client(settings, db_available):
         deps = build_deps(settings, use_llm=False)
         pool, saver = make_checkpointer(settings)
         svc = RCAService(deps, saver, default_run_mode="test")
-        return svc, lambda: (svc.shutdown(), pool.close())
+        return svc, lambda: (svc.shutdown(), pool.close(), deps.close())
 
     with TestClient(create_app(factory)) as c:
         if not c.get("/incidents").json():

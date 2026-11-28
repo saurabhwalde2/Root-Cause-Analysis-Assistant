@@ -12,7 +12,7 @@ from dataclasses import dataclass
 
 import psycopg
 
-from rca.rag.embedder import Embedder
+from rca.rag.embedder import Embedder, to_vector_literal
 from rca.schemas.knowledge import KbHit
 
 _SQL = """
@@ -54,9 +54,11 @@ class RetrievalParams:
 def or_query(text: str, codes: list[str]) -> str:
     """Return a websearch query that matches any one of the codes or terms."""
     terms: list[str] = []
-    for t in [*codes, *_TERM.findall(text)]:
-        if t.lower() not in {x.lower() for x in terms}:
-            terms.append(t)
+    seen: set[str] = set()
+    for term in [*codes, *_TERM.findall(text)]:
+        if term.lower() not in seen:
+            seen.add(term.lower())
+            terms.append(term)
     return " or ".join(terms[:24])
 
 
@@ -68,13 +70,13 @@ def hybrid_search(
     params: RetrievalParams,
 ) -> list[KbHit]:
     """Return up to `top_k` fused hits, at most `max_per_doc` chunks per document."""
-    qvec = "[" + ",".join(f"{x:.7f}" for x in embedder.embed_query(query)) + "]"
+    query_vector = to_vector_literal(embedder.embed_query(query))
     with conn.transaction():
         conn.execute("SELECT set_config('hnsw.ef_search', %s, true)", (str(params.ef_search),))
         rows = conn.execute(
             _SQL,
             {
-                "qvec": qvec,
+                "qvec": query_vector,
                 "qtext": or_query(query, codes) or "none",
                 "codes": codes,
                 "cand": params.candidates,

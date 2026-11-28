@@ -1,15 +1,23 @@
-"""Builds the runtime dependencies (DB access, embedder, tools, gateway) from settings."""
+"""Builds the runtime dependencies (database pools, embedder, tools, gateway) from settings.
+
+    with build_deps(settings) as deps:
+        ...
+
+Two connection pools: `rca_app` (autocommit, for run records and the response cache) and
+`rca_agent_ro` (read-only, for agent tools only). Closing `Deps` closes both.
+"""
 
 import time
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
 
 import psycopg
+from psycopg_pool import ConnectionPool
 
 from rca.agents.context import AgentContext
 from rca.config import Settings
-from rca.db.pool import connect
+from rca.db.pool import make_pool
 from rca.db.repositories import Repository
 from rca.llm.gateway import GeminiGateway, LLMGateway
 from rca.llm.gemini_client import GeminiClient
@@ -23,15 +31,19 @@ class Deps:
     repo: Repository
     embedder: Embedder
     gateway: LLMGateway | None
+    app_pool: ConnectionPool
+    agent_pool: ConnectionPool
 
     @contextmanager
     def agent_ro(self) -> Iterator[psycopg.Connection]:
-        with connect(self.settings, "agent_ro") as conn:
+        """A read-only connection for one tool call."""
+        with self.agent_pool.connection() as conn:
             yield conn
 
     def context(
         self, run_id: str | None, step_id: int | None, allowance: int, deadline: float | None
     ) -> AgentContext:
+        """Everything one agent step needs, with its share of the LLM budget."""
         tools = ToolRunner(self.agent_ro, self.embedder, self.settings, self.repo)
         return AgentContext(
             settings=self.settings,
@@ -46,25 +58,42 @@ class Deps:
     def new_deadline(self) -> float:
         return time.time() + self.settings.run_deadline_s
 
+    def close(self) -> None:
+        self.app_pool.close()
+        self.agent_pool.close()
+
+    def __enter__(self) -> "Deps":
+        return self
+
+    def __exit__(self, *exc_info: object) -> None:
+        self.close()
+
 
 def llm_configured(settings: Settings) -> bool:
+    """True if a real Gemini key has been put in .env (not the placeholder)."""
     key = settings.gemini_api_key.get_secret_value() if settings.gemini_api_key else ""
     return bool(key) and key != "replace-me"
 
 
 def build_deps(settings: Settings, use_llm: bool = True) -> Deps:
     """Wire everything from settings. The gateway is None if no key is set or use_llm=False."""
+    app_pool = make_pool(settings, "app", autocommit=True)
+    agent_pool = make_pool(settings, "agent_ro")
 
-    @contextmanager
-    def app_conn() -> Iterator[psycopg.Connection]:
-        with connect(settings, "app", autocommit=True) as conn:
-            yield conn
+    def app_connection() -> AbstractContextManager[psycopg.Connection]:
+        return app_pool.connection()
 
-    repo = Repository(app_conn)
+    repo = Repository(app_connection)
     gateway = None
     if use_llm and llm_configured(settings):
         client = GeminiClient(settings.require("gemini_api_key"), settings.llm_timeout_s)
-        gateway = GeminiGateway(
-            client, settings, repo, settings.require("pseudonym_secret").encode()
-        )
-    return Deps(settings=settings, repo=repo, embedder=make_embedder(settings), gateway=gateway)
+        secret = settings.require("pseudonym_secret").encode()
+        gateway = GeminiGateway(client, settings, repo, secret)
+    return Deps(
+        settings=settings,
+        repo=repo,
+        embedder=make_embedder(settings),
+        gateway=gateway,
+        app_pool=app_pool,
+        agent_pool=agent_pool,
+    )
