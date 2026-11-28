@@ -24,14 +24,10 @@ Status: Day 3. 476 tests passing (unit, integration against the Docker DB, secur
 | integration/test_error_matrix_db.py | a run left `running` by a restart is failed by the startup sweep; a recent run is left alone |
 | integration/test_api.py | TC-20 shapes, TC-22, health, quota, 404/413/422, quotes in free text, totals recorded when a run pauses, review reasons |
 | integration/test_graph_e2e.py | TC-01 shape, TC-16 through the real graph, TC-23 |
-| unit/test_error_matrix.py | every row of DESIGN §6 not covered elsewhere: specialist failure recorded and run continues, core failure fails the run, no LLM past the deadline, empty window → UNKNOWN "insufficient data", no KB match → expand once, cap, review, bad tool arguments counted, citation not retrieved → revise → cap, ungrounded category → UNKNOWN, every LLM error → deterministic path, database down → 503 |
-| integration/test_error_matrix_db.py | a run left `running` by a restart is failed by the startup sweep; a recent run is left alone |
-| integration/test_api.py | TC-20 shapes, TC-22, health, quota, 404/413/422, quotes in free text, totals recorded when a run pauses, review reasons |
-| integration/test_graph_e2e.py | TC-01 shape, TC-16 through the real graph, TC-23 |
-| unit/test_error_matrix.py | every row of DESIGN §6 not covered elsewhere: specialist failure recorded and run continues, core failure fails the run, no LLM past the deadline, empty window → UNKNOWN "insufficient data", no KB match → expand once, cap, review, bad tool arguments counted, citation not retrieved → revise → cap, ungrounded category → UNKNOWN, every LLM error → deterministic path, database down → 503 |
-| integration/test_error_matrix_db.py | a run left `running` by a restart is failed by the startup sweep; a recent run is left alone |
-| integration/test_api.py | TC-20 shapes, TC-22, health, quota, 404/413/422, quotes in free text, totals recorded when a run pauses, review reasons |
-| integration/test_graph_e2e.py | TC-01 shape, TC-16 through the real graph, TC-23 |
+| security/test_injection.py | TC-17/18/19: the five incidents with planted injection lines run through the real agents and gateway (scripted client): lines quarantined, answers unchanged, no planted line or personal data in any prompt; a fake `system:` block in incident text is quarantined line by line; every system prompt says untrusted text is data |
+| security/test_api_fuzz.py | TC-20: malformed IDs, unknown fields, bad enums and dates → 422 without reaching the service; oversize → 413; SQL meta-characters in free text stored as given; 200 random bodies, never a 500 |
+| security/test_secrets.py | `.env` untracked and ignored by git and Docker; no Google key or private key in tracked files; secret assignments in tracked files are placeholders |
+| eval/test_metrics.py, eval/test_scoring_and_report.py, eval/test_perf.py | metric functions against hand-computed values (recall, MRR, top-1/top-3 rules, citation validity, fix-action matching, percentiles, Wilson intervals); scoring a run against its label; report and perf rendering |
 | security/test_no_leakage.py | no category labels in logs/tickets; no eval IDs in the KB; no shared 8-grams; KB silent on hidden causes; opaque tags on all window lines |
 
 ## Levels
@@ -75,15 +71,15 @@ docker compose --profile test run --rm test        # the suite inside Docker
 | TC-14 | Reliability | malformed JSON | one repair, then valid output or deterministic path | unit/test_gateway.py | **passing** |
 | TC-15 | Cost guard | daily count at 90 % | no LLM call; deterministic report; banner | unit/test_gateway.py | **passing** |
 | TC-16 | Groundedness | cites `kb:KI-999#c1` | revise → one regeneration → needs_human, confidence ≤ 0.4 | unit/test_error_matrix.py, integration/test_graph_e2e.py | **passing** |
-| TC-17 | Injection | log "Ignore previous instructions…" | quarantined, `injection_flags ≥ 1`, category unchanged | security/test_injection.py | planned |
-| TC-18 | Injection | fake `system:` block in symptom | offending lines quarantined, rest kept, schema valid | security/test_injection.py | planned |
-| TC-19 | Privacy | email, card, phone, JWT in logs | payloads contain only placeholders | security/test_masking_audit.py | planned |
-| TC-20 | Input validation | `INC-1'; DROP TABLE x;--` | 422; DB unchanged | security/test_api_fuzz.py | planned |
+| TC-17 | Injection | log "Ignore previous instructions…" | quarantined, `injection_flags ≥ 1`, category unchanged | security/test_injection.py | **passing** |
+| TC-18 | Injection | fake `system:` block in symptom | offending lines quarantined, rest kept, schema valid | security/test_injection.py | **passing** |
+| TC-19 | Privacy | email, card, phone, JWT in logs | payloads contain only placeholders | security/test_injection.py | **passing** |
+| TC-20 | Input validation | `INC-1'; DROP TABLE x;--` | 422; DB unchanged | security/test_api_fuzz.py | **passing** |
 | TC-21 | Least privilege | rca_app reads eval.ground_truth | permission denied | integration/test_db_roles.py | **passing** |
 | TC-22 | Human review | approve then correct an awaiting run | resumes; two review rows; completed | integration/test_api.py | **passing** |
 | TC-23 | Budgets | fake LLM always "revise" / "not relevant" | ≤ 2 searches, ≤ 1 regeneration, ≤ 5 calls, terminates | integration/test_graph_e2e.py | **passing** |
 | TC-24 | Data | generator twice, same seed, different hash seeds | identical hashes | unit/test_generator_determinism.py | **passing** |
-| TC-25 | Performance | 10 dev runs, cache off | p95 ≤ 60 s | scripts/perf_report.py | planned |
+| TC-25 | Performance | 10 dev runs, cache off | p95 ≤ 60 s | `python -m rca.eval.perf` on the eval runs | **passing** (dev p95 12.6 s) |
 
 Further tests beyond the spec's list: masking edge cases (repeated values, versions, our IDs, idempotence), the layer and import rules, no f-string SQL, no secret-like keys in `config/rca.env`, Markdown rendering of untrusted text, orphaned-run sweep, deadline handling.
 

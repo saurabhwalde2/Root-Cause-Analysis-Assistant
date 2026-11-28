@@ -131,10 +131,6 @@ Cache key: `sha256(model, prompt_version, system, masked user parts, schema JSON
 
 Every row has a test: `tests/unit/test_error_matrix.py` lists which file covers each one.
 
-Every row has a test: `tests/unit/test_error_matrix.py` lists which file covers each one.
-
-Every row has a test: `tests/unit/test_error_matrix.py` lists which file covers each one.
-
 **The deterministic report** contains the top error clusters, the origin from correlation, the best relevant KB document's category and its Resolution steps (UNKNOWN if none passes the gate), and a template summary. It cites the KB chunk and log IDs it used, its confidence is capped at 0.4, and it requires review. `rca-eval --no-llm` runs exactly this path as the baseline.
 
 ## 7. Confidence
