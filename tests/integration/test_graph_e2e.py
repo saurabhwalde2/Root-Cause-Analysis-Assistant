@@ -3,6 +3,7 @@
 import re
 
 import pytest
+from tests.fakes import FakeLLMGateway
 
 from rca.orchestration.graph import make_checkpointer
 from rca.schemas.llm import (
@@ -15,7 +16,6 @@ from rca.schemas.llm import (
 from rca.schemas.state import HumanReview
 from rca.services.deps import build_deps
 from rca.services.rca_service import RCAService
-from tests.fakes import FakeLLMGateway
 
 pytestmark = pytest.mark.integration
 
@@ -29,12 +29,17 @@ def refs_from(call: dict) -> list[str]:
 
 def draft(category: str, origin: str, cite: list[str]) -> RootCauseDraftLLM:
     return RootCauseDraftLLM(
-        root_cause_category=category, origin_service=origin, summary="summary",
+        root_cause_category=category,
+        origin_service=origin,
+        summary="summary",
         reasoning_steps=[f"origin fails first [{cite[0]}]", "matches the known issue"],
-        confidence=0.9, evidence_refs=cite, alternative_hypotheses=[],
+        confidence=0.9,
+        evidence_refs=cite,
+        alternative_hypotheses=[],
         recommended_fix=[FixStepLLM(action="restore the setting", risk="low")],
-        verification_steps=["error rate returns to zero"], escalate_to="",
-    )  # fmt: skip
+        verification_steps=["error rate returns to zero"],
+        escalate_to="",
+    )
 
 
 @pytest.fixture(scope="module")
@@ -83,11 +88,13 @@ def common() -> dict:
     return {
         "log_analysis.tool_round": [],
         "log_analysis.summary": LogObservationsLLM(
-            observations=["errors start at one service"], suspected_services=[],
-            requested_specialists=[]),
+            observations=["errors start at one service"],
+            suspected_services=[],
+            requested_specialists=[],
+        ),
         "expand_search.rewrite": QueryRewriteLLM(query="timeout errors"),
         "verifier.grounding": GroundingLLM(unsupported_claims=[], verdict="supported"),
-    }  # fmt: skip
+    }
 
 
 def test_cascade_incident_end_to_end(settings, truth) -> None:  # TC-01 shape
@@ -136,11 +143,15 @@ def test_hallucinated_citation_is_regenerated_then_sent_to_review(settings, trut
 
 def test_a_model_that_is_always_flagged_still_terminates(settings, truth) -> None:  # TC-23
     incident, category, origin = pick(truth, "inventory_thread_deadlock")
-    gw = FakeLLMGateway({
-        **common(),
-        "verifier.grounding": GroundingLLM(unsupported_claims=["summary"], verdict="unsupported"),
-        "solution.report": lambda call: draft("CACHE_TIMEOUT", origin, refs_from(call)[:1]),
-    })  # fmt: skip
+    gw = FakeLLMGateway(
+        {
+            **common(),
+            "verifier.grounding": GroundingLLM(
+                unsupported_claims=["summary"], verdict="unsupported"
+            ),
+            "solution.report": lambda call: draft("CACHE_TIMEOUT", origin, refs_from(call)[:1]),
+        }
+    )
     svc, pool = service(settings, gw)
     try:
         run_id = svc.start_run(incident, wait=True)

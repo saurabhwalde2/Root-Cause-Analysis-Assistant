@@ -1,6 +1,6 @@
 # TASK.md
 
-Current phase: **D2 Intelligence** · Status: done; live LLM runs wait for D1.1 (API key) · Last updated: 2026-11-28
+Current phase: **D3 Integration** · Status: graph, verifier, service and API done; UI check, error matrix, Docker and docs left · Last updated: 2026-11-28
 
 ## D1: Foundations
 

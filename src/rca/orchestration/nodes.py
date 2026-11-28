@@ -212,6 +212,8 @@ def verifier_node(state: RCAState, deps: Deps) -> dict[str, Any]:
 def human_review_node(state: RCAState, deps: Deps) -> dict[str, Any]:
     reasons = review_reasons(state, deps.settings.review_confidence)
     report = final_report(state)
+    if report is not None:  # the reviewer needs to read it; the upsert is safe to repeat
+        deps.repo.save_report(state.run_id, report.model_dump(mode="json"), True)
     decision = interrupt(
         {
             "run_id": state.run_id,

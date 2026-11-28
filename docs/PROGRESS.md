@@ -61,6 +61,25 @@ All at the repo root, as §3.11 lays out. `docs/` keeps the spec (`source/`), th
 
 ## Change log
 
+### 2026-11-28: Day 3 (in progress; paused at the usage limit)
+
+**Done and tested**
+- Gemini key verified: `gemini-3.5-flash-lite` and the fallback `gemini-3.1-flash-lite` work; structured output and manual function calling work; tools + schema in one call is accepted. `gemini-3.8-flash` returned 503 (high demand); it's optional.
+- LangGraph workflow (`orchestration/graph.py`, `nodes.py`, `routing.py`, `budget.py`) with the Postgres checkpointer in the `orchestration` schema; parallel specialists; interrupt/resume for review.
+- Cascade and change analysers, expand_search (LLM rewrite or deterministic), and a verifier with a **grounding rule**: a category stands only if a retrieved KB document has it. A live run had shown the model answering CACHE_TIMEOUT for the hidden deadlock case; it now becomes UNKNOWN and goes to review.
+- Service layer and FastAPI (`/health`, `/incidents`, `/analyze`, `/runs/{id}`, `/runs/{id}/review`, `/runs/{id}/evidence`, `/quota`), with a 64 KB body limit and 404/409/413/422/503 error mapping.
+- Live graph runs: the DB-pool cascade gives DB_POOL_EXHAUSTION / payment-service with both specialists (4 calls, 4.2 s); the hidden deadlock gives UNKNOWN / inventory-service, review, approve, completed.
+- Fixed along the way: the verifier couldn't see change events (false "unsupported" claim); regeneration repeated the identical prompt (cache hit, no-op); a NULL fallback flag on runs with no LLM calls.
+
+**Written but not yet checked in a browser**
+- Streamlit UI (`ui/streamlit_app.py`). The API and UI start on the host and answer HTTP 200, but I haven't looked at the page yet.
+
+**Left for Day 3**
+- Look at the UI in the browser and fix what's off.
+- Error-matrix tests for every row of DESIGN §6.
+- Docker `api`, `ui` and `test` services in compose.
+- Docs pass (ARCHITECTURE/DESIGN/AGENTS/TEST_PLAN/TASK) for the Day 3 changes.
+
 ### 2026-11-28: Day 2 build
 
 **Knowledge base and retrieval**
