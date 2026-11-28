@@ -34,6 +34,8 @@ def run(
     unsupported_claims: list[str] | None = None,
 ) -> RootCauseReport:
     """Produce the root-cause report. The last two arguments are feedback for a regeneration."""
+    if findings.total_events == 0:  # nothing for the model to reason about
+        return fallback_report(incident, findings, correlation, knowledge, ctx, "no log lines")
     if not ctx.can_call():
         return fallback_report(incident, findings, correlation, knowledge, ctx, "no LLM budget")
     prompt = load_prompt(AGENT)

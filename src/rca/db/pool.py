@@ -35,6 +35,7 @@ def make_pool(
         max_size=max_size,
         kwargs={"autocommit": autocommit},
         configure=_configure,
+        timeout=settings.db_wait_s,
         open=False,
         name=f"rca-{role}",
     )

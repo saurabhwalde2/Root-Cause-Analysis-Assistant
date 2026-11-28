@@ -86,6 +86,7 @@ class Settings(BaseSettings):
     postgres_user: str = "rca_owner"
     db_host: str = "127.0.0.1"
     db_port: int = 5433
+    db_wait_s: float = 5.0  # longest wait for a pooled connection before PoolTimeout (503)
 
     # --- privacy / app ---
     trace_retention_days: int = 30

@@ -44,6 +44,8 @@ def build(
     ctx: AgentContext,
     reason: str = "LLM not used",
 ) -> RootCauseReport:
+    if findings.total_events == 0:
+        return insufficient_data(incident, findings, reason)
     hit = best_hit(knowledge)
     origin = correlation.origin_service
     fix_steps, verification = _resolution_from_doc(hit, ctx) if hit else ([], [])
@@ -81,6 +83,34 @@ def build(
         recommended_fix=fix_steps,
         verification_steps=verification,
         escalate_to=SERVICES[origin].owner_team if origin else None,
+        deterministic=True,
+    )
+
+
+def insufficient_data(
+    incident: IncidentInput, findings: LogFindings, reason: str
+) -> RootCauseReport:
+    """UNKNOWN report for a window with no log lines, even after widening it once.
+
+    A knowledge-base match on the ticket title alone is not evidence, so no category is given.
+    """
+    summary = (
+        f"Insufficient data: no log lines between {findings.window_start:%Y-%m-%d %H:%M} and "
+        f"{findings.window_end:%Y-%m-%d %H:%M} UTC, even after widening the window once. "
+        "Check that the affected services are shipping their logs."
+    )
+    affected = incident.affected_services[0] if incident.affected_services else None
+    return RootCauseReport(
+        root_cause_category=RootCauseCategory.UNKNOWN,
+        origin_service=None,
+        summary=summary,
+        reasoning_steps=[
+            "No log lines in the analysis window, so there is nothing to correlate",
+            f"Produced without the LLM: {reason}",
+        ],
+        confidence=NO_MATCH_CONFIDENCE,
+        evidence_refs=[],
+        escalate_to=SERVICES[affected].owner_team if affected else None,
         deterministic=True,
     )
 

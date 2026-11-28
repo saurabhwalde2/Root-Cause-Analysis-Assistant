@@ -45,6 +45,7 @@ def make_checkpointer(settings: Settings) -> tuple[ConnectionPool, PostgresSaver
         min_size=1,
         max_size=4,
         kwargs={"autocommit": True, "prepare_threshold": 0, "row_factory": dict_row},
+        timeout=settings.db_wait_s,
         open=False,
         name="rca-checkpoints",
     )
