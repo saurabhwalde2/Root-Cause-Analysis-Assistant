@@ -17,6 +17,7 @@ import math
 import shutil
 import subprocess  # noqa: S404 - only to read the git commit for the report
 import sys
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -24,8 +25,10 @@ from psycopg.rows import dict_row
 
 from rca.config import Settings, get_settings
 from rca.db.pool import connect
+from rca.eval.judge import JudgeScore, judge_run, summarise
 from rca.eval.report import EvalMeta, write_report
 from rca.eval.scoring import IncidentResult, score_run
+from rca.llm.gateway import LLMGateway
 from rca.orchestration.graph import make_checkpointer
 from rca.schemas.state import HumanReview
 from rca.services.deps import build_deps
@@ -43,6 +46,9 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument(
         "--allow-rerun", action="store_true", help="run the test split again with the LLM"
     )
+    parser.add_argument(
+        "--judge", type=int, default=0, metavar="N", help="LLM-judge a sample of N incidents"
+    )
     args = parser.parse_args(argv)
     settings = get_settings()
     use_llm = not args.no_llm
@@ -59,8 +65,9 @@ def main(argv: list[str] | None = None) -> None:
     eval_run_id = f"{args.split}-{started:%Y%m%dT%H%M%SZ}-{'llm' if use_llm else 'nollm'}"
     print(f"{eval_run_id}: {len(incidents)} incidents, {mode}, commit {commit}")
 
-    results, run_ids, stopped = _run_all(settings, incidents, labels, use_llm)
-    sent, first_try, repaired = _llm_call_stats(settings, run_ids)
+    outcome = _run_all(settings, incidents, labels, use_llm, args.judge if use_llm else 0)
+    results = outcome.results
+    sent, first_try, repaired = _llm_call_stats(settings, [result.run_id for result in results])
     meta = EvalMeta(
         eval_run_id=eval_run_id,
         split=args.split,
@@ -74,7 +81,8 @@ def main(argv: list[str] | None = None) -> None:
         llm_calls_sent=sent,
         valid_first_try=first_try,
         repaired=repaired,
-        stopped_early=stopped,
+        stopped_early=outcome.stopped,
+        judge=summarise(outcome.judge_scores) if args.judge and use_llm else {},
     )
     _store_results(settings, eval_run_id, results)
     path = write_report(results, meta, REPORTS_DIR)
@@ -83,26 +91,37 @@ def main(argv: list[str] | None = None) -> None:
 
 
 # --------------------------------------------------------------------------- running
+@dataclass
+class _Outcome:
+    results: list[IncidentResult] = field(default_factory=list)
+    stopped: str | None = None
+    judge_scores: list[JudgeScore] = field(default_factory=list)
+
+
 def _run_all(
-    settings: Settings, incidents: list[dict], labels: dict[str, dict], use_llm: bool
-) -> tuple[list[IncidentResult], list[str], str | None]:
-    """Run each incident in turn; stop early (keeping what ran) if the daily quota runs low."""
-    results: list[IncidentResult] = []
-    run_ids: list[str] = []
-    stopped = None
+    settings: Settings,
+    incidents: list[dict],
+    labels: dict[str, dict],
+    use_llm: bool,
+    judge_count: int,
+) -> _Outcome:
+    """Run each incident in turn; stop early (keeping what ran) if the daily quota runs low.
+
+    Then, if asked, judge an evenly spread sample of the runs (one model call each).
+    """
+    outcome = _Outcome()
     with build_deps(settings, use_llm=use_llm) as deps:
         checkpoint_pool, saver = make_checkpointer(settings)
         service = RCAService(deps, saver, workers=1, default_run_mode="eval")
         try:
             for number, incident in enumerate(incidents, start=1):
                 if use_llm and _requests_left(service) < settings.llm_max_calls_per_run:
-                    stopped = f"daily LLM quota nearly used up after {number - 1} incidents"
+                    outcome.stopped = f"daily LLM quota nearly used up after {number - 1} incidents"
                     break
                 run_id = service.start_run(incident["incident_id"], wait=True)
                 run = service.get_run(run_id)
                 result = score_run(run, labels[incident["incident_id"]])
-                results.append(result)
-                run_ids.append(run_id)
+                outcome.results.append(result)
                 if run["status"] == "awaiting_review":
                     service.review(run_id, _auto_approval())
                 print(
@@ -112,10 +131,37 @@ def _run_all(
                     f"{result.latency_ms / 1000:5.1f} s",
                     flush=True,
                 )
+            if judge_count and deps.gateway:
+                try:
+                    outcome.judge_scores = _judge_sample(
+                        deps.gateway, service, outcome.results, labels, judge_count
+                    )
+                except Exception as exc:  # noqa: BLE001 - optional extra; keep the results
+                    print(f"  judge skipped: {type(exc).__name__}: {exc}")
         finally:
             service.shutdown()
             checkpoint_pool.close()
-    return results, run_ids, stopped
+    return outcome
+
+
+def _judge_sample(
+    gateway: LLMGateway,
+    service: RCAService,
+    results: list[IncidentResult],
+    labels: dict[str, dict],
+    count: int,
+) -> list[JudgeScore]:
+    """Judge every k-th result so the sample spans the split's difficulties."""
+    step = max(1, len(results) // count)
+    sample = results[::step][:count]
+    scores = []
+    for result in sample:
+        if _requests_left(service) < 2:  # one call, plus a possible repair
+            break
+        score = judge_run(gateway, service.get_run(result.run_id), labels[result.incident_id])
+        if score:
+            scores.append(score)
+    return scores
 
 
 def _requests_left(service: RCAService) -> int:
