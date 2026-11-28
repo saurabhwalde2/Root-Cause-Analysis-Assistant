@@ -94,11 +94,18 @@ class ErrorCode:
     code: str
     service: ServiceId
     meaning: str
+    points_to: ServiceId | None = None  # the dependency this error blames, if any
+    benign: bool = False  # normal background noise (client errors, slow-query warnings)
 
 
 ERROR_CODES: dict[str, ErrorCode] = {
     e.code: e
     for e in (
+        ErrorCode("GW-4290", S.API_GATEWAY, "client rate limited (HTTP 429)", benign=True),
+        ErrorCode("AUTH-4012", S.AUTH_SERVICE, "invalid credentials", benign=True),
+        ErrorCode("ORD-4040", S.ORDER_SERVICE, "order not found", benign=True),
+        ErrorCode("PAY-5004", S.PAYMENT_SERVICE, "database query timed out", S.POSTGRES_PAYMENTS),
+        ErrorCode("REDIS-2001", S.REDIS_CACHE, "slow command (warning)"),
         ErrorCode("GW-5020", S.API_GATEWAY, "upstream returned an error (HTTP 502)"),
         ErrorCode("GW-5030", S.API_GATEWAY, "upstream unavailable (HTTP 503)"),
         ErrorCode("GW-4011", S.API_GATEWAY, "request rejected as unauthorised (HTTP 401)"),
@@ -111,14 +118,16 @@ ERROR_CODES: dict[str, ErrorCode] = {
         ErrorCode("CFG-4001", S.ORDER_SERVICE, "required configuration key missing"),
         ErrorCode("PAY-4012", S.PAYMENT_SERVICE, "timed out acquiring a database connection"),
         ErrorCode("PAY-4290", S.PAYMENT_SERVICE, "payment provider returned HTTP 429"),
-        ErrorCode("PAY-5041", S.PAYMENT_SERVICE, "payment provider call timed out"),
+        ErrorCode(
+            "PAY-5041", S.PAYMENT_SERVICE, "payment provider call timed out", S.EXT_PAYMENT_PROVIDER
+        ),
         ErrorCode("TLS-4950", S.PAYMENT_SERVICE, "TLS handshake with peer failed"),
         ErrorCode("INV-5031", S.INVENTORY_SERVICE, "cache read timed out"),
         ErrorCode("SYS-1370", S.INVENTORY_SERVICE, "container killed: out of memory"),
         ErrorCode("NOTIF-4301", S.NOTIFICATION_SERVICE, "consumer lag above threshold"),
         ErrorCode("KAFKA-1001", S.KAFKA_BROKER, "no space left on log directory"),
         ErrorCode("DB-5301", S.POSTGRES_PAYMENTS, "lock wait timeout exceeded"),
-        ErrorCode("DB-2001", S.POSTGRES_PAYMENTS, "slow query (benign warning)"),
+        ErrorCode("DB-2001", S.POSTGRES_PAYMENTS, "slow query (warning)", benign=True),
     )
 }
 

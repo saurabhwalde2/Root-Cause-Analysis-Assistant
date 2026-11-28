@@ -1,9 +1,19 @@
 from collections.abc import Iterator
+from pathlib import Path
 
 import psycopg
 import pytest
 
 from rca.config import ConfigError, Settings
+from rca.data_gen.cli import generate
+
+
+@pytest.fixture(scope="session")
+def small_dataset(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """The scale=small dataset (seed 42), generated once per test session."""
+    out = tmp_path_factory.mktemp("data_small")
+    generate(42, "small", out)
+    return out
 
 
 @pytest.fixture(scope="session")

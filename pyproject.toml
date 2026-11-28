@@ -48,4 +48,5 @@ extend-exclude = ["docs"]   # docs/source holds the spec verbatim; never reforma
 select = ["E", "F", "I", "B", "S", "UP", "N"]
 
 [tool.ruff.lint.per-file-ignores]
-"tests/**" = ["S101", "S105", "S106"]   # asserts and dummy test passwords
+"tests/**" = ["S101", "S105", "S106", "S311", "S603"]  # asserts, dummy passwords, seeded random, subprocess
+"src/rca/data_gen/**" = ["S311"]                 # seeded random is the point of the generator
