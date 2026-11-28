@@ -4,16 +4,17 @@ Single place to see where the project stands. Newest entries on top.
 
 ## Status
 
-**Phase:** Day 1 (Foundations) done, except D1.1, which needs your Gemini key. Next: Day 2 (knowledge base, retrieval, LLM gateway, tools, the four core agents).
+**Phase:** Day 2 (Intelligence) done. Live LLM runs wait for your Gemini key (D1.1). Next: Day 3 (LangGraph graph, specialists, verifier, human review, API, UI, Docker).
 
 | Area | State |
 |---|---|
-| Design docs | ARCHITECTURE, DESIGN, REQUIREMENTS, RULES, AGENTS, DATA_DICTIONARY written; SECURITY, TEST_PLAN, EVALUATION, ANALYTICS as outlines |
-| Database | Postgres 18.7 + pgvector 0.8.7 in Docker, 4 schemas, 4 roles, grant matrix tested |
-| Data | 72-hour synthetic dataset: 153,854 log lines, 40 incidents, 67 changes, 52 KB docs; byte-identical from seed 42 on Windows and Linux |
-| Masking | keyed-hash placeholders; 3,057 PII lines masked at load; 0 raw PII left (tested) |
-| Tests | 166 passing (unit, integration, security); Ruff clean |
-| Commits | 8 on `main`, no remote |
+| Design docs | ARCHITECTURE, DESIGN, REQUIREMENTS, RULES, AGENTS (agent specs filled in), DATA_DICTIONARY; EVALUATION has its first measured results |
+| Database | Postgres 18.7 + pgvector 0.8.7, 4 schemas, 4 roles, grant matrix tested |
+| Data | 72-hour dataset (153,854 log lines, 40 incidents, 67 changes); KB of 52 docs → 190 embedded chunks |
+| Retrieval (dev, no LLM) | Recall@5 0.94 · MRR 1.00 · origin 15/15 · no-LLM baseline category 15/15 |
+| LLM gateway | built and tested with fakes (429 storm, repair, quota, cache, masking, deadline); not yet run live |
+| Agents | log analysis, error correlation, knowledge search, solution, deterministic report |
+| Tests | 387 passing; Ruff clean |
 
 ### Waiting on you (D1.1)
 1. Create a Gemini API key in Google AI Studio, restricted to the Generative Language API, in a project **with no billing account**.
@@ -59,6 +60,41 @@ All at the repo root, as §3.11 lays out. `docs/` keeps the spec (`source/`), th
 | docs/PROGRESS.md | live | **progress** |
 
 ## Change log
+
+### 2026-11-28: Day 2 build
+
+**Knowledge base and retrieval**
+- `rag/chunking.py`, `rag/embedder.py` (FastEmbed, query vs passage embeddings), `rag/ingest.py` (idempotent by content hash), wired into `rca-seed`: 52 docs → 190 chunks; a second run writes nothing.
+- `rag/retriever.py`: one SQL statement fusing vector similarity, OR-joined full-text search and an exact error-code boost (RRF), at most 2 chunks per document, plus a small bonus so known issues outrank postmortems that share a code.
+- The embedding model is now baked into the Docker image; the containerised seed job ingests the KB with no download.
+
+**LLM gateway** (`llm/`)
+- Gemini adapter (the only module importing the SDK), token bucket and Pacific-day quota, Postgres response cache, retries with backoff inside the run deadline, fallback model, schema validation with one repair call, and a record of every request in `app.llm_calls`.
+
+**Tools** (`tools/`)
+- Read-only tools for logs, traces, failing spans, the service graph, changes and the KB, each with a validated argument model. A per-agent allow-list. A manual tool round (the model asks, code checks and runs up to 3 calls), every call recorded, refusals included.
+
+**Agents** (`agents/`)
+- Log Analysis, Error Correlation, Knowledge Search, Solution, and the deterministic report, which doubles as the no-LLM baseline. Prompts v1 in `llm/prompts/`. `orchestration/sequential.py` runs them in order (also the plain-Python fallback for the graph). `scripts/try_agents.py` shows what each produced.
+
+**Measured (dev split, no LLM)**
+- Origin found in 15/15 incidents, including a cache with no errors of its own, OOM-killed pods, an external provider with no logs, and a hung worker pool.
+- Recall@5 0.94, MRR 1.00. The no-LLM baseline gets the category right 15/15.
+
+**Found and fixed along the way**
+- τ had to rise from 0.70 to 0.80. At 0.70 the hidden "deadlock" incidents passed on cosine (0.742) and got a wrong category; all known cases match on exact error codes, so cosine is now trusted only above that. Tuned on dev only.
+- The appendix's FastEmbed setting `FASTEMBED_CACHE` is the wrong name (it's `FASTEMBED_CACHE_PATH`); we pass the cache folder explicitly.
+- KB titles with colons broke YAML front-matter; titles are now quoted.
+- The external-provider incident first came out UNKNOWN (the wrong code was picked to stand for an origin that can't log); fixed by using the code that blames it.
+- The fix-step splitter cut "back to 50. 2. Restart" in the wrong place; caught by a unit test.
+- The gateway kept per-call state on the shared object (a race under concurrent runs); each attempt's record now travels with its response.
+- Three spots built SQL with f-strings (one an int-cast `SET LOCAL`); all removed, and a static test now enforces RULES 7.
+- Removed every `# fmt: skip` marker so the code follows one formatter style.
+
+**Not done / not verified**
+- No live Gemini call yet: needs your key. The gateway is tested with scripted fakes only.
+- The tool round + summary flow (2 calls) is designed to work whether or not the model accepts tools and a schema together; the smoke script will confirm.
+- On this clean synthetic data the no-LLM baseline is already strong (15/15 on dev). The LLM's added value will have to show on the test split's harder cases; the Day 4 report will say so either way.
 
 ### 2026-11-28: Day 1 build
 

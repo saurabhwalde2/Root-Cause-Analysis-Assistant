@@ -8,7 +8,7 @@ Built with Python 3.12, LangGraph, Gemini Flash-Lite, PostgreSQL 18 + pgvector, 
 
 ## Status
 
-Day 1 of 4 complete: design docs, database with least-privilege roles, synthetic data generator and masked loader, 166 passing tests. The design is in [ARCHITECTURE.md](ARCHITECTURE.md) and [DESIGN.md](DESIGN.md); progress is tracked in [TASK.md](TASK.md).
+Day 2 of 4 complete: knowledge base and hybrid retrieval, LLM gateway, read-only tools, and the four core agents with a deterministic fallback (387 passing tests). Live LLM runs wait for an API key. The design is in [ARCHITECTURE.md](ARCHITECTURE.md) and [DESIGN.md](DESIGN.md); progress is tracked in [TASK.md](TASK.md).
 
 ## Prerequisites
 

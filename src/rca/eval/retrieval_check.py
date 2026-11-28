@@ -34,7 +34,8 @@ def main() -> None:
             ).fetchall()
         }
         rows = conn.execute(
-            f"SELECT {', '.join(COLS)} FROM app.incidents WHERE incident_id = ANY(%s)",  # noqa: S608
+            "SELECT incident_id, title, symptom, severity, reported_at, affected_services "
+            "FROM app.incidents WHERE incident_id = ANY(%s)",
             (list(truth),),
         ).fetchall()
     deps = build_deps(s, use_llm=False)

@@ -22,7 +22,13 @@ COPY pyproject.toml uv.lock README.md ./
 COPY src ./src
 RUN --mount=type=cache,target=/root/.cache/uv uv sync --locked --no-dev --no-editable
 
-RUN useradd --create-home --uid 10001 app
+# Bake the embedding model into the image: no download at runtime, works offline, and
+# `docker compose down -v` cannot remove it.
+ENV EMBED_CACHE_DIR=/models
+RUN python -c "from fastembed import TextEmbedding; \
+TextEmbedding('BAAI/bge-small-en-v1.5', cache_dir='/models')"
+
+RUN useradd --create-home --uid 10001 app && chown -R app /models
 USER app
 
 EXPOSE 8000

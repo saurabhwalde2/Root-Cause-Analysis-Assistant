@@ -59,7 +59,8 @@ RULES:
 
 WORKFLOW: intake_guard → log_analysis → error_correlation → [cascade_analyzer / change_analyzer when
 triggers fire] → knowledge_search (vector top-20 + OR'd FTS top-20 → RRF k=60 + error-code boost;
-relevance = cosine ≥ τ (tuned on dev, starts 0.70) or exact code match; expand_search once) → solution →
+relevance = exact code match or cosine ≥ τ = 0.80 (tuned on dev); known issues get a small
+tie-break bonus; expand_search once) → solution →
 verifier (cited IDs ⊆ retrieved IDs; regenerate once) → human_review via interrupt() if confidence < 0.6,
 UNKNOWN, needs_human or SEV1 → finalize.
 
@@ -80,8 +81,8 @@ End each answer with: files changed, commands to run, how to verify, a TASK.md u
 |---|---|---|---|---|
 | intake_guard (node) | `incident` | — | 0 | always |
 | log_analysis | `log_findings` | get_error_summary, query_logs | 1–2 (low) | always |
-| error_correlation | `correlation` | get_trace, get_service_graph | 0 | always |
-| cascade_analyzer | `cascade` | get_service_graph, get_trace | 0 | cascade pattern |
+| error_correlation | `correlation` | get_failing_spans, get_trace, get_service_graph | 0 | always |
+| cascade_analyzer | `cascade` | get_failing_spans, get_service_graph, get_trace | 0 | cascade pattern |
 | change_analyzer | `change` | get_deploy_events | 0 | change ≤ 30 min before first error on a suspected service |
 | knowledge_search | `knowledge` | search_kb, get_kb_doc | 0 | always |
 | expand_search (node) | `knowledge` | search_kb | 0–1 (low) | not relevant, first attempt |
@@ -93,19 +94,38 @@ Budget reservation: an optional call (log-analysis tool round, expand rewrite) r
 
 ### Per-agent specs
 
-Each agent below is filled in as it is built (Day 2–3).
+Built so far: the four core agents and the deterministic report (Day 2). The specialists, the verifier and human review follow on Day 3.
 
-#### log_analysis
-- **Purpose:** summarise what the logs in the window say: clusters by (service, error_code), first/last seen, spikes, latency changes, injection flags.
+#### log_analysis (`agents/log_analysis.py`)
+- **Purpose:** what the logs in the window say: clusters by (service, level, error code), first/last seen, latency shifts (window p95 ≥ 2× baseline p95), injection flags.
 - **Reads:** `incident`. **Writes:** `LogFindings` (`schemas/findings.py`).
-- **Tools:** `get_error_summary(window)`, `query_logs(service, start, end, level, limit ≤ 200)`, window ≤ 6 h.
-- **Prompt:** `llm/prompts/log_analysis.md`.
-- **Without the LLM:** SQL clusters only, no observations.
-- **Tests:** `tests/unit/test_log_analysis.py`.
+- **Tools:** `get_error_summary(start, end)`, `query_logs(service, start, end, level?, error_code?, limit ≤ 200)`; window ≤ 6 h.
+- **LLM:** up to 2 calls (low thinking): one tool round in which the model may request up to 3 `query_logs` calls (taken only if the summary call is still affordable afterwards), then `LogObservationsLLM` (observations, suspected services, specialist hint). Prompt `llm/prompts/log_analysis.md` v1.
+- **Without the LLM:** SQL clusters with benign codes dropped, injection lines quarantined and counted, suspected services ordered by first failure. An empty window is widened once (±30 min).
+- **Tests:** `tests/unit/test_agents.py`.
 
-#### error_correlation
-- **Purpose:** find the origin. Groups by correlation ID, builds the timeline, finds the earliest failing span (error or latency anomaly), walks the dependency graph, labels the pattern, ranks ≤ 3 hypotheses.
-- **Reads:** `incident`, `log_findings`. **Writes:** `CorrelationReport`.
-- **Tests:** `tests/unit/test_correlation.py` (DB-pool cascade fixture → payment-service, no LLM).
+#### error_correlation (`agents/correlation.py`)
+- **Purpose:** find the origin. For each failing request, the earliest failing span: an error at its timestamp, or a slow span (≥ 3× its service's baseline p95, ≥ 100 ms) at `start + 3 × p95`. Spans within the 50 ms skew tolerance tie, and the deeper dependency wins. The most common first failure is the origin. Blame then moves to a dependency that can't log for itself (external provider via the error catalogue's `points_to`; a pod whose own signals have no trace, e.g. OOM kills).
+- **Reads:** `incident`, `log_findings`. **Writes:** `CorrelationReport` (origin, share, pattern, timeline with `log:` refs, ≤ 3 hypotheses).
+- **Tools:** `get_failing_spans`, `get_trace`, `get_service_graph`. **LLM:** none.
+- **Deliberately does not assign categories:** hypotheses carry `UNKNOWN`. Category knowledge comes only from the knowledge base.
+- **Tests:** `tests/unit/test_correlation.py` (TC-02, skew, latency, blame, external, multiple, untraced).
 
-*(remaining agents: to be completed on Day 2–3)*
+#### knowledge_search (`agents/knowledge_search.py`)
+- **Purpose:** retrieve evidence. The query is built in code: the origin's main error code first, then other non-benign codes, the origin service, its sample message, a high-relevance change type, and the ticket title.
+- **Reads:** `incident`, `log_findings`, `correlation` (and `change` from Day 3). **Writes:** `KnowledgeResult` (≤ 5 hits with `kb:` IDs, `relevant`, `top_cosine`, `origin_code`, `origin_code_known`).
+- **Tools:** `search_kb`, `get_kb_doc`. **LLM:** none (`expand_search` adds an optional rewrite on Day 3).
+- **Relevant** = an exact error-code match, or top cosine ≥ τ (0.80, tuned on dev).
+
+#### solution (`agents/solution.py`)
+- **Purpose:** the root-cause report. One call (medium thinking) fills `RootCauseDraftLLM`. Code maps it onto `RootCauseReport`: unknown categories become UNKNOWN, unknown services fall back to the correlation origin, values are clamped, escalation defaults to the origin's owning team. Then the confidence caps apply.
+- **Prompt:** `llm/prompts/solution.md` v1. Lists the categories, the services and owners, and the exact **citable references**.
+- **Without the LLM, or on any LLM failure:** the deterministic report.
+
+#### fallback (`agents/fallback.py`): the deterministic report and the `--no-llm` baseline
+- Category from the best relevant KB document (preferring an exact code match); UNKNOWN if none is relevant or the origin's main code is in no document. Origin from correlation. Fix steps from that document's Resolution section. Cites the KB chunk and the origin's first log line. Confidence 0.4 (0.2 when UNKNOWN). Always needs review.
+- **Tools:** `get_kb_doc`.
+
+#### Running them
+
+`uv run python scripts/try_agents.py --first 3 [--no-llm]` runs the four agents in order (`orchestration/sequential.py`, which is also the plain-Python fallback for the graph) and prints each agent's output.

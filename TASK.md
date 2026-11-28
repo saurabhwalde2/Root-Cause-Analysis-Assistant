@@ -1,6 +1,6 @@
 # TASK.md
 
-Current phase: **D1 Foundations** · Status: done except D1.1 (needs the API key) · Last updated: 2026-11-28
+Current phase: **D2 Intelligence** · Status: done; live LLM runs wait for D1.1 (API key) · Last updated: 2026-11-28
 
 ## D1: Foundations
 
@@ -22,12 +22,18 @@ Current phase: **D1 Foundations** · Status: done except D1.1 (needs the API key
 | Tools + response_schema in one call on Flash-Lite | smoke script | pending key | `scripts/smoke_gemini.py` (check 3) |
 | Which Pydantic features `response_schema` accepts | Claude | | SDK docs + installed source |
 | `thinking_level`, usage field names, error types in google-genai | Claude | google-genai 3.6.1: `ThinkingConfig.thinking_level` takes the `ThinkingLevel` enum (MINIMAL/LOW/MEDIUM/HIGH/XHIGH); usage has `prompt_token_count`, `candidates_token_count`, `thoughts_token_count`; `HttpOptions.timeout` is in ms; errors are `ClientError` (4xx incl. 429) and `ServerError` (5xx) under `APIError` with `.code` | installed SDK |
-| FastEmbed cache env var / `cache_dir`, `query_embed` vs `passage_embed` | Claude | | installed FastEmbed |
+| FastEmbed cache env var / `cache_dir`, `query_embed` vs `passage_embed` | Claude | fastembed 0.9.1 reads `FASTEMBED_CACHE_PATH` (not `FASTEMBED_CACHE` as in the appendix); we pass `cache_dir` explicitly. `query_embed` / `passage_embed` both exist; bge-small = 384-d, 67 MB | installed FastEmbed |
 | LangGraph: Pydantic state, list-returning conditional edges, `interrupt()` with PostgresSaver, `setup()` schema | Claude | | installed LangGraph |
 | pgvector image tag `0.8.7-pg18` exists | Claude | yes; runs Postgres 18.7 with pgvector 0.8.7 | `docker compose up` |
 
 ## D2: Intelligence
-- [ ] KB ingestion + embeddings · hybrid retriever · LLM gateway · tools + allow-list · 4 core agents · retrieval metrics on dev
+- [x] D2.1 KB ingestion: front-matter parse, heading chunks with context header, local embeddings, idempotent upsert (52 docs → 190 chunks; re-run writes 0); hooked into rca-seed; model baked into the image
+- [x] D2.2 Hybrid retriever (vector + OR-joined full-text + RRF + code boost + known-issue bonus, ≤ 2 chunks/doc) and `rca.eval.retrieval_check`; dev Recall@5 0.94, MRR 1.00
+- [x] D2.3 LLM gateway: Gemini client, token bucket + Pacific-day quota, Postgres cache, tenacity retries within the deadline, fallback model, flat-schema validation + one repair, per-request `app.llm_calls`
+- [x] D2.4 Tools: error summary, query logs, trace, failing spans, service graph, deploy events, KB search/doc; allow-list per agent; manual tool round (≤ 3 calls); every call recorded
+- [x] D2.5 Agents: log analysis, error correlation, knowledge search, solution, deterministic report; prompts v1
+- [x] D2.6 Tests with fakes (FakeLLMGateway, ScriptedClient, FakeTools); `scripts/try_agents.py`; sequential runner
+- [ ] D2.7 Live LLM smoke on 3 dev incidents: waits for the API key
 
 ## D3: Integration
 - [ ] Graph + specialists + verifier + human review · service + API · Streamlit UI · error matrix · Docker (api, ui, seed, test) · 5 dev incidents end to end
@@ -72,12 +78,23 @@ Each entry names the review finding in [docs/REVIEW.md](docs/REVIEW.md) it comes
 - 2026-11-28: Added PAY-5004 (DB query timeout, points to postgres-payments), REDIS-2001 (slow command) and benign codes GW-4290, AUTH-4012, ORD-4040; error codes can name the dependency they blame (`points_to`), used for the external-provider origin. (R54)
 - 2026-11-28: Reseeding resets the database (TRUNCATE ... CASCADE); runs and reviews go with it.
 - 2026-11-28: docs/ excluded from Ruff, after its Markdown formatting rewrote the verbatim spec files (restored from git).
+- 2026-11-28: τ = 0.80, tuned on dev: known cases all pass on exact code match (cosine as low as 0.726), unknowns reach 0.742 on cosine alone. At 0.70 both dev deadlock cases were misclassified. (R38)
+- 2026-11-28: Known issues get a 0.005 RRF bonus so they outrank postmortems sharing a code (dev MRR 0.96 → 1.00, Recall@5 0.96 → 0.94). Config `RRF_KNOWN_ISSUE_BONUS`.
+- 2026-11-28: Correlation hypotheses carry no category; category knowledge comes only from the KB, so the assistant can't "know" answers that are encoded in code. The deterministic baseline takes its category from the best relevant KB document.
+- 2026-11-28: Tool rounds pass results back as `<untrusted_tool_result>` text blocks rather than native function-response turns; tools and a response schema never share a request. Works whether or not the model can combine them (R24).
+- 2026-11-28: Added `get_failing_spans` (errors + latency anomalies + per-service baselines + untraced signals) for correlation and cascade; spec's `get_trace` stays for drill-down.
+- 2026-11-28: Gateway retries use tenacity with a deadline-aware stop; 429 gets 3 retries, timeouts/5xx get 2; the token bucket waits in real time, separately from backoff sleeps.
+- 2026-11-28: The fallback/baseline report abstains (UNKNOWN) when the origin's main error code is in no KB document, the rule that catches the clock-skew case. (R93)
+- 2026-11-28: `orchestration/sequential.py` runs the agents in plain Python, used on Day 2 and kept as the LangGraph fallback. (R33)
+- 2026-11-28: Removed all string-built SQL (including an int-cast `SET LOCAL`), now `set_config(..., %s, true)`; a static test enforces it. (RULES 7)
+- 2026-11-28: Exception names follow the spec (`BudgetExceeded`, `QuotaExhausted`); Ruff's Error-suffix rule (N818) is off.
 
 ## Known issues / risks
 
 - Gemini model IDs, quotas and "tools + schema in one call" are unverified until D1.1 is done (needs the key).
 - Docker Desktop must be running for the DB steps and integration tests (they skip otherwise).
 - Reseeding wipes runs and reviews; fine for the POC, noted for the demo.
+- On clean synthetic data the no-LLM baseline already gets 15/15 dev categories; the LLM's measurable value must show on harder test cases. The Day 4 report will say so either way. (R98)
 
 ## Prompt changes
 
@@ -86,5 +103,5 @@ Each entry names the review finding in [docs/REVIEW.md](docs/REVIEW.md) it comes
 
 ## Next steps
 
-- Owner: create the Gemini key, set it in `.env`, record RPM/RPD in `.env` and here, confirm billing is off, run `uv run python scripts/smoke_gemini.py`.
-- D2: KB ingestion (FastEmbed, baked into the image), hybrid retriever + Recall@5 on dev, LLM gateway with `app.llm_calls`, tools + allow-list, the 4 core agents, FakeLLMGateway.
+- Owner: create the Gemini key, set it in `.env`, record RPM/RPD, confirm billing is off, run `uv run python scripts/smoke_gemini.py`, then `uv run python scripts/try_agents.py --first 3`.
+- D3: LangGraph graph (state, nodes, routing, budget reservation, checkpointer in `orchestration`), cascade and change analysers, expand_search, verifier, human review, service + API + Streamlit, error matrix, Docker api/ui/test.

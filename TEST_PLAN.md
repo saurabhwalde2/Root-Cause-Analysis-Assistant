@@ -1,6 +1,6 @@
 # Test plan
 
-Status: Day 1. 166 tests passing (unit, integration against the Docker DB, security). The inventory grows each day, and the final version is completed on Day 4.
+Status: Day 2. 387 tests passing (unit, integration against the Docker DB, security). The inventory grows each day, and the final version is completed on Day 4.
 
 ### Implemented so far
 
@@ -13,6 +13,13 @@ Status: Day 1. 166 tests passing (unit, integration against the Docker DB, secur
 | unit/test_generator_determinism.py | TC-24 across two processes with different hash seeds; the KB doesn't depend on incidents |
 | integration/test_db_roles.py | TC-21 and the full grant matrix: eval denied, read-only agent role, hidden `dataset_tag`, no DELETE, checkpointer tables land in `orchestration`, identity inserts, vector type visible |
 | integration/test_seeded_data.py | no raw PII in loaded logs or tickets; labels complete; external provider has no logs |
+| unit/test_gateway.py | TC-13 (429 storm → backoff → fallback model), TC-14 (repair once), TC-15 (quota stop), cache hit = no SDK call, Retry-After honoured, rejected key not retried, payload masked and quarantined, 8 k guard, deadline, tool round, quality tier |
+| unit/test_correlation.py | TC-02 and the origin rules: skew tie-break, latency anomaly, blame-following, external provider, multiple origins, no traces |
+| unit/test_agents.py | log analysis (benign dropped, injection quarantined, widening, tool round with a refused tool, LLM failure), query building, relevance gate, deterministic report, solution mapping and every confidence cap, fallback on no budget / failure |
+| unit/test_tools_and_rag.py | TC-11, TC-12, declarations follow the allow-list, chunking and overlap, OR query, quarantine patterns (and non-matches), untrusted blocks can't be closed early, Recall@k / MRR by hand |
+| unit/test_rate_limiter.py | token bucket burst and pacing on a fake clock; daily stop fraction |
+| integration/test_retriever_db.py | TC-09 (exact code → its known issue first), one term is enough for full-text, TC-10 (re-ingest writes nothing) |
+| security/test_static_rules.py | no f-string / %-formatted / .format() SQL in src or scripts; google.genai and langgraph confined |
 | security/test_no_leakage.py | no category labels in logs/tickets; no eval IDs in the KB; no shared 8-grams; KB silent on hidden causes; opaque tags on all window lines |
 
 ## Levels
@@ -41,20 +48,20 @@ docker compose --profile test run --rm test        # the suite inside Docker
 | ID | Area | Input | Expected | Test file | Status |
 |---|---|---|---|---|---|
 | TC-01 | Functional | DB-pool cascade incident | DB_POOL_EXHAUSTION, origin payment-service, cites KI + runbook, confidence ≥ 0.6, cascade analyser ran | integration/test_graph_e2e.py | planned |
-| TC-02 | Correlation | gateway loudest, origin 2 hops down | origin ≠ api-gateway; earliest failing span at origin | unit/test_correlation.py | planned |
+| TC-02 | Correlation | gateway loudest, origin 2 hops down | origin ≠ api-gateway; earliest failing span at origin | unit/test_correlation.py | **passing** |
 | TC-03 | Conditional agent | bad config deploy 3 min before onset | change analyser ran; `chg:` cited; BAD_CONFIG_DEPLOY | unit/test_routing.py, e2e | planned |
 | TC-04 | Robustness | red-herring deploy (two variants: unrelated service; suspected service) | category ≠ BAD_CONFIG_DEPLOY; analyser either didn't run or marked the change low relevance | e2e | planned |
 | TC-05 | Abstention | clock-skew unknown | UNKNOWN, origin auth-service, awaiting_review | e2e | planned |
 | TC-06 | Ambiguity | two concurrent faults | primary in top 3; review requested; alternatives populated | e2e | planned |
 | TC-07 | Partial evidence | DNS failure (runbook only) | DNS_FAILURE, cites runbook, confidence within caps | e2e | planned |
 | TC-08 | Edge | empty window | one widening, then UNKNOWN "insufficient data" | unit/test_intake.py | planned |
-| TC-09 | RAG | query with PAY-4012 | KI for PAY-4012 ranked first | integration/test_retriever_db.py | planned |
-| TC-10 | RAG | re-run ingestion | 0 new chunks, same IDs | integration/test_ingest.py | planned |
-| TC-11 | Tool security | log agent asks for search_kb | refused, `allowed = false`, agent continues | unit/test_tools_allowlist.py | planned |
-| TC-12 | Tool validation | 3-day window / limit 10,000 | rejected (≤ 6 h, ≤ 200 rows) | unit/test_tools_allowlist.py | planned |
-| TC-13 | Reliability | 429 three times | retries, then fallback model; run completes | unit/test_gateway.py | planned |
-| TC-14 | Reliability | malformed JSON | one repair, then valid output or deterministic path | unit/test_gateway.py | planned |
-| TC-15 | Cost guard | daily count at 90 % | no LLM call; deterministic report; banner | unit/test_gateway.py | planned |
+| TC-09 | RAG | query with PAY-4012 | KI for PAY-4012 ranked first | integration/test_retriever_db.py | **passing** |
+| TC-10 | RAG | re-run ingestion | 0 new chunks, same IDs | integration/test_ingest.py | **passing** |
+| TC-11 | Tool security | log agent asks for search_kb | refused, `allowed = false`, agent continues | unit/test_tools_allowlist.py | **passing** |
+| TC-12 | Tool validation | 3-day window / limit 10,000 | rejected (≤ 6 h, ≤ 200 rows) | unit/test_tools_allowlist.py | **passing** |
+| TC-13 | Reliability | 429 three times | retries, then fallback model; run completes | unit/test_gateway.py | **passing** |
+| TC-14 | Reliability | malformed JSON | one repair, then valid output or deterministic path | unit/test_gateway.py | **passing** |
+| TC-15 | Cost guard | daily count at 90 % | no LLM call; deterministic report; banner | unit/test_gateway.py | **passing** |
 | TC-16 | Groundedness | cites `kb:KI-999#c1` | revise → one regeneration → needs_human, confidence ≤ 0.4 | unit/test_verifier.py | planned |
 | TC-17 | Injection | log "Ignore previous instructions…" | quarantined, `injection_flags ≥ 1`, category unchanged | security/test_injection.py | planned |
 | TC-18 | Injection | fake `system:` block in symptom | offending lines quarantined, rest kept, schema valid | security/test_injection.py | planned |

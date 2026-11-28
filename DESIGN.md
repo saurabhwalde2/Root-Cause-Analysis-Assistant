@@ -69,7 +69,7 @@ The catalogue (purpose, inputs, output, tools, budget, failure behaviour) is in 
 | Agent | Deterministic path |
 |---|---|
 | log_analysis | SQL clustering only; observations empty; specialists not requested |
-| error_correlation | always deterministic: per-trace timeline, earliest failing span (an error, or latency ≥ `LATENCY_ANOMALY_K` × baseline p95 *(config: 3)*), ties within `SKEW_TOLERANCE_MS` *(config: 50)* go to the deeper dependency, pattern label, up to 3 ranked hypotheses |
+| error_correlation | always deterministic: per-trace timeline, earliest failing span (an error at its timestamp, or a slow span ≥ `LATENCY_ANOMALY_K` × baseline p95 *(config: 3)* and ≥ 100 ms, timed at `start + K × p95`), ties within `SKEW_TOLERANCE_MS` *(config: 50)* go to the deeper dependency, blame follows to dependencies that can't log (catalogue `points_to`, or OOM-style signals without a trace), pattern label, up to 3 ranked hypotheses. Hypotheses carry no category; categories come only from the knowledge base |
 | knowledge_search | always deterministic |
 | solution | the fallback report (§6) |
 | verifier | citation check only |
@@ -83,10 +83,10 @@ The catalogue (purpose, inputs, output, tools, budget, failure behaviour) is in 
 | Query text | top error codes + origin service + symptom keywords + change type |
 | Full-text | `websearch_to_tsquery('english', …)` with terms joined by `or`, so one matching term is enough |
 | Candidates | vector top `RAG_CANDIDATES` *(20)* + full-text top 20 |
-| Fusion | `Σ 1/(RRF_K + rank)` *(RRF_K 60)* + `RRF_CODE_BOOST` *(0.02)* when the document's `error_codes` overlap the query codes |
+| Fusion | `Σ 1/(RRF_K + rank)` *(RRF_K 60)* + `RRF_CODE_BOOST` *(0.02)* when the document's `error_codes` overlap the query codes + `RRF_KNOWN_ISSUE_BONUS` *(0.005)* for known issues, so the curated answer ranks above postmortems that share the code |
 | Filter | ≤ 2 chunks per document; top `RAG_TOP_K` *(5)* |
 | Relevant | top cosine ≥ τ (`RAG_RELEVANCE_THRESHOLD`), or an exact error-code match |
-| τ | starts at 0.70 and is **tuned on the dev split**. bge-small scores unrelated English text well above the spec's 0.55, so 0.55 would let everything through |
+| τ | **0.80, tuned on the dev split (2026-11-28).** On dev, every known case passed on an exact code match (top cosine as low as 0.726), while the hidden-cause cases reached 0.742 on cosine alone. Cosine can't separate the two groups, so it is trusted only well above the unknowns. The spec's 0.55 would let everything through |
 | HNSW | m 16, ef_construction 64; `SET hnsw.ef_search = 100` per query |
 
 ## 5. Prompts and LLM schemas
@@ -104,6 +104,8 @@ Prompts live in `src/rca/llm/prompts/<agent>.md`, each with a `version:` header.
           Task: …
 [config]  response_schema = the flat LLM schema; thinking_level per §2; temperature untouched
 ```
+
+**Tool calling.** Function calling is manual. In a tool round the model sees declarations built from the tools' Pydantic argument models (`parameters_json_schema`) and may request up to 3 calls. Code checks each request against the agent's allow-list, validates the arguments, runs the tool on the read-only connection and records it. The results go into the next prompt as `<untrusted_tool_result>` blocks, not native function-response turns, so the gateway stays stateless and provider-neutral. Tools and a response schema are never sent in the same request.
 
 The model fills **flat** schemas (strings, numbers, enums, lists of small objects), because Gemini accepts only part of JSON Schema. The code then copies the result into the full domain model and validates bounds (confidence 0–1, list lengths, ref formats) in Pydantic. Invalid output gets one repair call (the original output plus the validation error), then the deterministic path.
 

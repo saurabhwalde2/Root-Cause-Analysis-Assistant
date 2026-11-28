@@ -1,6 +1,6 @@
 # Evaluation
 
-Status: metrics defined (Day 1). Results are added on Day 2 (retrieval, dev) and Day 4 (full system, test).
+Status: retrieval and the no-LLM baseline measured on dev (Day 2). Full-system results on the test split come on Day 4.
 
 ## Dataset and split
 
@@ -46,7 +46,26 @@ uv run rca-eval --split test --no-llm      # baseline
 
 ## Results
 
-*Pending.* Each run adds a row: date · commit · model · top-1 · top-3 · origin · abstention · R@5 · MRR · citation validity · p50/p95 · tokens.
+### Day 2: retrieval and deterministic baseline, dev split (no LLM)
+
+`uv run python -m rca.eval.retrieval_check --split dev`. Seed 42, medium scale, 15 dev incidents, no LLM calls.
+
+| Date | Change | Recall@5 | MRR | Origin | Baseline category | Top cosine: known min / unknown max |
+|---|---|---|---|---|---|---|
+| 2026-11-28 | τ = 0.70 (initial) | 0.96 | 0.96 | 15/15 | 13/15 | 0.726 / 0.742 |
+| 2026-11-28 | τ = 0.80 | 0.96 | 0.96 | 15/15 | 15/15 | 0.726 / 0.742 |
+| 2026-11-28 | + known-issue tie-break bonus 0.005 | 0.94 | 1.00 | 15/15 | 15/15 | 0.726 / 0.742 |
+
+What this says:
+- **Origin detection is solid on dev (15/15)**, including the cases built to fool it: a cache with no error of its own (latency rule), OOM-killed pods (blame-following), an external provider with no logs (catalogue `points_to`), and a hung worker pool (latency rule).
+- **τ** had to move from 0.70 to 0.80. At 0.70 the two dev "unknown" (deadlock) incidents passed the relevance gate on cosine alone (0.742) and the baseline answered DB_POOL_EXHAUSTION. Every known case passes on an exact code match, so cosine is only trusted above the unknowns.
+- **The known-issue bonus** puts the curated answer first (MRR 1.00) at the cost of one relevant postmortem falling out of the top 5 in one incident.
+- **Caveat:** the no-LLM baseline already scores 15/15 on dev categories. On clean synthetic data the knowledge base plus exact codes do most of the work, so the LLM's measurable contribution is expected mainly on the test split's ambiguous, noisy and unknown cases and in report quality (reasoning, alternatives, fix wording). The Day 4 report states this either way.
+- These are dev numbers and were used for tuning. They are not the reported results.
+
+### Full system, test split
+
+*Pending (Day 4).* Each run adds a row: date · commit · model · top-1 · top-3 · origin · abstention · R@5 · MRR · citation validity · p50/p95 · tokens.
 
 ## Error analysis
 

@@ -70,7 +70,7 @@ def hybrid_search(
     """Return up to `top_k` fused hits, at most `max_per_doc` chunks per document."""
     qvec = "[" + ",".join(f"{x:.7f}" for x in embedder.embed_query(query)) + "]"
     with conn.transaction():
-        conn.execute(f"SET LOCAL hnsw.ef_search = {int(params.ef_search)}")
+        conn.execute("SELECT set_config('hnsw.ef_search', %s, true)", (str(params.ef_search),))
         rows = conn.execute(
             _SQL,
             {

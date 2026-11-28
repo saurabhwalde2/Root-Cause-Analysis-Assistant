@@ -26,7 +26,8 @@ def main() -> None:
     with connect(settings, "app") as conn:
         cols = ("incident_id", "title", "symptom", "severity", "reported_at", "affected_services")
         rows = conn.execute(
-            f"SELECT {', '.join(cols)} FROM app.incidents ORDER BY reported_at"  # noqa: S608
+            "SELECT incident_id, title, symptom, severity, reported_at, affected_services "
+            "FROM app.incidents ORDER BY reported_at"
         ).fetchall()
     incidents = [dict(zip(cols, r, strict=True)) for r in rows]
     if args.incidents:
