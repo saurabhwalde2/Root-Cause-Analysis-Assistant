@@ -1,17 +1,24 @@
 """The LLM gateway: the only way agents talk to a model (RULES 4).
 
-Order of operations for every call:
-    mask (second layer) -> quarantine -> input-size check -> cache -> daily quota ->
-    rate limit -> request with retries inside the run deadline -> fallback model ->
-    schema validation -> one repair call -> record every physical request.
+Every call goes through these steps, in order:
+
+    1. mask PII (second layer) and quarantine instruction-like lines
+    2. check the prompt size locally (nothing is sent just to count tokens)
+    3. return a cached response if the exact same request was answered before
+    4. check the daily quota and wait for the rate limiter
+    5. send the request, retrying 429/5xx/timeouts with backoff while the run deadline allows
+    6. if the default model keeps failing, try the fallback model
+    7. validate the answer against the schema; if it is malformed, ask once for a repair
+
+Every physical request (including failed attempts and cache hits) is recorded in app.llm_calls.
 """
 
 import json
-import logging
 import random
 import time
 from collections.abc import Callable
-from typing import Any, Protocol, TypeVar
+from dataclasses import dataclass, replace
+from typing import Protocol, TypeVar
 
 from pydantic import BaseModel, ValidationError
 from tenacity import RetryCallState, Retrying, retry_if_exception_type
@@ -36,10 +43,11 @@ from rca.privacy.masking import mask_text
 from rca.schemas.llm import LLMResult, Thinking, Tier, ToolDecl, ToolRequest, Usage
 from rca.security.guards import quarantine_text
 
-log = logging.getLogger(__name__)
 T = TypeVar("T", bound=BaseModel)
 CHARS_PER_TOKEN = 3.5
 RETRYABLE = (LLMRateLimited, LLMTimeout, LLMServerError)
+MAX_ATTEMPTS_ON_RATE_LIMIT = 4  # first try + 3 retries
+MAX_ATTEMPTS_OTHERWISE = 3  # first try + 2 retries
 
 
 class LLMGateway(Protocol):
@@ -75,15 +83,44 @@ class LLMClient(Protocol):
 
 
 class CallStore(Protocol):
-    def record_llm_call(self, r: LLMCallRecord) -> None: ...
+    """Where the gateway records calls, counts today's quota and caches responses."""
+
+    def record_llm_call(self, record: LLMCallRecord) -> None: ...
     def requests_today(self, model: str) -> int: ...
     def cache_get(self, key: str) -> dict | None: ...
-    def cache_put(self, key: str, model: str, response: dict, tin: int, tout: int) -> None: ...
+    def cache_put(
+        self, key: str, model: str, response: dict, tokens_in: int, tokens_out: int
+    ) -> None: ...
+
+
+@dataclass(frozen=True)
+class _Request:
+    """Everything needed to send (or resend) one prompt."""
+
+    task: str
+    system: str
+    parts: list[str]
+    json_schema: dict | None
+    tools: list[ToolDecl] | None
+    thinking: str
+    deadline: float | None
+    run_id: str | None
+    agent: str | None
+
+    def record(self, model: str, attempt: int, wait_ms: int) -> LLMCallRecord:
+        return LLMCallRecord(
+            task=self.task,
+            model=model,
+            run_id=self.run_id,
+            agent_name=self.agent,
+            attempt=attempt,
+            wait_ms=wait_ms,
+        )
 
 
 def estimate_tokens(*texts: str) -> int:
-    """Local estimate (no API call, so nothing leaves the machine just to count)."""
-    return int(sum(len(t) for t in texts) / CHARS_PER_TOKEN) + 1
+    """Local token estimate (no API call, so nothing leaves the machine just to count)."""
+    return int(sum(len(text) for text in texts) / CHARS_PER_TOKEN) + 1
 
 
 class GeminiGateway:
@@ -97,20 +134,18 @@ class GeminiGateway:
         clock: Callable[[], float] = time.time,
     ) -> None:
         self._client = client
-        self._s = settings
+        self._settings = settings
         self._store = store
         self._secret = secret
-        self._sleep = sleep
+        self._sleep = sleep  # used only for retry backoff, so tests can skip the waiting
         self._clock = clock
-        rpm = settings.llm_rpm * settings.llm_rpm_target_fraction
-        self._buckets = {
-            m: TokenBucket(rpm)  # real time; `sleep` is only for retry backoff
-            for m in {
-                settings.llm_model_default,
-                settings.llm_model_fallback,
-                settings.llm_model_quality,
-            }
+        requests_per_minute = settings.llm_rpm * settings.llm_rpm_target_fraction
+        models = {
+            settings.llm_model_default,
+            settings.llm_model_fallback,
+            settings.llm_model_quality,
         }
+        self._rate_limiters = {model: TokenBucket(requests_per_minute) for model in models}
         self._quota = DailyQuota(
             settings.llm_rpd, settings.llm_rpd_stop_fraction, store.requests_today
         )
@@ -133,230 +168,224 @@ class GeminiGateway:
         max_calls: int = 2,
         prompt_version: str = "v1",
     ) -> LLMResult[T]:
-        parts = [self._prepare(p) for p in user_parts]
-        if estimate_tokens(system, *parts) > self._s.llm_max_input_tokens:
-            raise PromptTooLarge(f"{task}: prompt over {self._s.llm_max_input_tokens} tokens")
-        if self._s.llm_log_payloads:
-            self.payload_log.append("\n".join([system, *parts]))
-        model = self._s.llm_model_quality if tier == "quality" else self._s.llm_model_default
-        json_schema = None if tools else schema.model_json_schema()
-        ctx = {"task": task, "run_id": run_id, "agent_name": agent}
+        """Send one prompt and return a validated answer (or, with `tools`, tool requests).
 
+        `max_calls` is what this call may charge to the run budget: a repair needs 2.
+        """
+        parts = [self._sanitise(part) for part in user_parts]
+        if estimate_tokens(system, *parts) > self._settings.llm_max_input_tokens:
+            limit = self._settings.llm_max_input_tokens
+            raise PromptTooLarge(f"{task}: prompt over {limit} tokens")
+        if self._settings.llm_log_payloads:
+            self.payload_log.append("\n".join([system, *parts]))
+
+        request = _Request(
+            task=task,
+            system=system,
+            parts=parts,
+            json_schema=None if tools else schema.model_json_schema(),
+            tools=tools,
+            thinking=thinking,
+            deadline=deadline,
+            run_id=run_id,
+            agent=agent,
+        )
+        model = self._model_for(tier)
         key = cache_key(
             model=model,
             prompt_version=prompt_version,
             system=system,
             user_parts=parts,
-            schema=json_schema,
-            tools=[t.model_dump() for t in tools] if tools else None,
+            schema=request.json_schema,
+            tools=[tool.model_dump() for tool in tools] if tools else None,
             thinking=thinking,
         )
-        if self._s.llm_cache_enabled and (hit := self._store.cache_get(key)) is not None:
-            self._store.record_llm_call(LLMCallRecord(model=model, cached=True, **ctx))
-            raw = RawResponse(text=hit.get("text"), function_calls=hit.get("function_calls", []))
-            result = self._parse(raw, None, schema, tools, model)
+
+        cached = self._settings.llm_cache_enabled and self._store.cache_get(key)
+        if cached:
+            self._store.record_llm_call(LLMCallRecord(task, model, run_id, agent, cached=True))
+            response = RawResponse(
+                text=cached.get("text"), function_calls=cached.get("function_calls", [])
+            )
+            result = self._interpret(response, None, schema, request, model, max_calls=1)
             result.cached = True
-            result.calls = 1
             return result
 
-        raw, used_model, record = self._call_with_fallback(
-            model, system, parts, json_schema, thinking, tools, deadline, ctx
-        )
-        result = self._parse(
-            raw,
-            record,
-            schema,
-            tools,
-            used_model,
-            max_calls,
-            (system, parts, json_schema, thinking, deadline, ctx),
-        )
+        response, used_model, record = self._send_with_fallback(model, request)
+        result = self._interpret(response, record, schema, request, used_model, max_calls)
         result.used_fallback_model = used_model != model
-        if self._s.llm_cache_enabled and not result.repaired:
+        if self._settings.llm_cache_enabled and not result.repaired:
             self._store.cache_put(
                 key,
                 used_model,
-                {"text": raw.text, "function_calls": [list(c) for c in raw.function_calls]},
-                raw.tokens_in,
-                raw.tokens_out,
+                {
+                    "text": response.text,
+                    "function_calls": [list(call) for call in response.function_calls],
+                },
+                response.tokens_in,
+                response.tokens_out,
             )
         return result
 
-    # ------------------------------------------------------------------ internals
-    def _prepare(self, part: str) -> str:
+    # ------------------------------------------------------------------ sending
+    def _model_for(self, tier: Tier) -> str:
+        if tier == "quality":
+            return self._settings.llm_model_quality
+        return self._settings.llm_model_default
+
+    def _sanitise(self, part: str) -> str:
         masked, _ = mask_text(part, self._secret)
         clean, _ = quarantine_text(masked)
         return clean
 
-    def _call_with_fallback(
-        self,
-        model: str,
-        system: str,
-        parts: list[str],
-        schema: dict | None,
-        thinking: str,
-        tools: list[ToolDecl] | None,
-        deadline: float | None,
-        ctx: dict,
+    def _send_with_fallback(
+        self, model: str, request: _Request
     ) -> tuple[RawResponse, str, LLMCallRecord]:
-        candidates = list(dict.fromkeys([model, self._s.llm_model_fallback]))
-        errors: list[str] = []
-        quota_hits = 0
+        """Try the requested model, then the fallback model; return (response, model, record)."""
+        candidates = list(dict.fromkeys([model, self._settings.llm_model_fallback]))
+        problems: list[str] = []
+        quota_exhausted = 0
         for candidate in candidates:
             try:
                 self._quota.check(candidate)
-                raw, record = self._call(
-                    candidate, system, parts, schema, thinking, tools, deadline, ctx
-                )
-                return raw, candidate, record
-            except RETRYABLE as exc:  # retries exhausted on this model; try the fallback
-                errors.append(f"{candidate}: {type(exc).__name__}")
+                response, record = self._send(candidate, request)
+                return response, candidate, record
+            except RETRYABLE as exc:  # retries used up on this model; try the next one
+                problems.append(f"{candidate}: {type(exc).__name__}")
             except QuotaExhausted as exc:
-                quota_hits += 1
-                errors.append(str(exc))
-            except LLMRequestRejected as exc:  # bad key / bad request: a fallback won't help
+                quota_exhausted += 1
+                problems.append(str(exc))
+            except LLMRequestRejected as exc:  # bad key or bad request: another model won't help
                 raise LLMUnavailable(str(exc)) from None
-        if quota_hits == len(candidates):
-            raise QuotaExhausted("; ".join(errors))
-        raise LLMUnavailable("; ".join(errors))
+        if quota_exhausted == len(candidates):
+            raise QuotaExhausted("; ".join(problems))
+        raise LLMUnavailable("; ".join(problems))
 
-    def _call(
-        self,
-        model: str,
-        system: str,
-        parts: list[str],
-        schema: dict | None,
-        thinking: str,
-        tools: list[ToolDecl] | None,
-        deadline: float | None,
-        ctx: dict,
-    ) -> tuple[RawResponse, LLMCallRecord]:
+    def _send(self, model: str, request: _Request) -> tuple[RawResponse, LLMCallRecord]:
         """One logical call: physical attempts with backoff until success, limit or deadline."""
 
-        def stop(state: RetryCallState) -> bool:
-            exc = state.outcome.exception() if state.outcome else None
-            limit = 4 if isinstance(exc, LLMRateLimited) else 3
-            return state.attempt_number >= limit or not self._time_left(deadline)
+        def should_stop(state: RetryCallState) -> bool:
+            error = state.outcome.exception() if state.outcome else None
+            if isinstance(error, LLMRateLimited):
+                limit = MAX_ATTEMPTS_ON_RATE_LIMIT
+            else:
+                limit = MAX_ATTEMPTS_OTHERWISE
+            return state.attempt_number >= limit or not self._time_left(request.deadline)
 
-        def wait(state: RetryCallState) -> float:
-            exc = state.outcome.exception() if state.outcome else None
-            if isinstance(exc, LLMRateLimited) and exc.retry_after_s:
-                return exc.retry_after_s
+        def backoff_seconds(state: RetryCallState) -> float:
+            error = state.outcome.exception() if state.outcome else None
+            if isinstance(error, LLMRateLimited) and error.retry_after_s:
+                return error.retry_after_s
             return 2**state.attempt_number + random.uniform(0, 1)  # noqa: S311 (jitter)
 
-        for attempt in Retrying(
-            stop=stop,
-            wait=wait,
-            reraise=True,
-            sleep=self._sleep,
+        retrying = Retrying(
+            stop=should_stop,
+            wait=backoff_seconds,
             retry=retry_if_exception_type(RETRYABLE),
-        ):
+            sleep=self._sleep,
+            reraise=True,
+        )
+        for attempt in retrying:
             with attempt:
-                if not self._time_left(deadline):
-                    raise DeadlineExceeded(f"{ctx['task']}: run deadline too close")
-                record = LLMCallRecord(
-                    model=model,
-                    attempt=attempt.retry_state.attempt_number,
-                    wait_ms=self._buckets[model].acquire(),
-                    **ctx,
-                )
+                if not self._time_left(request.deadline):
+                    raise DeadlineExceeded(f"{request.task}: run deadline too close")
+                wait_ms = self._rate_limiters[model].acquire()
+                record = request.record(model, attempt.retry_state.attempt_number, wait_ms)
                 try:
-                    raw = self._client.generate(
+                    response = self._client.generate(
                         model=model,
-                        system=system,
-                        contents=parts,
-                        schema=schema,
-                        thinking=thinking,
-                        tools=tools,
+                        system=request.system,
+                        contents=request.parts,
+                        schema=request.json_schema,
+                        thinking=request.thinking,
+                        tools=request.tools,
                     )
                 except Exception as exc:  # record the failed attempt, then let tenacity decide
                     record.error = type(exc).__name__
                     self._store.record_llm_call(record)
                     raise
-                record.tokens_in, record.tokens_out = raw.tokens_in, raw.tokens_out
-                record.tokens_thinking, record.latency_ms = raw.tokens_thinking, raw.latency_ms
-                return raw, record
-        raise LLMUnavailable("unreachable")  # pragma: no cover
+                record.tokens_in, record.tokens_out = response.tokens_in, response.tokens_out
+                record.tokens_thinking = response.tokens_thinking
+                record.latency_ms = response.latency_ms
+                return response, record
+        raise LLMUnavailable("retry loop ended without a result")  # pragma: no cover
 
     def _time_left(self, deadline: float | None) -> bool:
-        return deadline is None or deadline - self._clock() >= self._s.llm_timeout_s
+        """True if at least one more full request fits before the run deadline."""
+        return deadline is None or deadline - self._clock() >= self._settings.llm_timeout_s
 
-    def _parse(
+    # ------------------------------------------------------------------ answers
+    def _interpret(
         self,
-        raw: RawResponse,
+        response: RawResponse,
         record: LLMCallRecord | None,
         schema: type[T],
-        tools: list[ToolDecl] | None,
+        request: _Request,
         model: str,
-        max_calls: int = 1,
-        retry: tuple | None = None,
+        max_calls: int,
     ) -> LLMResult[T]:
+        """Turn a raw response into tool requests or a validated object (repairing once)."""
         usage = Usage(
-            tokens_in=raw.tokens_in, tokens_out=raw.tokens_out, tokens_thinking=raw.tokens_thinking
+            tokens_in=response.tokens_in,
+            tokens_out=response.tokens_out,
+            tokens_thinking=response.tokens_thinking,
         )
-        if tools:
-            reqs = [ToolRequest(name=n, args=a) for n, a in raw.function_calls]
-            self._finish(record, valid=True)
-            return LLMResult[schema](tool_requests=reqs, usage=usage, model=model, calls=1)
+        if request.tools:
+            requests = [ToolRequest(name=name, args=args) for name, args in response.function_calls]
+            self._record_outcome(record, valid=True)
+            return LLMResult[schema](tool_requests=requests, usage=usage, model=model, calls=1)
         try:
-            data = schema.model_validate_json(raw.text or "")
-        except ValidationError as exc:
-            self._finish(record, valid=False)
-            if retry is None or max_calls < 2:
-                raise LLMBadOutput(_short(exc)) from None
-            return self._repair(raw, exc, schema, model, usage, retry)
-        self._finish(record, valid=True)
+            data = schema.model_validate_json(response.text or "")
+        except ValidationError as error:
+            self._record_outcome(record, valid=False)
+            if record is None or max_calls < 2:
+                raise LLMBadOutput(_summarise(error)) from None
+            return self._repair(response, error, schema, request, model, usage)
+        self._record_outcome(record, valid=True)
         return LLMResult[schema](data=data, usage=usage, model=model, calls=1)
 
-    def _finish(self, record: LLMCallRecord | None, valid: bool, repaired: bool = False) -> None:
+    def _repair(
+        self,
+        response: RawResponse,
+        error: ValidationError,
+        schema: type[T],
+        request: _Request,
+        model: str,
+        first_usage: Usage,
+    ) -> LLMResult[T]:
+        """Show the model its malformed answer and the validation errors; accept one fix."""
+        instruction = (
+            "Your previous answer did not match the required JSON schema.\n"
+            f"Validation errors: {_summarise(error)}\n"
+            f"Previous answer:\n{(response.text or '')[:3000]}\n"
+            "Return only the corrected JSON."
+        )
+        repair_request = replace(
+            request, task=f"{request.task}.repair", parts=[*request.parts, instruction]
+        )
+        repair_response, record = self._send(model, repair_request)
+        try:
+            data = schema.model_validate_json(repair_response.text or "")
+        except ValidationError as second_error:
+            self._record_outcome(record, valid=False, repaired=True)
+            raise LLMBadOutput(_summarise(second_error)) from None
+        self._record_outcome(record, valid=True, repaired=True)
+        total = Usage(
+            tokens_in=first_usage.tokens_in + repair_response.tokens_in,
+            tokens_out=first_usage.tokens_out + repair_response.tokens_out,
+            tokens_thinking=first_usage.tokens_thinking + repair_response.tokens_thinking,
+        )
+        return LLMResult[schema](data=data, usage=total, model=model, calls=2, repaired=True)
+
+    def _record_outcome(
+        self, record: LLMCallRecord | None, valid: bool, repaired: bool = False
+    ) -> None:
         if record is not None:
             record.valid_first_try, record.repaired = valid, repaired
             self._store.record_llm_call(record)
 
-    def _repair(
-        self,
-        raw: RawResponse,
-        exc: ValidationError,
-        schema: type[T],
-        model: str,
-        usage: Usage,
-        retry: tuple,
-    ) -> LLMResult[T]:
-        system, parts, json_schema, thinking, deadline, ctx = retry
-        fix = (
-            "Your previous answer did not match the required JSON schema.\n"
-            f"Validation errors: {_short(exc)}\n"
-            f"Previous answer:\n{(raw.text or '')[:3000]}\n"
-            "Return only the corrected JSON."
-        )
-        ctx = {**ctx, "task": f"{ctx['task']}.repair"}
-        raw2, record = self._call(
-            model, system, [*parts, fix], json_schema, thinking, None, deadline, ctx
-        )
-        try:
-            data = schema.model_validate_json(raw2.text or "")
-        except ValidationError as exc2:
-            self._finish(record, valid=False, repaired=True)
-            raise LLMBadOutput(_short(exc2)) from None
-        self._finish(record, valid=True, repaired=True)
-        total = Usage(
-            tokens_in=usage.tokens_in + raw2.tokens_in,
-            tokens_out=usage.tokens_out + raw2.tokens_out,
-            tokens_thinking=usage.tokens_thinking + raw2.tokens_thinking,
-        )
-        return LLMResult[schema](data=data, usage=total, model=model, calls=2, repaired=True)
 
-
-def _short(exc: ValidationError) -> str:
-    return json.dumps([{"loc": e["loc"], "msg": e["msg"]} for e in exc.errors()[:6]], default=str)
-
-
-def describe(result: LLMResult[Any]) -> dict[str, Any]:
-    """Small summary for step logs."""
-    return {
-        "model": result.model,
-        "cached": result.cached,
-        "calls": result.calls,
-        "repaired": result.repaired,
-        "fallback": result.used_fallback_model,
-    }
+def _summarise(error: ValidationError) -> str:
+    """The first few validation errors, compactly, for the repair prompt and error messages."""
+    problems = [{"loc": item["loc"], "msg": item["msg"]} for item in error.errors()[:6]]
+    return json.dumps(problems, default=str)
