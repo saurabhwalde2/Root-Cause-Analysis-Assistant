@@ -51,8 +51,12 @@ def build_query(
     codes = codes[:MAX_CODES]
 
     words = [origin.value if origin else ""]
-    if origin_clusters:
-        words.append(quarantine_text(origin_clusters[0].sample_message)[0][:160])
+    if origin_clusters:  # prefer the message behind the origin's code over, say, a retry note
+        sample = next(
+            (cluster for cluster in origin_clusters if cluster.error_code == origin_code),
+            origin_clusters[0],
+        )
+        words.append(quarantine_text(sample.sample_message)[0][:160])
     if change and change.top and change.top.relevance == "high":
         words.append(f"after {change.top.change_type}")
     words.append(incident.title)

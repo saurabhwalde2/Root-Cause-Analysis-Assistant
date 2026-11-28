@@ -169,13 +169,19 @@ class Repository:
         deterministic: bool,
         error: str | None = None,
     ) -> None:
-        """Close a run: status, wall-clock latency and the totals from app.llm_calls."""
+        """Close a run, or pause it for review: status, latency and totals from app.llm_calls.
+
+        Latency is set the first time only, so a reviewed run reports how long the analysis
+        took, not how long the reviewer took to answer.
+        """
         self._exec(
             """
             UPDATE app.analysis_runs r SET
               status = %(status)s, error = COALESCE(%(error)s, r.error),
               finished_at = now(),
-              latency_ms = (extract(epoch FROM now() - r.started_at) * 1000)::int,
+              latency_ms = COALESCE(
+                r.latency_ms, (extract(epoch FROM now() - r.started_at) * 1000)::int
+              ),
               used_fallback = totals.used_fallback, deterministic = %(deterministic)s,
               llm_calls = totals.calls, tokens_in = totals.tokens_in,
               tokens_out = totals.tokens_out, tokens_thinking = totals.tokens_thinking,
@@ -284,10 +290,11 @@ class Repository:
     def get_run(self, run_id: str) -> dict | None:
         """A run with its steps, report and reviews: everything the UI shows for one analysis."""
         runs = self._dicts(
-            "SELECT run_id::text AS run_id, incident_id, run_mode, status, model_name, "
+            "SELECT r.run_id::text AS run_id, incident_id, run_mode, status, model_name, "
             "started_at, finished_at, llm_calls, tokens_in, tokens_out, tokens_thinking, "
-            "rate_limit_wait_ms, latency_ms, used_fallback, deterministic, error "
-            "FROM app.analysis_runs WHERE run_id = %s",
+            "rate_limit_wait_ms, latency_ms, used_fallback, deterministic, error, "
+            "(SELECT count(*) FROM app.llm_calls c WHERE c.run_id = r.run_id AND c.cached) "
+            "AS cache_hits FROM app.analysis_runs r WHERE r.run_id = %s",
             (run_id,),
         )
         if not runs:

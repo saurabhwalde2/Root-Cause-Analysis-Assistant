@@ -137,11 +137,11 @@ def trace_table(run: dict) -> None:
         {
             "agent": step["agent"],
             "status": step["status"],
+            "why it ran": step["reason"] or "",
             "ms": step["duration_ms"],
             "LLM calls": step["llm_calls"],
             "tool calls": step["tool_calls"],
             "refused": step["refused_tools"],
-            "why it ran": step["reason"] or "",
             "notes": step["error"] or "",
         }
         for step in run["steps"]
@@ -249,6 +249,8 @@ def evidence(run: dict) -> None:
 def review_form(run: dict) -> None:
     pending = run["status"] == "awaiting_review"
     st.subheader("Review" + (" (required)" if pending else ""))
+    if pending and run.get("review_reasons"):
+        st.text("Why: " + "; ".join(run["review_reasons"]))
     for past in run["reviews"]:
         line = f"{past['decision']} by {past['reviewer']} at {ist(past['reviewed_at'])}"
         if past["decision"] == "corrected":
@@ -304,9 +306,12 @@ def follow(run_id: str) -> dict | None:
 
 def run_view(run: dict) -> None:
     st.divider()
+    calls = f"{run['llm_calls']} LLM calls"
+    if run.get("cache_hits"):
+        calls += f" ({run['cache_hits']} from cache)"
     st.caption(
         f"Run {run['run_id']} · {run['status']} · "
-        f"{(run['latency_ms'] or 0) / 1000:.1f} s · {run['llm_calls']} LLM calls · "
+        f"{(run['latency_ms'] or 0) / 1000:.1f} s · {calls} · "
         f"{run['tokens_in'] + run['tokens_out']} tokens"
     )
     warnings(run)

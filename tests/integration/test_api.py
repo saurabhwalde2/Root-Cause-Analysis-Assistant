@@ -52,6 +52,8 @@ def test_analyze_returns_202_and_the_run_ends_awaiting_review(client) -> None:
     run = wait_for(client, r.json()["run_id"])
     # deterministic reports are capped at 0.4 confidence, so every one asks for review
     assert run["status"] == "awaiting_review"
+    assert run["latency_ms"] > 0  # totals are recorded when the run pauses, not only at the end
+    assert any(reason.startswith("confidence") for reason in run["review_reasons"])
     agents = [s["agent"] for s in run["steps"]]
     assert agents[:3] == ["intake_guard", "log_analysis", "error_correlation"]
     assert "solution" in agents and "verifier" in agents
@@ -60,9 +62,12 @@ def test_analyze_returns_202_and_the_run_ends_awaiting_review(client) -> None:
 def test_review_flow_approve_then_correct(client) -> None:  # TC-22
     incident = client.get("/incidents").json()[1]["incident_id"]
     run_id = client.post("/analyze", json={"incident_id": incident}).json()["run_id"]
-    assert wait_for(client, run_id)["status"] == "awaiting_review"
+    paused = wait_for(client, run_id)
+    assert paused["status"] == "awaiting_review"
     approved = client.post(f"/runs/{run_id}/review", json={"decision": "approved"}).json()
     assert approved["status"] == "completed" and len(approved["reviews"]) == 1
+    assert approved["latency_ms"] == paused["latency_ms"]  # the reviewer's time is not counted
+    assert approved["review_reasons"] == []
     assert approved["report"] is not None
     corrected = client.post(
         f"/runs/{run_id}/review",

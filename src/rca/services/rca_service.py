@@ -94,8 +94,14 @@ class RCAService:
             log.exception("run %s crashed", run_id)
             self._fail(run_id, f"unexpected error: {type(exc).__name__}")
             return
-        if "__interrupt__" in result:
-            self.deps.repo.set_status(run_id, "awaiting_review")
+        if "__interrupt__" in result:  # paused for review: record the analysis totals now
+            report = result.get("report")
+            self.deps.repo.finish_run(
+                run_id,
+                "awaiting_review",
+                self.deps.settings.llm_model_fallback,
+                deterministic=bool(report and report.deterministic),
+            )
 
     def _fail(self, run_id: str, reason: str) -> None:
         self.deps.repo.finish_run(
@@ -107,9 +113,15 @@ class RCAService:
         )
 
     def get_run(self, run_id: str) -> dict:
+        """The stored run; a paused run also carries why it needs a human review."""
         run = self.deps.repo.get_run(run_id)
         if run is None:
             raise NotFound(f"run {run_id} not found")
+        run["review_reasons"] = []
+        if run["status"] == "awaiting_review":
+            snapshot = self.graph.get_state(run_config(run_id))
+            for pending in snapshot.interrupts:
+                run["review_reasons"] += pending.value.get("reasons", [])
         return run
 
     def review(self, run_id: str, review: HumanReview) -> dict:

@@ -176,6 +176,22 @@ def test_query_puts_origin_code_first() -> None:
     assert text.startswith("PAY-4012") and "payment-service" in text
 
 
+def test_query_uses_the_message_behind_the_origin_code() -> None:
+    noisy = SUMMARY.model_copy(
+        update={
+            "clusters": [
+                cluster(
+                    "payment-service", None, 4, "retry succeeded after 1 attempt", "WARN", offset=-5
+                ),
+                *SUMMARY.clusters,
+            ]
+        }
+    )
+    findings = log_analysis.run(INC, make_ctx(FakeTools({"get_error_summary": noisy})))
+    text, _, _ = knowledge_search.build_query(INC, findings, CORR)
+    assert "Timeout acquiring DB connection" in text and "retry succeeded" not in text
+
+
 def test_relevance_needs_code_match_or_high_cosine() -> None:
     tools = FakeTools({"search_kb": [hit("KI-007", "DB_POOL_EXHAUSTION", True)]})
     k = knowledge_search.run(INC, FINDINGS, CORR, make_ctx(tools))

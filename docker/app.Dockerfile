@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
-# One image for api, ui, seed and test (different commands).
-FROM python:3.12-slim
+# One image for api, ui and seed (different commands), plus a `test` stage with the dev tools.
+FROM python:3.12-slim AS runtime
 
 COPY --from=ghcr.io/astral-sh/uv:0.11.8 /uv /uvx /bin/
 
@@ -33,3 +33,11 @@ USER app
 
 EXPOSE 8000
 CMD ["uvicorn", "rca.api.main:app", "--host", "0.0.0.0", "--port", "8000"]
+
+# docker compose --profile test run --rm test
+# The runtime image plus pytest and Ruff. tests/, scripts/ and config/ are mounted read-only.
+FROM runtime AS test
+USER root
+RUN --mount=type=cache,target=/root/.cache/uv uv sync --locked --no-editable
+USER app
+CMD ["pytest", "-q", "-p", "no:cacheprovider"]

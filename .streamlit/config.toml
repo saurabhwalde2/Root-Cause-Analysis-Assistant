@@ -1,0 +1,10 @@
+# Used when the UI runs on the host (uv run streamlit run src/rca/ui/streamlit_app.py).
+# The Docker ui service passes the same options on its command line.
+[server]
+headless = true
+
+[browser]
+gatherUsageStats = false
+
+[client]
+toolbarMode = "minimal"
