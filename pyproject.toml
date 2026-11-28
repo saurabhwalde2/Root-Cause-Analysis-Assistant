@@ -24,6 +24,7 @@ dependencies = [
 [project.scripts]
 rca-gen = "rca.data_gen.cli:main"
 rca-seed = "rca.data_gen.seed:main"
+rca-eval = "rca.eval.run_eval:main"
 
 [dependency-groups]
 dev = [

@@ -1,0 +1,250 @@
+"""Evaluation harness: run a split through the real service and score it against the labels.
+
+    uv run rca-eval --split dev --limit 3        # smoke
+    uv run rca-eval --split dev                  # tuning
+    uv run rca-eval --split test                 # once, after freezing (clean commit only)
+    uv run rca-eval --split test --no-llm        # the deterministic baseline
+
+Incidents run one at a time through `RCAService` (the same path as the API), in run mode
+`eval`. A run that pauses for review is scored first, then approved automatically, recorded as
+reviewer "rca-eval". Results go to eval.results and to reports/eval_<run id>.md / .csv.
+
+This package is the only code that reads the eval schema, and it does so as rca_eval.
+"""
+
+import argparse
+import math
+import shutil
+import subprocess  # noqa: S404 - only to read the git commit for the report
+import sys
+from datetime import UTC, datetime
+from pathlib import Path
+
+from psycopg.rows import dict_row
+
+from rca.config import Settings, get_settings
+from rca.db.pool import connect
+from rca.eval.report import EvalMeta, write_report
+from rca.eval.scoring import IncidentResult, score_run
+from rca.orchestration.graph import make_checkpointer
+from rca.schemas.state import HumanReview
+from rca.services.deps import build_deps
+from rca.services.rca_service import RCAService
+
+REPORTS_DIR = Path("reports")
+REVIEWER = "rca-eval"
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(prog="rca-eval", description=__doc__.split("\n")[0])
+    parser.add_argument("--split", choices=("dev", "test"), required=True)
+    parser.add_argument("--limit", type=int, default=0, help="only the first N incidents")
+    parser.add_argument("--no-llm", action="store_true", help="the deterministic baseline")
+    parser.add_argument(
+        "--allow-rerun", action="store_true", help="run the test split again with the LLM"
+    )
+    args = parser.parse_args(argv)
+    settings = get_settings()
+    use_llm = not args.no_llm
+
+    commit = _commit()
+    if args.split == "test" and use_llm:
+        _guard_test_run(settings, commit, args.allow_rerun)
+
+    labels, incidents = _load_split(settings, args.split)
+    if args.limit:
+        incidents = incidents[: args.limit]
+    started = datetime.now(UTC)
+    mode = "LLM" if use_llm else "no-LLM baseline"
+    eval_run_id = f"{args.split}-{started:%Y%m%dT%H%M%SZ}-{'llm' if use_llm else 'nollm'}"
+    print(f"{eval_run_id}: {len(incidents)} incidents, {mode}, commit {commit}")
+
+    results, run_ids, stopped = _run_all(settings, incidents, labels, use_llm)
+    sent, first_try, repaired = _llm_call_stats(settings, run_ids)
+    meta = EvalMeta(
+        eval_run_id=eval_run_id,
+        split=args.split,
+        mode=mode,
+        started_at=f"{started:%Y-%m-%d %H:%M} UTC",
+        commit=commit,
+        models=f"{settings.llm_model_default} (fallback {settings.llm_model_fallback})"
+        if use_llm
+        else "none",
+        settings=_settings_snapshot(settings),
+        llm_calls_sent=sent,
+        valid_first_try=first_try,
+        repaired=repaired,
+        stopped_early=stopped,
+    )
+    _store_results(settings, eval_run_id, results)
+    path = write_report(results, meta, REPORTS_DIR)
+    top1 = [result.top1 for result in results if result.difficulty != "unknown"]
+    print(f"top-1 {sum(top1)}/{len(top1)} (excluding unknown) · report: {path}")
+
+
+# --------------------------------------------------------------------------- running
+def _run_all(
+    settings: Settings, incidents: list[dict], labels: dict[str, dict], use_llm: bool
+) -> tuple[list[IncidentResult], list[str], str | None]:
+    """Run each incident in turn; stop early (keeping what ran) if the daily quota runs low."""
+    results: list[IncidentResult] = []
+    run_ids: list[str] = []
+    stopped = None
+    with build_deps(settings, use_llm=use_llm) as deps:
+        checkpoint_pool, saver = make_checkpointer(settings)
+        service = RCAService(deps, saver, workers=1, default_run_mode="eval")
+        try:
+            for number, incident in enumerate(incidents, start=1):
+                if use_llm and _requests_left(service) < settings.llm_max_calls_per_run:
+                    stopped = f"daily LLM quota nearly used up after {number - 1} incidents"
+                    break
+                run_id = service.start_run(incident["incident_id"], wait=True)
+                run = service.get_run(run_id)
+                result = score_run(run, labels[incident["incident_id"]])
+                results.append(result)
+                run_ids.append(run_id)
+                if run["status"] == "awaiting_review":
+                    service.review(run_id, _auto_approval())
+                print(
+                    f"  {number:2}/{len(incidents)} {result.incident_id} {result.difficulty:9} "
+                    f"{result.predicted_category:20} {'ok ' if result.top1 else 'MISS'} "
+                    f"origin {'ok' if result.origin_correct else 'MISS'} "
+                    f"{result.latency_ms / 1000:5.1f} s",
+                    flush=True,
+                )
+        finally:
+            service.shutdown()
+            checkpoint_pool.close()
+    return results, run_ids, stopped
+
+
+def _requests_left(service: RCAService) -> int:
+    return min(service.quota()["left"].values(), default=0)
+
+
+def _auto_approval() -> HumanReview:
+    return HumanReview(
+        decision="approved",
+        reviewer=REVIEWER,
+        comments="Approved automatically by the evaluation harness; scored before approval.",
+    )
+
+
+# --------------------------------------------------------------------------- eval schema
+def _load_split(settings: Settings, split: str) -> tuple[dict[str, dict], list[dict]]:
+    """Labels for the split, and its incidents in reported order (as rca_eval)."""
+    with connect(settings, "eval") as conn, conn.cursor(row_factory=dict_row) as cursor:
+        labels = {
+            row["incident_id"]: row
+            for row in cursor.execute(
+                "SELECT incident_id, difficulty, root_cause_category, acceptable_categories, "
+                "origin_service, key_fix_actions, relevant_doc_ids FROM eval.ground_truth "
+                "WHERE split = %s",
+                (split,),
+            ).fetchall()
+        }
+        incidents = cursor.execute(
+            "SELECT incident_id FROM app.incidents WHERE incident_id = ANY(%s) "
+            "ORDER BY reported_at",
+            (list(labels),),
+        ).fetchall()
+    return labels, incidents
+
+
+def _store_results(settings: Settings, eval_run_id: str, results: list[IncidentResult]) -> None:
+    rows = [
+        (
+            eval_run_id,
+            result.incident_id,
+            result.run_id,
+            result.top1,
+            result.top3,
+            result.origin_correct,
+            result.abstained,
+            _finite(result.recall_at_5),
+            _finite(result.reciprocal_rank),
+            _finite(result.citation_validity),
+            _finite(result.fix_coverage),
+            result.latency_ms,
+            result.llm_calls,
+            result.tokens,
+        )
+        for result in results
+    ]
+    with connect(settings, "eval", autocommit=True) as conn, conn.cursor() as cursor:
+        cursor.executemany(
+            "INSERT INTO eval.results (eval_run_id, incident_id, run_id, top1_correct, "
+            "top3_correct, origin_correct, abstained, recall_at_5, mrr, citation_valid_rate, "
+            "fix_coverage, latency_ms, llm_calls, tokens) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+            rows,
+        )
+
+
+def _llm_call_stats(settings: Settings, run_ids: list[str]) -> tuple[int, int, int]:
+    """Requests sent to the model in these runs: (all, valid first try, valid after repair)."""
+    if not run_ids:
+        return 0, 0, 0
+    with connect(settings, "eval") as conn:
+        row = conn.execute(
+            "SELECT count(*), count(*) FILTER (WHERE valid_first_try), "
+            "count(*) FILTER (WHERE repaired AND error IS NULL) FROM app.llm_calls "
+            "WHERE run_id = ANY(%s::uuid[]) AND NOT cached AND valid_first_try IS NOT NULL",
+            (run_ids,),
+        ).fetchone()
+    return row[0], row[1], row[2]
+
+
+def _guard_test_run(settings: Settings, commit: str, allow_rerun: bool) -> None:
+    """The test split runs once, from a clean commit. Refuse otherwise."""
+    if commit.endswith("+dirty") or commit == "unknown":
+        sys.exit("rca-eval: the test split needs a clean, committed tree (freeze first)")
+    with connect(settings, "eval") as conn:
+        earlier = conn.execute(
+            "SELECT DISTINCT eval_run_id FROM eval.results WHERE eval_run_id LIKE 'test-%-llm'"
+        ).fetchall()
+    if earlier and not allow_rerun:
+        names = ", ".join(row[0] for row in earlier)
+        sys.exit(f"rca-eval: the test split already ran ({names}); pass --allow-rerun to repeat")
+
+
+# --------------------------------------------------------------------------- report details
+def _settings_snapshot(settings: Settings) -> dict[str, object]:
+    return {
+        "tau": settings.rag_relevance_threshold,
+        "rrf_k": settings.rrf_k,
+        "top_k": settings.rag_top_k,
+        "code_boost": settings.rrf_code_boost,
+        "review_confidence": settings.review_confidence,
+        "max_calls": settings.llm_max_calls_per_run,
+        "thinking": "solution medium, others low",
+        "cache": settings.llm_cache_enabled,
+    }
+
+
+def _commit() -> str:
+    """The short commit hash, with "+dirty" for uncommitted changes; "unknown" without git."""
+    git = shutil.which("git")
+    if git is None:  # e.g. inside the Docker image
+        return "unknown"
+    try:
+        head = subprocess.run(  # noqa: S603 - fixed arguments, no user input
+            [git, "rev-parse", "--short", "HEAD"], capture_output=True, text=True, check=True
+        ).stdout.strip()
+        dirty = subprocess.run(  # noqa: S603 - fixed arguments, no user input
+            [git, "status", "--porcelain", "--untracked-files=no"],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+    except (OSError, subprocess.CalledProcessError):
+        return "unknown"
+    return f"{head}+dirty" if dirty else head
+
+
+def _finite(value: float) -> float | None:
+    return None if math.isnan(value) else value  # NaN is stored as NULL
+
+
+if __name__ == "__main__":
+    main()
