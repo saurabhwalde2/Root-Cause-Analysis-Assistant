@@ -1,5 +1,6 @@
 """Test doubles: a scripted model client, an in-memory call store, and a fake gateway for agents."""
 
+import json
 from collections.abc import Callable
 from typing import Any
 
@@ -27,14 +28,9 @@ class ScriptedClient:
 
 
 def ok(payload: dict | BaseModel, tokens: int = 100) -> RawResponse:
-    data = payload.model_dump_json() if isinstance(payload, BaseModel) else _json(payload)
-    return RawResponse(text=data, tokens_in=tokens, tokens_out=20)
-
-
-def _json(d: dict) -> str:
-    import json
-
-    return json.dumps(d)
+    """A successful model response carrying `payload` as its JSON text."""
+    text = payload.model_dump_json() if isinstance(payload, BaseModel) else json.dumps(payload)
+    return RawResponse(text=text, tokens_in=tokens, tokens_out=20)
 
 
 class MemoryStore:
@@ -45,20 +41,25 @@ class MemoryStore:
         self.cache: dict[str, dict] = {}
         self.used_today = used_today
 
-    def record_llm_call(self, r: LLMCallRecord) -> None:
-        self.records.append(r)
+    def record_llm_call(self, record: LLMCallRecord) -> None:
+        self.records.append(record)
 
     def requests_today(self, model: str) -> int:
-        return self.used_today + sum(1 for r in self.records if not r.cached and r.model == model)
+        sent = sum(1 for record in self.records if not record.cached and record.model == model)
+        return self.used_today + sent
 
     def cache_get(self, key: str) -> dict | None:
         return self.cache.get(key)
 
-    def cache_put(self, key: str, model: str, response: dict, tin: int, tout: int) -> None:
+    def cache_put(
+        self, key: str, model: str, response: dict, tokens_in: int, tokens_out: int
+    ) -> None:
         self.cache[key] = response
 
 
 class NullRecorder:
+    """Collects tool-call records in memory instead of writing app.tool_calls rows."""
+
     def __init__(self) -> None:
         self.tool_calls: list[tuple] = []
 

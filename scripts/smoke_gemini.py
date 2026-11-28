@@ -35,7 +35,7 @@ def main() -> None:
     print(f"model: {model}")
 
     # 1. structured output
-    resp = client.models.generate_content(
+    response = client.models.generate_content(
         model=model,
         contents="payment-service logs PAY-4012 'Timeout acquiring DB connection'. Summarise.",
         config=types.GenerateContentConfig(
@@ -44,8 +44,8 @@ def main() -> None:
             thinking_config=types.ThinkingConfig(thinking_level=types.ThinkingLevel.LOW),
         ),
     )
-    print("1 structured:", resp.parsed)
-    print("  usage fields:", resp.usage_metadata)
+    print("1 structured:", response.parsed)
+    print("  usage fields:", response.usage_metadata)
 
     # 2. manual function calling
     tools_cfg = types.GenerateContentConfig(
@@ -53,16 +53,16 @@ def main() -> None:
         automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
         thinking_config=types.ThinkingConfig(thinking_level=types.ThinkingLevel.LOW),
     )
-    resp = client.models.generate_content(
+    response = client.models.generate_content(
         model=model,
         contents="Which errors does payment-service have? Use the tool.",
         config=tools_cfg,
     )
-    print("2 function calls:", [(fc.name, fc.args) for fc in (resp.function_calls or [])])
+    print("2 function calls:", [(call.name, call.args) for call in (response.function_calls or [])])
 
     # 3. tools + schema together
     try:
-        resp = client.models.generate_content(
+        response = client.models.generate_content(
             model=model,
             contents="Look up payment-service errors with the tool, then answer.",
             config=types.GenerateContentConfig(
@@ -72,7 +72,9 @@ def main() -> None:
                 response_schema=Finding,
             ),
         )
-        print("3 tools+schema: accepted; calls:", resp.function_calls, "parsed:", resp.parsed)
+        print(
+            "3 tools+schema: accepted; calls:", response.function_calls, "parsed:", response.parsed
+        )
     except Exception as exc:  # noqa: BLE001 - reporting what the API says is the point here
         print(f"3 tools+schema: rejected ({type(exc).__name__}: {exc})")
 

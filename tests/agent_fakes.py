@@ -11,10 +11,10 @@ from rca.schemas.llm import ToolDecl
 from rca.tools.registry import TOOLS, TOOLS_BY_AGENT, ToolOutcome
 
 
-def make_settings(**over: Any) -> Settings:
-    base: dict[str, Any] = dict(_env_file=None, pseudonym_secret=SecretStr("s"))
-    base.update(over)
-    return Settings(**base)
+def make_settings(**overrides: Any) -> Settings:
+    """Settings that ignore .env, with a dummy masking secret and any overrides."""
+    values: dict[str, Any] = {"_env_file": None, "pseudonym_secret": SecretStr("s")}
+    return Settings(**(values | overrides))
 
 
 class FakeTools:

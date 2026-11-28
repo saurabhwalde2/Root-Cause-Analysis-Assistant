@@ -9,54 +9,54 @@ Uses the LLM only if GEMINI_API_KEY is set in .env (and --no-llm is not given).
 import argparse
 
 from rca.config import get_settings
-from rca.db.pool import connect
-from rca.orchestration.sequential import run_sequential
+from rca.orchestration.sequential import SequentialResult, run_sequential
 from rca.services.deps import build_deps
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser()
-    ap.add_argument("incidents", nargs="*")
-    ap.add_argument("--first", type=int, default=0)
-    ap.add_argument("--no-llm", action="store_true")
-    args = ap.parse_args()
-    settings = get_settings()
-    deps = build_deps(settings, use_llm=not args.no_llm)
-    print(f"LLM: {'on' if deps.gateway else 'off (deterministic)'}")
-    with connect(settings, "app") as conn:
-        cols = ("incident_id", "title", "symptom", "severity", "reported_at", "affected_services")
-        rows = conn.execute(
-            "SELECT incident_id, title, symptom, severity, reported_at, affected_services "
-            "FROM app.incidents ORDER BY reported_at"
-        ).fetchall()
-    incidents = [dict(zip(cols, r, strict=True)) for r in rows]
-    if args.incidents:
-        incidents = [i for i in incidents if i["incident_id"] in args.incidents]
-    elif args.first:
-        incidents = incidents[: args.first]
-    for row in incidents:
-        r = run_sequential(deps, row)
-        c, k, rep = r.correlation, r.knowledge, r.report
-        print(f"\n{row['incident_id']}  [{row['severity']}] {row['title']}")
-        print(
-            "  clusters: "
-            + str([(x.service.value, x.error_code, x.count) for x in r.findings.clusters[:5]])
-        )
-        print(
-            f"  correlation: origin={c.origin_service and c.origin_service.value} "
-            f"share={c.origin_share} pattern={c.pattern} traces={c.traces_examined}"
-        )
-        print(
-            f"  knowledge: codes={k.query_codes} relevant={k.relevant} top_cos={k.top_cosine} "
-            f"origin_code={k.origin_code} known={k.origin_code_known} "
-            f"top={[h.chunk_id for h in k.hits[:3]]}"
-        )
-        print(
-            f"  report: {rep.root_cause_category.value} / "
-            f"{rep.origin_service and rep.origin_service.value} "
-            f"conf={rep.confidence} deterministic={rep.deterministic} llm_calls={r.llm_calls}"
-        )
-        print(f"  summary: {rep.summary[:160]}")
+    parser = argparse.ArgumentParser()
+    parser.add_argument("incidents", nargs="*", help="incident IDs (default: all)")
+    parser.add_argument("--first", type=int, default=0, help="only the first N incidents")
+    parser.add_argument("--no-llm", action="store_true", help="deterministic path only")
+    args = parser.parse_args()
+
+    with build_deps(get_settings(), use_llm=not args.no_llm) as deps:
+        print(f"LLM: {'on' if deps.gateway else 'off (deterministic)'}")
+        incidents = deps.repo.list_incidents()
+        if args.incidents:
+            incidents = [row for row in incidents if row["incident_id"] in args.incidents]
+        elif args.first:
+            incidents = incidents[: args.first]
+        for summary_row in incidents:
+            incident_row = deps.repo.get_incident(summary_row["incident_id"])
+            _print_result(incident_row, run_sequential(deps, incident_row))
+
+
+def _print_result(row: dict, result: SequentialResult) -> None:
+    correlation, knowledge, report = result.correlation, result.knowledge, result.report
+    clusters = [
+        (cluster.service.value, cluster.error_code, cluster.count)
+        for cluster in result.findings.clusters[:5]
+    ]
+    origin = correlation.origin_service.value if correlation.origin_service else None
+    report_origin = report.origin_service.value if report.origin_service else None
+    print(f"\n{row['incident_id']}  [{row['severity']}] {row['title']}")
+    print(f"  clusters: {clusters}")
+    print(
+        f"  correlation: origin={origin} share={correlation.origin_share} "
+        f"pattern={correlation.pattern} traces={correlation.traces_examined}"
+    )
+    print(
+        f"  knowledge: codes={knowledge.query_codes} relevant={knowledge.relevant} "
+        f"top_cos={knowledge.top_cosine} origin_code={knowledge.origin_code} "
+        f"known={knowledge.origin_code_known} top={[hit.chunk_id for hit in knowledge.hits[:3]]}"
+    )
+    print(
+        f"  report: {report.root_cause_category.value} / {report_origin} "
+        f"conf={report.confidence} deterministic={report.deterministic} "
+        f"llm_calls={result.llm_calls}"
+    )
+    print(f"  summary: {report.summary[:160]}")
 
 
 if __name__ == "__main__":
