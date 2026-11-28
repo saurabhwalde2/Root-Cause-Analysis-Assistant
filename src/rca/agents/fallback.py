@@ -20,6 +20,7 @@ from rca.tools.kb_tools import KbDocView
 
 AGENT = "fallback"
 CONFIDENCE_CAP = 0.4
+NO_MATCH_CONFIDENCE = 0.2
 
 
 def best_hit(knowledge: KnowledgeResult) -> KbHit | None:
@@ -28,42 +29,28 @@ def best_hit(knowledge: KnowledgeResult) -> KbHit | None:
         return None
     if knowledge.origin_code and not knowledge.origin_code_known:
         return None  # the error the failure starts with is not documented anywhere
-    candidates = [h for h in knowledge.hits if h.category]
+    candidates = [hit for hit in knowledge.hits if hit.category]
     if not candidates:
         return None
-    matched = [h for h in candidates if h.code_match]
+    matched = [hit for hit in candidates if hit.code_match]
     return (matched or candidates)[0]
 
 
 def build(
-    inp: IncidentInput,
+    incident: IncidentInput,
     findings: LogFindings,
-    corr: CorrelationReport,
+    correlation: CorrelationReport,
     knowledge: KnowledgeResult,
     ctx: AgentContext,
     reason: str = "LLM not used",
 ) -> RootCauseReport:
     hit = best_hit(knowledge)
-    origin = corr.origin_service
-    category = RootCauseCategory(hit.category) if hit else RootCauseCategory.UNKNOWN
-    refs: list[str] = []
-    steps: list[FixStep] = []
-    verification: list[str] = []
-    if hit:
-        refs.append(hit.ref_id)
-        doc: KbDocView | None = ctx.tools.call(
-            AGENT, "get_kb_doc", {"doc_id": hit.doc_id}, ctx.step_id
-        )
-        if doc:
-            steps = [
-                FixStep(order=i, action=a[:300], risk="medium")
-                for i, a in enumerate(_split_steps(doc.sections.get("Resolution", "")), 1)
-            ][:6]
-            verification = (
-                [doc.sections["Verification"][:300]] if "Verification" in doc.sections else []
-            )
-    log_refs = [t.ref_id for t in corr.timeline if origin and t.service == origin][:2]
-    refs.extend(log_refs)
+    origin = correlation.origin_service
+    fix_steps, verification = _resolution_from_doc(hit, ctx) if hit else ([], [])
+    log_refs = [
+        entry.ref_id for entry in correlation.timeline if origin and entry.service == origin
+    ][:2]
+    refs = [hit.ref_id, *log_refs] if hit else log_refs
 
     where = origin.value if origin else "an unidentified service"
     if hit:
@@ -71,39 +58,56 @@ def build(
             f"Earliest failing dependency: {where}. Best matching known issue: "
             f"{hit.doc_id} ({hit.title})."
         )
+        knowledge_step = f"Best knowledge-base match: {hit.doc_id} [{hit.ref_id}]"
     else:
         summary = (
             f"Earliest failing dependency: {where}. No knowledge-base document matches "
             "the observed errors; this may be a new problem."
         )
+        knowledge_step = "No relevant knowledge-base match; category left UNKNOWN"
     reasoning = [
-        f"{where} fails first in {corr.origin_share:.0%} of failing requests "
-        f"({corr.pattern}) [{', '.join(log_refs) or 'no trace'}]",
-        f"Best knowledge-base match: {hit.doc_id} [{hit.ref_id}]"
-        if hit
-        else "No relevant knowledge-base match; category left UNKNOWN",
+        f"{where} fails first in {correlation.origin_share:.0%} of failing requests "
+        f"({correlation.pattern}) [{', '.join(log_refs) or 'no trace'}]",
+        knowledge_step,
         f"Produced without the LLM: {reason}",
     ]
     return RootCauseReport(
-        root_cause_category=category,
+        root_cause_category=RootCauseCategory(hit.category) if hit else RootCauseCategory.UNKNOWN,
         origin_service=origin,
         summary=summary[:600],
         reasoning_steps=reasoning,
-        confidence=CONFIDENCE_CAP if hit else 0.2,
+        confidence=CONFIDENCE_CAP if hit else NO_MATCH_CONFIDENCE,
         evidence_refs=refs,
-        recommended_fix=steps,
+        recommended_fix=fix_steps,
         verification_steps=verification,
         escalate_to=SERVICES[origin].owner_team if origin else None,
         deterministic=True,
     )
 
 
+def _resolution_from_doc(hit: KbHit, ctx: AgentContext) -> tuple[list[FixStep], list[str]]:
+    """Fix steps from the document's Resolution section, and its Verification text."""
+    doc: KbDocView | None = ctx.tools.call(AGENT, "get_kb_doc", {"doc_id": hit.doc_id}, ctx.step_id)
+    if doc is None:
+        return [], []
+    actions = _split_steps(doc.sections.get("Resolution", ""))
+    fix_steps = [
+        FixStep(order=number, action=action[:300], risk="medium")
+        for number, action in enumerate(actions, start=1)
+    ][:6]
+    verification = [doc.sections["Verification"][:300]] if "Verification" in doc.sections else []
+    return fix_steps, verification
+
+
 def _split_steps(text: str) -> list[str]:
-    # A step marker ("2. ") starts the text or follows a sentence end, so "to 50. 2. Restart"
-    # splits after "50", not inside it.
-    parts = [
-        p.strip(" .") for p in re.split(r"(?:^|(?<=[.;]))\s*\d{1,2}\.\s+", text) if p.strip(" .")
-    ]
-    if len(parts) <= 1:
-        parts = [p.strip() for p in re.split(r"(?<=[.;])\s+", text) if p.strip()]
-    return parts
+    """Split a Resolution section into steps.
+
+    A step marker ("2. ") starts the text or follows a sentence end, so "to 50. 2. Restart"
+    splits after "50", not inside it. Text without numbered steps is split into sentences.
+    """
+    numbered = re.split(r"(?:^|(?<=[.;]))\s*\d{1,2}\.\s+", text)
+    steps = [step.strip(" .") for step in numbered if step.strip(" .")]
+    if len(steps) <= 1:
+        sentences = re.split(r"(?<=[.;])\s+", text)
+        steps = [sentence.strip() for sentence in sentences if sentence.strip()]
+    return steps

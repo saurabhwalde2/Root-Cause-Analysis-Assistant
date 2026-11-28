@@ -1,145 +1,156 @@
-"""Log Analysis agent: what do the logs in the window say?
+"""Log Analysis agent: what do the logs in the incident window say?
 
-Clustering is SQL (get_error_summary). With budget, the model may drill down with up to three
-query_logs calls (one tool round) and then writes short observations. Without budget, or if the
-model fails, the deterministic findings stand on their own.
+The clustering itself is SQL (get_error_summary). If the budget allows, the model may first
+look closer with up to three query_logs calls (one tool round), then writes a few short
+observations. Without budget, or if the model fails, the deterministic findings stand alone.
 """
 
 from rca.agents.context import FALLBACK_ERRORS, AgentContext
 from rca.agents.intake import widen
 from rca.agents.prompts import load_prompt
+from rca.agents.tool_round import run_tool_round
 from rca.schemas.findings import ErrorCluster, LatencyShift, LogFindings
 from rca.schemas.incident import IncidentInput, TimeWindow
 from rca.schemas.llm import LogObservationsLLM
 from rca.security.guards import QUARANTINE, is_suspicious, untrusted
-from rca.taxonomy import ServiceId
-from rca.tools.log_tools import ErrorSummary
-from rca.tools.registry import run_tool_round
+from rca.taxonomy import ServiceId, parse_service
+from rca.tools.log_tools import ClusterRow, ErrorSummary
 
 AGENT = "log_analysis"
 MAX_CLUSTERS = 15
-LATENCY_SHIFT_FACTOR = 2.0
+LATENCY_SHIFT_FACTOR = 2.0  # window p95 at least this many times the baseline p95
 
 
-def run(inp: IncidentInput, ctx: AgentContext) -> LogFindings:
-    window = inp.window
-    summary = _summary(window, ctx)
+def run(incident: IncidentInput, ctx: AgentContext) -> LogFindings:
+    window = incident.window
+    summary = _error_summary(window, ctx)
     widened = False
     if summary.total_events == 0:
         window, widened = widen(window, ctx.settings), True
-        summary = _summary(window, ctx)
+        summary = _error_summary(window, ctx)
         ctx.notes.append("no logs in the window; widened once")
-    findings = _deterministic(summary, window)
+
+    findings = _deterministic_findings(summary, window)
     if widened:
         findings.observations = ["The original window held no logs; it was widened once."]
     if findings.total_events == 0 or not ctx.can_call():
         return findings
     try:
-        return _with_llm(inp, findings, ctx)
+        return _add_llm_observations(incident, findings, ctx)
     except FALLBACK_ERRORS as exc:
         ctx.notes.append(f"log_analysis LLM step skipped: {type(exc).__name__}")
         return findings
 
 
-def _summary(w: TimeWindow, ctx: AgentContext) -> ErrorSummary:
-    return ctx.tools.call(AGENT, "get_error_summary", {"start": w.start, "end": w.end}, ctx.step_id)
+def _error_summary(window: TimeWindow, ctx: AgentContext) -> ErrorSummary:
+    args = {"start": window.start, "end": window.end}
+    return ctx.tools.call(AGENT, "get_error_summary", args, ctx.step_id)
 
 
-def _deterministic(summary: ErrorSummary, w: TimeWindow) -> LogFindings:
-    injection_flags = 0
-    clusters: list[ErrorCluster] = []
-    rows = sorted(
-        (c for c in summary.clusters if not c.benign and c.service in ServiceId._value2member_map_),
-        key=lambda c: (c.first_seen, -c.count),
-    )
-    for c in rows:
-        message = c.sample_message
-        if is_suspicious(message):
-            injection_flags += c.count
-            message = QUARANTINE
-            if c.error_code is None:
-                continue  # an injection-only cluster carries no diagnostic signal
-        if len(clusters) < MAX_CLUSTERS:
-            clusters.append(
-                ErrorCluster(
-                    service=ServiceId(c.service),
-                    error_code=c.error_code,
-                    count=c.count,
-                    first_seen=c.first_seen,
-                    last_seen=c.last_seen,
-                    sample_log_ids=c.sample_log_ids[:5],
-                    sample_message=message,
-                )
-            )
-    shifts = [
+def _deterministic_findings(summary: ErrorSummary, window: TimeWindow) -> LogFindings:
+    """Clusters without benign noise, injection lines quarantined, suspects by first failure."""
+    clusters, injection_flags = _clean_clusters(summary.clusters)
+    latency_shifts = [
         LatencyShift(
-            service=ServiceId(r.service),
-            baseline_p95_ms=r.baseline_p95_ms,
-            window_p95_ms=r.window_p95_ms,
+            service=ServiceId(row.service),
+            baseline_p95_ms=row.baseline_p95_ms,
+            window_p95_ms=row.window_p95_ms,
         )
-        for r in summary.latency
-        if r.baseline_p95_ms > 0 and r.window_p95_ms >= LATENCY_SHIFT_FACTOR * r.baseline_p95_ms
+        for row in summary.latency
+        if row.baseline_p95_ms > 0
+        and row.window_p95_ms >= LATENCY_SHIFT_FACTOR * row.baseline_p95_ms
     ]
-    suspected: list[ServiceId] = []
-    for svc in (c.service for c in clusters):
-        if svc not in suspected:
-            suspected.append(svc)
-    for s in shifts:
-        if s.service not in suspected:
-            suspected.append(s.service)
+    suspects = [cluster.service for cluster in clusters] + [s.service for s in latency_shifts]
     return LogFindings(
-        window_start=w.start,
-        window_end=w.end,
+        window_start=window.start,
+        window_end=window.end,
         total_events=summary.total_events,
         error_events=summary.error_events,
         clusters=clusters,
-        latency_shifts=shifts,
-        suspected_services=suspected,
+        latency_shifts=latency_shifts,
+        suspected_services=list(dict.fromkeys(suspects)),
         injection_flags=injection_flags,
     )
 
 
-def digest(f: LogFindings) -> str:
-    """Bounded text view of the findings for prompts (clusters + latency shifts)."""
+def _clean_clusters(rows: list[ClusterRow]) -> tuple[list[ErrorCluster], int]:
+    """Drop benign clusters, quarantine instruction-like samples; return (clusters, flags)."""
+    relevant = [row for row in rows if not row.benign and parse_service(row.service) is not None]
+    relevant.sort(key=lambda row: (row.first_seen, -row.count))
+    clusters: list[ErrorCluster] = []
+    injection_flags = 0
+    for row in relevant:
+        message = row.sample_message
+        if is_suspicious(message):
+            injection_flags += row.count
+            message = QUARANTINE
+            if row.error_code is None:
+                continue  # an injection-only cluster carries no diagnostic signal
+        if len(clusters) < MAX_CLUSTERS:
+            clusters.append(
+                ErrorCluster(
+                    service=ServiceId(row.service),
+                    error_code=row.error_code,
+                    count=row.count,
+                    first_seen=row.first_seen,
+                    last_seen=row.last_seen,
+                    sample_log_ids=row.sample_log_ids[:5],
+                    sample_message=message,
+                )
+            )
+    return clusters, injection_flags
+
+
+def digest(findings: LogFindings) -> str:
+    """Bounded text view of the findings for prompts (clusters and latency shifts)."""
     lines = [
-        f"window {f.window_start:%Y-%m-%d %H:%M:%S}Z to {f.window_end:%H:%M:%S}Z, "
-        f"{f.total_events} lines, {f.error_events} errors"
+        f"window {findings.window_start:%Y-%m-%d %H:%M:%S}Z to {findings.window_end:%H:%M:%S}Z, "
+        f"{findings.total_events} lines, {findings.error_events} errors"
     ]
-    for c in f.clusters:
-        refs = ", ".join(f"log:{i}" for i in c.sample_log_ids[:3])
+    for cluster in findings.clusters:
+        refs = ", ".join(f"log:{log_id}" for log_id in cluster.sample_log_ids[:3])
         lines.append(
-            f"- {c.service.value} {c.error_code or '(no code)'} x{c.count} "
-            f"first {c.first_seen:%H:%M:%S} last {c.last_seen:%H:%M:%S} [{refs}] "
-            f'"{c.sample_message[:160]}"'
+            f"- {cluster.service.value} {cluster.error_code or '(no code)'} x{cluster.count} "
+            f"first {cluster.first_seen:%H:%M:%S} last {cluster.last_seen:%H:%M:%S} [{refs}] "
+            f'"{cluster.sample_message[:160]}"'
         )
-    for s in f.latency_shifts:
+    for shift in findings.latency_shifts:
         lines.append(
-            f"- latency {s.service.value}: p95 {s.baseline_p95_ms} ms -> {s.window_p95_ms} ms"
+            f"- latency {shift.service.value}: p95 {shift.baseline_p95_ms} ms -> "
+            f"{shift.window_p95_ms} ms"
         )
     return "\n".join(lines)
 
 
-def _with_llm(inp: IncidentInput, findings: LogFindings, ctx: AgentContext) -> LogFindings:
-    prompt = load_prompt(AGENT)
-    incident = (
-        f"<incident>{inp.incident_id} [{inp.severity.value}] {inp.title}\n{inp.symptom}"
-        f"\nreported {inp.reported_at:%Y-%m-%d %H:%M}Z</incident>"
+def incident_block(incident: IncidentInput) -> str:
+    """The incident as a prompt section (ticket text is already masked)."""
+    return (
+        f"<incident>{incident.incident_id} [{incident.severity.value}] {incident.title}\n"
+        f"{incident.symptom}\nreported {incident.reported_at:%Y-%m-%d %H:%M}Z</incident>"
     )
-    parts = [incident, untrusted("log_digest", digest(findings))]
-    # Optional drill-down round (real tool calling), only if the summary call stays affordable.
+
+
+def _add_llm_observations(
+    incident: IncidentInput, findings: LogFindings, ctx: AgentContext
+) -> LogFindings:
+    prompt = load_prompt(AGENT)
+    parts = [incident_block(incident), untrusted("log_digest", digest(findings))]
+
+    # Optional drill-down (real tool calling), only if the summary call is still affordable after.
     if ctx.can_call(2):
-        outcomes, _ = run_tool_round(
-            _CountingGateway(ctx),
-            ctx.tools,
+        outcomes = run_tool_round(
+            ctx,
             AGENT,
             system=prompt.system,
             user_parts=[*parts, "Request query_logs calls if they would help; otherwise none."],
-            step_id=ctx.step_id,
-            run_id=ctx.run_id,
+            prompt_version=prompt.version,
             tools=("query_logs",),
         )
-        for o in outcomes:
-            parts.append(untrusted("tool_result", f"{o.name}: {o.as_prompt_text(2500)}"))
+        for outcome in outcomes:
+            parts.append(
+                untrusted("tool_result", f"{outcome.name}: {outcome.as_prompt_text(2500)}")
+            )
+
     parts.append("Task: return observations, suspected_services and requested_specialists.")
     result = ctx.llm(
         AGENT,
@@ -150,22 +161,14 @@ def _with_llm(inp: IncidentInput, findings: LogFindings, ctx: AgentContext) -> L
         thinking="low",
         prompt_version=prompt.version,
     )
-    data: LogObservationsLLM = result.data
-    known = ServiceId._value2member_map_
-    suspected = [ServiceId(s) for s in data.suspected_services if s in known]
-    findings.observations = [o.strip()[:300] for o in data.observations if o.strip()][:5]
-    findings.suspected_services = list(dict.fromkeys(suspected + findings.suspected_services))
-    findings.requested_specialists = list(dict.fromkeys(data.requested_specialists))
+    answer: LogObservationsLLM = result.data
+    model_suspects = [
+        service
+        for service in (parse_service(name) for name in answer.suspected_services)
+        if service is not None
+    ]
+    observations = [text.strip()[:300] for text in answer.observations if text.strip()]
+    findings.observations = observations[:5]
+    findings.suspected_services = list(dict.fromkeys(model_suspects + findings.suspected_services))
+    findings.requested_specialists = list(dict.fromkeys(answer.requested_specialists))
     return findings
-
-
-class _CountingGateway:
-    """Routes the tool round through ctx.llm so its call counts against the agent allowance."""
-
-    def __init__(self, ctx: AgentContext) -> None:
-        self._ctx = ctx
-
-    def generate_structured(self, **kwargs):
-        kwargs.pop("run_id", None)
-        kwargs.pop("agent", None)
-        return self._ctx.llm(AGENT, prompt_version=load_prompt(AGENT).version, **kwargs)

@@ -1,7 +1,8 @@
-"""Cascade Analyzer (on demand, deterministic): how did the failure propagate?
+"""Cascade Analyzer (runs on demand, deterministic): how did the failure propagate?
 
-Walks from the origin up through its callers, keeping only services that actually failed,
-to give the propagation chain (origin first, edge last) and the blast radius.
+Starting at the origin, it climbs through the services that call it, keeping only callers that
+actually failed. The result is the propagation chain (origin first, edge last) and the blast
+radius (every service that failed).
 """
 
 from rca.agents.context import AgentContext
@@ -12,29 +13,35 @@ from rca.taxonomy import ServiceId
 AGENT = "cascade_analyzer"
 
 
-def run(corr: CorrelationReport, ctx: AgentContext) -> CascadeReport:
-    graph = ctx.tools.call(AGENT, "get_service_graph", {}, ctx.step_id)
-    callers: dict[str, list[str]] = {}
-    for svc in graph:
-        for dep in svc["depends_on"]:
-            callers.setdefault(dep, []).append(svc["service"])
-    failing = [t.service.value for t in corr.timeline]
-    origin = corr.origin_service
+def run(correlation: CorrelationReport, ctx: AgentContext) -> CascadeReport:
+    catalogue = ctx.tools.call(AGENT, "get_service_graph", {}, ctx.step_id)
+    callers_of: dict[str, list[str]] = {}
+    for service in catalogue:
+        for dependency in service["depends_on"]:
+            callers_of.setdefault(dependency, []).append(service["service"])
+
+    failing_in_order = [entry.service.value for entry in correlation.timeline]
+    origin = correlation.origin_service
     if origin is None:
-        return CascadeReport(blast_radius=[ServiceId(s) for s in dict.fromkeys(failing)])
+        failing = dict.fromkeys(failing_in_order)
+        return CascadeReport(blast_radius=[ServiceId(name) for name in failing])
 
     chain = [origin.value]
     current = origin.value
     while True:  # follow the failing caller that failed earliest
-        up = [c for c in callers.get(current, []) if c in failing and c not in chain]
-        if not up:
+        failing_callers = [
+            caller
+            for caller in callers_of.get(current, [])
+            if caller in failing_in_order and caller not in chain
+        ]
+        if not failing_callers:
             break
-        current = min(up, key=failing.index)
+        current = min(failing_callers, key=failing_in_order.index)
         chain.append(current)
-    radius = list(dict.fromkeys([*chain, *failing]))
-    first_dep = ServiceId(chain[0]) if chain else None
+
+    blast_radius = dict.fromkeys([*chain, *failing_in_order])
     return CascadeReport(
-        chain=[ServiceId(s) for s in chain],
-        blast_radius=[ServiceId(s) for s in radius],
-        first_failing_dependency=first_dep,
+        chain=[ServiceId(name) for name in chain],
+        blast_radius=[ServiceId(name) for name in blast_radius],
+        first_failing_dependency=ServiceId(chain[0]),
     )

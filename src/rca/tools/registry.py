@@ -18,7 +18,7 @@ from rca.config import Settings
 from rca.rag.embedder import Embedder
 from rca.rag.retriever import RetrievalParams
 from rca.schemas import tools as tool_args
-from rca.schemas.llm import ToolDecl, ToolPlanLLM
+from rca.schemas.llm import ToolDecl
 from rca.tools import kb_tools, log_tools
 
 
@@ -183,42 +183,3 @@ def retrieval_params(s: Settings) -> RetrievalParams:
         known_issue_bonus=s.rrf_known_issue_bonus,
         ef_search=s.hnsw_ef_search,
     )
-
-
-class _Gateway(Protocol):
-    def generate_structured(self, **kwargs: Any) -> Any: ...
-
-
-def run_tool_round(
-    gateway: _Gateway,
-    runner: ToolRunner,
-    agent: str,
-    *,
-    system: str,
-    user_parts: list[str],
-    step_id: int | None,
-    run_id: str | None,
-    tools: tuple[str, ...] | None = None,
-) -> tuple[list[ToolOutcome], int]:
-    """One manual function-calling round: the model may request up to N tool calls.
-
-    Returns the executed outcomes (refusals included) and the LLM calls spent (0 or 1+).
-    """
-    decls = runner.declarations(agent, tools)
-    if not decls:
-        return [], 0
-    result = gateway.generate_structured(
-        task=f"{agent}.tool_round",
-        system=system,
-        user_parts=user_parts,
-        schema=ToolPlanLLM,
-        tools=decls,
-        thinking="low",
-        run_id=run_id,
-        agent=agent,
-    )
-    limit = runner.settings.tool_max_calls_per_turn
-    outcomes = [
-        runner.try_call(agent, req.name, req.args, step_id) for req in result.tool_requests[:limit]
-    ]
-    return outcomes, result.calls

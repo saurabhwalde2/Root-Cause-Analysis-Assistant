@@ -1,8 +1,9 @@
-"""Change Analyzer (on demand, deterministic): which deploys or config changes could be involved?
+"""Change Analyzer (runs on demand, deterministic): could a deploy or config change be involved?
 
-Looks for changes on the suspected services in [first error - lookback, first error]. A change
-on the origin service itself is "high" relevance; anything else is "low" (it is listed so the
-engineer sees it, and so red-herring deploys are visibly ruled out).
+Looks for changes on the suspected services between `change_lookback_min` before the first error
+and the first error itself. A change on the origin service is "high" relevance; anything else is
+"low". Low-relevance changes are still listed, so the engineer can see a red-herring deploy was
+noticed and ruled out.
 """
 
 from datetime import timedelta
@@ -16,48 +17,54 @@ from rca.taxonomy import ServiceId
 AGENT = "change_analyzer"
 
 
-def suspected(findings: LogFindings, corr: CorrelationReport) -> list[ServiceId]:
-    out = [corr.origin_service] if corr.origin_service else []
-    out += [t.service for t in corr.timeline] + list(findings.suspected_services)
-    return list(dict.fromkeys(s for s in out if s))
+def suspected(findings: LogFindings, correlation: CorrelationReport) -> list[ServiceId]:
+    """The origin first, then every service that failed or that log analysis pointed at."""
+    services = [correlation.origin_service] if correlation.origin_service else []
+    services += [entry.service for entry in correlation.timeline]
+    services += list(findings.suspected_services)
+    return list(dict.fromkeys(services))
 
 
-def run(findings: LogFindings, corr: CorrelationReport, ctx: AgentContext) -> ChangeReport:
-    anchor = corr.first_error_at or findings.window_start
-    start = anchor - timedelta(minutes=ctx.settings.change_lookback_min)
-    services = suspected(findings, corr)
-    rows = ctx.tools.call(
+def run(findings: LogFindings, correlation: CorrelationReport, ctx: AgentContext) -> ChangeReport:
+    first_error = correlation.first_error_at or findings.window_start
+    lookback_start = first_error - timedelta(minutes=ctx.settings.change_lookback_min)
+    services = suspected(findings, correlation)
+    changes = ctx.tools.call(
         AGENT,
         "get_deploy_events",
-        {"start": start, "end": anchor, "services": [s.value for s in services]},
+        {
+            "start": lookback_start,
+            "end": first_error,
+            "services": [service.value for service in services],
+        },
         ctx.step_id,
     )
-    candidates = []
-    for r in rows:
-        minutes = (anchor - r["ts"]).total_seconds() / 60
-        candidates.append(
-            ChangeCandidate(
-                change_id=r["change_id"],
-                service=ServiceId(r["service"]),
-                change_type=r["change_type"],
-                ts=r["ts"],
-                minutes_before_first_error=round(minutes, 1),
-                summary=_describe(r),
-                relevance="high" if r["service"] == (corr.origin_service or "") else "low",
-            )
+    origin = correlation.origin_service.value if correlation.origin_service else None
+    candidates = [
+        ChangeCandidate(
+            change_id=change["change_id"],
+            service=ServiceId(change["service"]),
+            change_type=change["change_type"],
+            ts=change["ts"],
+            minutes_before_first_error=round((first_error - change["ts"]).total_seconds() / 60, 1),
+            summary=_describe(change),
+            relevance="high" if change["service"] == origin else "low",
         )
+        for change in changes
+    ]
     candidates.sort(key=lambda c: (c.relevance != "high", c.minutes_before_first_error))
-    top = candidates[0] if candidates else None
-    return ChangeReport(candidates=candidates[:5], top=top)
+    return ChangeReport(candidates=candidates[:5], top=candidates[0] if candidates else None)
 
 
-def _describe(r: dict[str, Any]) -> str:
-    d = r.get("details") or {}
-    parts = [f"{r['change_type']}" + (f" {r['version']}" if r.get("version") else "")]
-    if "config_diff" in d:
-        diffs = [f"{k}: {old} -> {new}" for k, (old, new) in d["config_diff"].items()]
+def _describe(change: dict[str, Any]) -> str:
+    """One line describing a change, e.g. "deploy 2.14.0; config DB_POOL_MAX: 50 -> 10"."""
+    details = change.get("details") or {}
+    version = f" {change['version']}" if change.get("version") else ""
+    parts = [f"{change['change_type']}{version}"]
+    if "config_diff" in details:
+        diffs = [f"{key}: {old} -> {new}" for key, (old, new) in details["config_diff"].items()]
         parts.append("config " + ", ".join(diffs))
     for key in ("notes", "migration", "flag", "key_set"):
-        if key in d:
-            parts.append(f"{key} {d[key]}")
+        if key in details:
+            parts.append(f"{key} {details[key]}")
     return "; ".join(parts)[:300]

@@ -11,24 +11,24 @@ from rca.schemas.incident import IncidentInput, TimeWindow
 from rca.taxonomy import ServiceId, Severity
 
 
-def analysis_window(reported_at: datetime, s: Settings) -> TimeWindow:
+def analysis_window(reported_at: datetime, settings: Settings) -> TimeWindow:
     return TimeWindow(
-        start=reported_at - timedelta(minutes=s.window_before_min),
-        end=reported_at + timedelta(minutes=s.window_after_min),
+        start=reported_at - timedelta(minutes=settings.window_before_min),
+        end=reported_at + timedelta(minutes=settings.window_after_min),
     )
 
 
-def widen(w: TimeWindow, s: Settings) -> TimeWindow:
-    pad = timedelta(minutes=s.window_widen_min)
-    start, end = w.start - pad, w.end + pad
-    limit = timedelta(hours=s.window_max_hours)
+def widen(window: TimeWindow, settings: Settings) -> TimeWindow:
+    padding = timedelta(minutes=settings.window_widen_min)
+    start, end = window.start - padding, window.end + padding
+    limit = timedelta(hours=settings.window_max_hours)
     if end - start > limit:  # keep within the tool limit, centred on the original window
         excess = (end - start - limit) / 2
         start, end = start + excess, end - excess
     return TimeWindow(start=start, end=end)
 
 
-def build_incident(row: dict, s: Settings) -> IncidentInput:
+def build_incident(row: dict, settings: Settings) -> IncidentInput:
     """Build IncidentInput from an app.incidents row (text there is already masked)."""
     return IncidentInput(
         incident_id=row["incident_id"],
@@ -36,6 +36,6 @@ def build_incident(row: dict, s: Settings) -> IncidentInput:
         symptom=row["symptom"],
         severity=Severity(row["severity"]),
         reported_at=row["reported_at"],
-        affected_services=[ServiceId(x) for x in row.get("affected_services") or []],
-        window=analysis_window(row["reported_at"], s),
+        affected_services=[ServiceId(name) for name in row.get("affected_services") or []],
+        window=analysis_window(row["reported_at"], settings),
     )

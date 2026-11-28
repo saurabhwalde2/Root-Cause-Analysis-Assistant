@@ -1,13 +1,13 @@
 """Solution agent: one LLM call (medium thinking) that turns the evidence into a report.
 
-The model fills a flat draft; the agent maps it onto the domain report, keeps only known
-categories and services, and applies the evidence-based confidence caps (DESIGN §7). If the
-call is not affordable or fails, the deterministic report is returned instead.
+The model fills a flat draft; this module maps it onto the domain report, keeps only known
+categories and services, and applies the evidence-based confidence caps (DESIGN §7). If the call
+is not affordable or fails, the deterministic report is returned instead.
 """
 
 from rca.agents.context import FALLBACK_ERRORS, AgentContext
 from rca.agents.fallback import build as fallback_report
-from rca.agents.log_analysis import digest
+from rca.agents.log_analysis import digest, incident_block
 from rca.agents.prompts import load_prompt
 from rca.schemas.findings import CorrelationReport, Hypothesis, LogFindings
 from rca.schemas.incident import IncidentInput
@@ -15,183 +15,211 @@ from rca.schemas.knowledge import ChangeReport, KnowledgeResult
 from rca.schemas.llm import RootCauseDraftLLM
 from rca.schemas.report import FixStep, RootCauseReport
 from rca.security.guards import untrusted
-from rca.taxonomy import SERVICES, RootCauseCategory, ServiceId
+from rca.taxonomy import SERVICES, RootCauseCategory, parse_category, parse_service
 
 AGENT = "solution"
-CAP_NO_KB = 0.5
-CAP_CODE_UNKNOWN = 0.5
-CAP_UNCLEAR_PATTERN = 0.6
+CAP_NO_KB = 0.5  # no knowledge-base document passed the relevance gate
+CAP_CODE_UNKNOWN = 0.5  # the origin's main error code appears in no KB document
+CAP_UNCLEAR_PATTERN = 0.6  # correlation could not single out one origin
 
 
 def run(
-    inp: IncidentInput,
+    incident: IncidentInput,
     findings: LogFindings,
-    corr: CorrelationReport,
+    correlation: CorrelationReport,
     knowledge: KnowledgeResult,
     ctx: AgentContext,
     change: ChangeReport | None = None,
     invalid_refs: list[str] | None = None,
     unsupported_claims: list[str] | None = None,
 ) -> RootCauseReport:
+    """Produce the root-cause report. The last two arguments are feedback for a regeneration."""
     if not ctx.can_call():
-        return fallback_report(inp, findings, corr, knowledge, ctx, "no LLM budget")
+        return fallback_report(incident, findings, correlation, knowledge, ctx, "no LLM budget")
     prompt = load_prompt(AGENT)
+    parts = prompt_parts(
+        incident, findings, correlation, knowledge, change, invalid_refs, unsupported_claims
+    )
     try:
         result = ctx.llm(
             AGENT,
             task=f"{AGENT}.report",
             system=prompt.system,
-            user_parts=user_parts(
-                inp, findings, corr, knowledge, change, invalid_refs, unsupported_claims
-            ),
+            user_parts=parts,
             schema=RootCauseDraftLLM,
             thinking="medium",
             prompt_version=prompt.version,
         )
     except FALLBACK_ERRORS as exc:
         ctx.notes.append(f"solution fell back: {type(exc).__name__}")
-        return fallback_report(inp, findings, corr, knowledge, ctx, type(exc).__name__)
-    report = to_report(result.data, corr)
-    report.confidence = apply_caps(report.confidence, corr, knowledge)
+        reason = type(exc).__name__
+        return fallback_report(incident, findings, correlation, knowledge, ctx, reason)
+    report = to_report(result.data, correlation)
+    report.confidence = apply_caps(report.confidence, correlation, knowledge)
     return report
 
 
 def citable_refs(
     findings: LogFindings,
-    corr: CorrelationReport,
+    correlation: CorrelationReport,
     knowledge: KnowledgeResult,
     change: ChangeReport | None,
 ) -> list[str]:
-    refs = [h.ref_id for h in knowledge.hits]
-    refs += [t.ref_id for t in corr.timeline]
-    refs += [f"log:{i}" for c in findings.clusters for i in c.sample_log_ids[:3]]
+    """Every reference ID shown to the model in this run; nothing else may be cited."""
+    refs = [hit.ref_id for hit in knowledge.hits]
+    refs += [entry.ref_id for entry in correlation.timeline]
+    refs += [
+        f"log:{log_id}" for cluster in findings.clusters for log_id in cluster.sample_log_ids[:3]
+    ]
     if change:
-        refs += [c.ref_id for c in change.candidates]
+        refs += [candidate.ref_id for candidate in change.candidates]
     return list(dict.fromkeys(refs))
 
 
-def user_parts(
-    inp: IncidentInput,
+# --------------------------------------------------------------------------- prompt
+def prompt_parts(
+    incident: IncidentInput,
     findings: LogFindings,
-    corr: CorrelationReport,
+    correlation: CorrelationReport,
     knowledge: KnowledgeResult,
     change: ChangeReport | None,
     invalid_refs: list[str] | None,
     unsupported_claims: list[str] | None = None,
 ) -> list[str]:
-    timeline = "\n".join(
-        f"- {t.ts:%H:%M:%S.%f}"[:-3] + f" {t.service.value} {t.signal} [{t.ref_id}]"
-        for t in corr.timeline
-    )
-    correlation = (
-        f"origin: {corr.origin_service.value if corr.origin_service else 'unknown'}; "
-        f"fails first in {corr.origin_share:.0%} of {corr.traces_examined} failing requests; "
-        f"pattern: {corr.pattern}\n" + "\n".join(f"- {h.statement}" for h in corr.hypotheses)
-    )
+    """The user message, as separate parts: evidence first, task last."""
     parts = [
-        f"<incident>{inp.incident_id} [{inp.severity.value}] {inp.title}\n{inp.symptom}\n"
-        f"reported {inp.reported_at:%Y-%m-%d %H:%M}Z</incident>",
+        incident_block(incident),
         untrusted("log_digest", digest(findings)),
-        "<correlation>\n" + correlation + "\n</correlation>",
-        "<timeline>\n" + timeline + "\n</timeline>",
+        _correlation_block(correlation),
+        _timeline_block(correlation),
     ]
     if findings.observations:
         parts.append("<observations>\n" + "\n".join(findings.observations) + "\n</observations>")
     if change and change.candidates:
-        parts.append(
-            "<changes>\n"
-            + "\n".join(
-                f"- [{c.ref_id}] {c.service.value} {c.change_type} "
-                f"{c.minutes_before_first_error:.0f} min before first error; {c.summary}; "
-                f"relevance {c.relevance}"
-                for c in change.candidates
-            )
-            + "\n</changes>"
-        )
-    for h in knowledge.hits:
-        parts.append(untrusted("evidence", f'id="{h.ref_id}" {h.content}'))
+        parts.append(_changes_block(change))
+    for hit in knowledge.hits:
+        parts.append(untrusted("evidence", f'id="{hit.ref_id}" {hit.content}'))
+    parts.extend(_knowledge_warnings(knowledge))
+
+    services = "; ".join(f"{sid.value} (owner {info.owner_team})" for sid, info in SERVICES.items())
+    parts.append("Categories: " + ", ".join(category.value for category in RootCauseCategory))
+    parts.append("Services: " + services)
+    refs = citable_refs(findings, correlation, knowledge, change)
+    parts.append("Citable references: " + ", ".join(refs))
+    parts.extend(_regeneration_feedback(invalid_refs, unsupported_claims))
+    parts.append("Task: produce the root-cause report. Use only the evidence above.")
+    return parts
+
+
+def _correlation_block(correlation: CorrelationReport) -> str:
+    origin = correlation.origin_service.value if correlation.origin_service else "unknown"
+    summary = (
+        f"origin: {origin}; fails first in {correlation.origin_share:.0%} of "
+        f"{correlation.traces_examined} failing requests; pattern: {correlation.pattern}"
+    )
+    hypotheses = "\n".join(f"- {hypothesis.statement}" for hypothesis in correlation.hypotheses)
+    return f"<correlation>\n{summary}\n{hypotheses}\n</correlation>"
+
+
+def _timeline_block(correlation: CorrelationReport) -> str:
+    lines = [
+        f"- {entry.ts:%H:%M:%S.%f}"[:-3] + f" {entry.service.value} {entry.signal} [{entry.ref_id}]"
+        for entry in correlation.timeline
+    ]
+    return "<timeline>\n" + "\n".join(lines) + "\n</timeline>"
+
+
+def _changes_block(change: ChangeReport) -> str:
+    lines = [
+        f"- [{candidate.ref_id}] {candidate.service.value} {candidate.change_type} "
+        f"{candidate.minutes_before_first_error:.0f} min before first error; "
+        f"{candidate.summary}; relevance {candidate.relevance}"
+        for candidate in change.candidates
+    ]
+    return "<changes>\n" + "\n".join(lines) + "\n</changes>"
+
+
+def _knowledge_warnings(knowledge: KnowledgeResult) -> list[str]:
+    warnings = []
     if not knowledge.relevant:
-        parts.append("Note: no knowledge-base document passed the relevance check.")
+        warnings.append("Note: no knowledge-base document passed the relevance check.")
     if knowledge.origin_code and not knowledge.origin_code_known:
-        parts.append(
+        warnings.append(
             f"Note: the origin's error code {knowledge.origin_code} appears in no "
             "knowledge-base document."
         )
-    services = "; ".join(f"{s.value} (owner {i.owner_team})" for s, i in SERVICES.items())
-    parts.append("Categories: " + ", ".join(c.value for c in RootCauseCategory))
-    parts.append("Services: " + services)
-    parts.append(
-        "Citable references: " + ", ".join(citable_refs(findings, corr, knowledge, change))
-    )
+    return warnings
+
+
+def _regeneration_feedback(
+    invalid_refs: list[str] | None, unsupported_claims: list[str] | None
+) -> list[str]:
+    feedback = []
     if invalid_refs:
-        parts.append(
+        feedback.append(
             "Your previous report cited references that were not provided: "
             + ", ".join(invalid_refs)
             + ". Cite only the listed references."
         )
     if unsupported_claims:
-        parts.append(
+        feedback.append(
             "A reviewer found these statements in your previous report unsupported by the "
             "evidence. Remove them or support them with the evidence shown:\n- "
             + "\n- ".join(unsupported_claims)
         )
-    parts.append("Task: produce the root-cause report. Use only the evidence above.")
-    return parts
+    return feedback
 
 
-def _category(value: str) -> RootCauseCategory:
-    v = value.strip().upper()
-    return (
-        RootCauseCategory(v)
-        if v in RootCauseCategory._value2member_map_
-        else (RootCauseCategory.UNKNOWN)
-    )
-
-
-def _service(value: str, default: ServiceId | None) -> ServiceId | None:
-    v = value.strip().lower()
-    return ServiceId(v) if v in ServiceId._value2member_map_ else default
-
-
-def to_report(d: RootCauseDraftLLM, corr: CorrelationReport) -> RootCauseReport:
-    """Map the flat draft onto the domain report, enforcing bounds in code."""
-    origin = _service(d.origin_service, corr.origin_service)
-    steps = [s.strip()[:300] for s in d.reasoning_steps if s.strip()][:6] or [d.summary[:300]]
-    alts = [
+# --------------------------------------------------------------------------- answer
+def to_report(draft: RootCauseDraftLLM, correlation: CorrelationReport) -> RootCauseReport:
+    """Map the flat draft onto the domain report, enforcing every bound in code."""
+    origin = parse_service(draft.origin_service) or correlation.origin_service
+    reasoning = [step.strip()[:300] for step in draft.reasoning_steps if step.strip()][:6]
+    alternatives = [
         Hypothesis(
-            statement=a.statement[:300],
-            category=_category(a.category),
-            origin_service=_service(a.origin_service, None),
-            supporting_refs=a.supporting_refs[:5],
-            score=min(max(a.score, 0.0), 1.0),
+            statement=alternative.statement[:300],
+            category=parse_category(alternative.category),
+            origin_service=parse_service(alternative.origin_service),
+            supporting_refs=alternative.supporting_refs[:5],
+            score=_clamp(alternative.score),
         )
-        for a in d.alternative_hypotheses[:2]
+        for alternative in draft.alternative_hypotheses[:2]
     ]
-    escalate = d.escalate_to.strip() or (SERVICES[origin].owner_team if origin else "")
+    fix_steps = [
+        FixStep(order=number, action=step.action.strip()[:300], risk=step.risk)
+        for number, step in enumerate(draft.recommended_fix[:6], start=1)
+    ]
+    verification = [step.strip()[:300] for step in draft.verification_steps if step.strip()]
+    escalate_to = draft.escalate_to.strip() or (SERVICES[origin].owner_team if origin else "")
     return RootCauseReport(
-        root_cause_category=_category(d.root_cause_category),
+        root_cause_category=parse_category(draft.root_cause_category),
         origin_service=origin,
-        summary=d.summary.strip()[:600],
-        reasoning_steps=steps,
-        confidence=min(max(d.confidence, 0.0), 1.0),
-        evidence_refs=list(dict.fromkeys(r.strip() for r in d.evidence_refs if r.strip())),
-        alternative_hypotheses=alts,
-        recommended_fix=[
-            FixStep(order=i, action=f.action.strip()[:300], risk=f.risk)
-            for i, f in enumerate(d.recommended_fix[:6], 1)
-        ],
-        verification_steps=[v.strip()[:300] for v in d.verification_steps if v.strip()][:5],
-        escalate_to=escalate[:100] or None,
+        summary=draft.summary.strip()[:600],
+        reasoning_steps=reasoning or [draft.summary[:300]],
+        confidence=_clamp(draft.confidence),
+        evidence_refs=list(
+            dict.fromkeys(ref.strip() for ref in draft.evidence_refs if ref.strip())
+        ),
+        alternative_hypotheses=alternatives,
+        recommended_fix=fix_steps,
+        verification_steps=verification[:5],
+        escalate_to=escalate_to[:100] or None,
     )
 
 
-def apply_caps(confidence: float, corr: CorrelationReport, knowledge: KnowledgeResult) -> float:
+def apply_caps(
+    confidence: float, correlation: CorrelationReport, knowledge: KnowledgeResult
+) -> float:
     """Final confidence = min(model confidence, every cap whose condition holds)."""
     caps = [confidence]
     if not knowledge.relevant:
         caps.append(CAP_NO_KB)
     if knowledge.origin_code and not knowledge.origin_code_known:
         caps.append(CAP_CODE_UNKNOWN)
-    if corr.pattern in ("multiple_independent", "unclear"):
+    if correlation.pattern in ("multiple_independent", "unclear"):
         caps.append(CAP_UNCLEAR_PATTERN)
     return round(min(caps), 2)
+
+
+def _clamp(value: float) -> float:
+    return min(max(value, 0.0), 1.0)

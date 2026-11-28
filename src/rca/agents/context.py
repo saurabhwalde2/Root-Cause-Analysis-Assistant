@@ -18,6 +18,8 @@ FALLBACK_ERRORS = (LLMError, BudgetExceeded, DeadlineExceeded, PromptTooLarge)
 
 @dataclass
 class AgentContext:
+    """Everything one agent step may use, plus counters the node copies into the run budget."""
+
     settings: Settings
     tools: ToolRunner
     gateway: LLMGateway | None = None  # None = deterministic only (no-LLM baseline, quota out)
@@ -31,8 +33,9 @@ class AgentContext:
     tokens_thinking: int = 0
     notes: list[str] = field(default_factory=list)  # why a fallback happened, for the trace
 
-    def can_call(self, n: int = 1) -> bool:
-        return self.gateway is not None and self.calls_used + n <= self.llm_allowance
+    def can_call(self, calls: int = 1) -> bool:
+        """True if a gateway is configured and `calls` more calls fit in the allowance."""
+        return self.gateway is not None and self.calls_used + calls <= self.llm_allowance
 
     def llm(self, agent: str, **kwargs: Any) -> LLMResult:
         """Call the gateway within this agent's allowance and account for what it spent."""
