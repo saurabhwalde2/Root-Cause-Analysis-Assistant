@@ -3,6 +3,8 @@
 The query is built in code (reproducible, costs no quota): the origin service and its error
 codes first, then the other non-benign codes, the change type if a change is suspected, and the
 ticket title. "Relevant" means an exact error-code match, or a top cosine at or above tau.
+The expanded second search counts only an exact code match: the words it adds can lift a
+document over tau without any new evidence.
 """
 
 from typing import NamedTuple
@@ -106,6 +108,11 @@ def run(
     )
     top_cosine = max((hit.cosine for hit in hits), default=0.0)
     any_code_match = any(hit.code_match for hit in hits)
+    # An expanded query carries words the code or the model added (neighbours, synonyms), which
+    # can lift a document over tau on their own: there, only an exact code match is evidence.
+    relevant_by_cosine = (
+        query_override is None and top_cosine >= ctx.settings.rag_relevance_threshold
+    )
     origin_code_known = bool(query.origin_code) and any(
         query.origin_code in hit.doc_codes for hit in hits
     )
@@ -113,7 +120,7 @@ def run(
         query_text=text,
         query_codes=query.codes,
         hits=hits,
-        relevant=any_code_match or top_cosine >= ctx.settings.rag_relevance_threshold,
+        relevant=any_code_match or relevant_by_cosine,
         top_cosine=top_cosine,
         origin_code=query.origin_code,
         origin_code_known=origin_code_known,

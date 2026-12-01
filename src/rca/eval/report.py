@@ -243,7 +243,8 @@ def _missed_actions(results: list[IncidentResult]) -> list[str]:
     if not missed:
         return ["None."]
     lines = [
-        "Fix coverage is a keyword match, so paraphrases count as misses. Judge these by hand.",
+        "Fix coverage is a keyword match over each step's action, where and how, so paraphrases"
+        " count as misses. Only the actions are listed here. Judge these by hand.",
         "",
         "| Incident | Expected action | Steps given |",
         "|---|---|---|",

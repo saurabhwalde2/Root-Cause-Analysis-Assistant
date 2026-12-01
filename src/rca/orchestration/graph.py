@@ -1,7 +1,7 @@
 """The LangGraph workflow (ARCHITECTURE §4). LangGraph is imported only in this package.
 
 intake_guard -> log_analysis -> error_correlation -> [cascade | change]* -> knowledge_search
--> (expand_search -> knowledge_search)? -> solution -> verifier -> (solution again)?
+-> expand_search? -> solution -> verifier -> (solution again)?
 -> human_review? -> finalize
 """
 
@@ -77,7 +77,9 @@ def build_graph(deps: Deps, checkpointer: PostgresSaver | None) -> CompiledState
     graph.add_conditional_edges(
         "knowledge_search", route_after_search, {"expand": "expand_search", "solve": "solution"}
     )
-    graph.add_edge("expand_search", "knowledge_search")
+    # The expanded result goes straight to the solution: sending it back through
+    # knowledge_search would re-run the original query and overwrite it.
+    graph.add_edge("expand_search", "solution")
     graph.add_edge("solution", "verifier")
     graph.add_conditional_edges(
         "verifier",

@@ -21,6 +21,7 @@ AGENT = "solution"
 CAP_NO_KB = 0.5  # no knowledge-base document passed the relevance gate
 CAP_CODE_UNKNOWN = 0.5  # the origin's main error code appears in no KB document
 CAP_UNCLEAR_PATTERN = 0.6  # correlation could not single out one origin
+UNCLEAR_PATTERNS = ("multiple_independent", "unclear")  # the patterns that get that cap
 
 
 def run(
@@ -244,7 +245,7 @@ def apply_caps(
         caps.append(CAP_NO_KB)
     if knowledge.origin_code and not knowledge.origin_code_known:
         caps.append(CAP_CODE_UNKNOWN)
-    if correlation.pattern in ("multiple_independent", "unclear"):
+    if correlation.pattern in UNCLEAR_PATTERNS:
         caps.append(CAP_UNCLEAR_PATTERN)
     return round(min(caps), 2)
 

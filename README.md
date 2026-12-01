@@ -104,7 +104,7 @@ flowchart TB
     SO --> VE[Verifier<br/>citations and claims]
     VE -->|unsupported claims, first time| SO
     VE --> NR{Needs a person?}
-    NR -->|low confidence, unknown,<br/>SEV1, failed checks,<br/>competing evidence| HR[Human review<br/>run pauses]
+    NR -->|low confidence, unknown,<br/>SEV1, failed checks,<br/>no single origin,<br/>competing evidence| HR[Human review<br/>run pauses]
     NR -->|no| FI[Finalize]
     HR --> FI
     FI --> OUT([Report, evidence and review in the UI])
@@ -315,7 +315,7 @@ The result is **relevant** when at least one hit's document lists one of the que
 
 The search also records whether the **origin's own error code** appears in any retrieved document. A run can find related documents and still none that mention the code the failure started with; that is how the system recognises a fault no document describes.
 
-If nothing is relevant on the first try, the graph runs `expand_search` once. It asks the model for a better query if the budget allows, or otherwise adds the origin's dependencies and a few synonyms ("timeout failure degraded errors outage"). A run makes at most 2 search attempts.
+If nothing is relevant on the first try, the graph runs `expand_search` once. It asks the model for a better query if the budget allows, or otherwise adds the origin's dependencies and a few synonyms ("timeout failure degraded errors outage"). Its hits go straight to the solution. Because those added words can lift an unrelated document over the cosine threshold on their own, the second search counts as relevant only on an exact error-code match. A run makes at most 2 search attempts.
 
 #### 5. Attaching the fix
 
@@ -513,7 +513,7 @@ Bodies over 64 KB get 413; invalid bodies get 422 without echoing the input. A c
 6. **Evidence**: the cited log lines (with where each service first failed), documents and changes.
 7. **Review**: approve, correct (choose the right cause or starting service) or reject, with an optional comment.
 
-Good first incidents: `INC-2058` (an external payment provider times out and the failure climbs to the gateway) and `INC-2736` (a fault no document describes: the assistant says UNKNOWN and asks for review). A 10-minute demo script is in [docs/demo_script.md](docs/demo_script.md).
+Good first incidents: `INC-2058` (an external payment provider times out and the failure climbs to the gateway) and `INC-2736` (a fault no document describes: the assistant says UNKNOWN and asks for review). A step-by-step guide to every part of the page is in [docs/USER_GUIDE.md](docs/USER_GUIDE.md), and a 10-minute demo script in [docs/demo_script.md](docs/demo_script.md).
 
 ### From PowerShell, through the API
 
@@ -756,6 +756,7 @@ Limits: synthetic data only, one user, no authentication, batch log loading, one
 | [SECURITY.md](SECURITY.md) | threat model, data-use statement, production backlog |
 | [TEST_PLAN.md](TEST_PLAN.md), [EVALUATION.md](EVALUATION.md), [ANALYTICS.md](ANALYTICS.md) | how it is tested, measured and monitored |
 | [TASK.md](TASK.md) | task board and decisions log |
+| [docs/USER_GUIDE.md](docs/USER_GUIDE.md) | how to use the app step by step, with the points to explain to an engineer |
 | [docs/demo_script.md](docs/demo_script.md), [docs/manager_summary.md](docs/manager_summary.md) | the 10-minute demo and the one-page summary |
 | [docs/FEATURE_AUDIT.md](docs/FEATURE_AUDIT.md), [docs/EDGE_CASE_AUDIT.md](docs/EDGE_CASE_AUDIT.md) | what is built and what was wrong; behaviour under bad input, outages and restarts |
 | [docs/architecture.html](docs/architecture.html) | the flow and architecture as diagrams |

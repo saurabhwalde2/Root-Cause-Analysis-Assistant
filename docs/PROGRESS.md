@@ -15,7 +15,7 @@ Single place to see where the project stands. Newest entries on top.
 | Fixed after the test run | Resolution section shown to the solution: dev hand-checked fix coverage 0.85 → 1.00 |
 | Security | injection, masking audit, API fuzz, secrets scan, roles, allow-list; SECURITY.md final, checklist ticked |
 | Docs | all final for the POC and updated 2026-11-30; feature audit in docs/FEATURE_AUDIT.md, diagrams in docs/architecture.html |
-| Tests | 671 pass (database re-seeded with the medium seed-42 data); Ruff clean; edge-case audit 71/71 (before the review fixes) |
+| Tests | 676 pass (2026-12-01, after the workflow bug fixes; database holds the medium seed-42 data); Ruff clean; edge-case audit 71/71 (before the review fixes) |
 
 ### Waiting on you
 1. Confirm on AI Studio the RPM / RPD for the two models and that the project has no billing account (D1.1).
@@ -64,9 +64,49 @@ All at the repo root, as §3.11 lays out. `docs/` keeps the spec (`source/`), th
 | [FEATURE_AUDIT.md](FEATURE_AUDIT.md) | 2026-11-29, second pass | what is built and what is wrong |
 | [architecture.html](architecture.html) | 2026-11-29 | flow and architecture diagrams |
 | [EDGE_CASE_AUDIT.md](EDGE_CASE_AUDIT.md) | 2026-11-30 | the running system under bad input, outages and restarts |
+| [USER_GUIDE.md](USER_GUIDE.md) | 2026-12-01 | how to use the app, step by step |
 | [demo_script.md](demo_script.md) · [manager_summary.md](manager_summary.md) | final | the demo and the one-page summary |
 
 ## Change log
+
+### 2026-12-01: Four workflow bugs fixed
+
+The four bugs confirmed in the improvement review are fixed, each with a regression test:
+- **Expanded search kept.** When the first knowledge search finds nothing, the second, expanded search now reaches the solution. Before, the graph sent it back through the first search, which overwrote it.
+- **Expanded search relevance.** It counts as relevant only on an exact error-code match. The words the expansion adds had lifted a cache-timeout document over the threshold for the two dev unknowns, which then stopped abstaining.
+- **Unsupported claims sent to review.** When the verifier asks for a rewrite but the run has no LLM call left, the report now goes to review with confidence capped at 0.4. Before, it finished unreviewed.
+- **New review reason: no single origin.** A named cause is sent to review when correlation finds no single origin (pattern unclear or multiple independent).
+- **Unknown services skipped.** A latency row from a service outside the taxonomy no longer crashes log analysis.
+
+Checks:
+- 676 tests pass, including the 46 integration tests against the running database.
+- Ruff check and format are clean.
+- The dev evaluation without the model matches the 2026-11-29 run on 14 of 15 incidents. INC-2253's Recall@5 rose from 0.67 to 1.00.
+
+Measured with the model the same day: dev run `eval_dev-20261201T104546Z-llm`.
+- 15/15 incidents give the same category and origin as the 29 Nov run, and the two unknowns still abstain.
+- The same 6 runs go to review.
+- Recall@5 is 0.92 (was 0.91).
+- No dev incident triggers the new "no single origin" reason or runs out of calls before a revision, so those two paths are proven by unit tests only.
+- The API container was rebuilt with the fixes.
+
+Files changed: `orchestration/graph.py`, `orchestration/nodes.py`, `orchestration/routing.py`, `agents/solution.py`, `agents/knowledge_search.py`, `agents/log_analysis.py`, three unit test files, and the architecture, design, agents, README, test-plan and diagram docs.
+
+### 2026-12-01: Improvement review
+
+New [IMPROVEMENT_REPORT.md](IMPROVEMENT_REPORT.md): a full review of the code, evaluation and docs. It lists every weak spot found, each with its severity, file reference and fix, plus a suggested order of work. Headlines:
+- The model does not yet beat the no-LLM baseline, and the evaluation data shares templates with the knowledge base.
+- Confidence is the model's own figure, capped downward only.
+- The services and categories are a closed set.
+- Four workflow bugs were confirmed in the source, the main ones being that the expanded search result is overwritten and that unsupported claims can finish without review when the run is out of LLM calls.
+- Reviews can be stored more than once.
+- Masking misses several common secret formats.
+
+No code changed.
+
+### 2026-12-01: User guide
+
+New [USER_GUIDE.md](USER_GUIDE.md): how to use the app step by step (start, status, pick or add an incident, analyse, the verdict, each tab, review), with the point to make to an engineer at each step, a short summary of what the assistant is and is not, and what to do when something goes wrong. The labels match the UI code. Linked from the README. No code changed.
 
 ### 2026-11-30: README explains how RAG works
 

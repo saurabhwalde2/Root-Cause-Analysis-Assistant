@@ -249,6 +249,14 @@ def test_errors_on_callers_benign_codes_and_uncoded_lines_are_not_competing() ->
     assert competing_evidence(callers, correlation(), ChangeReport()) == []
 
 
+def test_an_unclear_or_multiple_origin_asks_for_review() -> None:
+    # The 0.6 cap for these patterns equals the threshold, so the cap alone sends nothing.
+    for pattern, wording in (("unclear", "unclear"), ("multiple_independent", "multiple")):
+        s = state(report=report(), correlation=correlation(pattern), log_findings=CHAIN)
+        reasons = review_reasons(s, 0.6)
+        assert len(reasons) == 1 and wording in reasons[0]
+
+
 def test_unknown_reports_are_not_also_flagged_for_competing_evidence() -> None:
     two_changes = ChangeReport(candidates=[change(GATEWAY, "low", "CHG-2")])
     s = state(

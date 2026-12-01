@@ -61,7 +61,7 @@ class IncidentResult:
     cache_hits: int
     tokens: int
     evidence: list[str] = field(default_factory=list)
-    fix_steps: list[str] = field(default_factory=list)
+    fix_steps: list[str] = field(default_factory=list)  # actions only, for display
     missed_actions: list[str] = field(default_factory=list)  # for a person to check by hand
     summary: str = ""
     error: str | None = None
@@ -90,6 +90,7 @@ def score_run(run: dict[str, Any], label: dict[str, Any]) -> IncidentResult:
     retrieved_docs = [hit.doc_id for hit in knowledge.hits] if knowledge else []
     relevant_docs = label["relevant_doc_ids"]
     fix_steps = [step["action"] for step in report.get("recommended_fix", [])]
+    fix_text = " ".join(_step_text(step) for step in report.get("recommended_fix", []))
     verification = _model(run, "verification", VerificationResult)
 
     return IncidentResult(
@@ -112,7 +113,7 @@ def score_run(run: dict[str, Any], label: dict[str, Any]) -> IncidentResult:
         recall_at_5=recall_at_k(retrieved_docs, relevant_docs),
         reciprocal_rank=reciprocal_rank(retrieved_docs, relevant_docs),
         citation_validity=_citation_validity(run, knowledge),
-        fix_coverage=fix_coverage(label["key_fix_actions"], fix_steps),
+        fix_coverage=fix_coverage(label["key_fix_actions"], [fix_text]),
         unsupported_claims=len(verification.unsupported_claims)
         if verification and verification.llm_checked
         else None,
@@ -130,11 +131,21 @@ def score_run(run: dict[str, Any], label: dict[str, Any]) -> IncidentResult:
         missed_actions=[
             action
             for action in label["key_fix_actions"]
-            if difficulty != "unknown" and not action_matched(action, " ".join(fix_steps))
+            if difficulty != "unknown" and not action_matched(action, fix_text)
         ],
         summary=report.get("summary", ""),
         error=run.get("error"),
     )
+
+
+def _step_text(step: dict[str, Any]) -> str:
+    """A fix step as the engineer reads it: action, where and how.
+
+    Since 2026-12-01. Scoring the action alone missed correct steps that name the service or
+    the concrete change only in `where` or `how` ("Roll back the release" / "the order-service
+    deployment"). Check and risk are left out: they say how to verify, not what to do.
+    """
+    return " ".join(filter(None, (step.get("action"), step.get("where"), step.get("how"))))
 
 
 def _model[ModelT: BaseModel](run: dict[str, Any], key: str, model: type[ModelT]) -> ModelT | None:

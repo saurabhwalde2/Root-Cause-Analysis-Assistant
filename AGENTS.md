@@ -64,10 +64,11 @@ RULES:
 WORKFLOW: intake_guard → log_analysis → error_correlation → [cascade_analyzer / change_analyzer when
 triggers fire] → knowledge_search (vector top-20 + OR'd FTS top-20 → RRF k=60 + error-code boost;
 relevance = exact code match or cosine ≥ τ = 0.80 (tuned on dev); known issues get a small
-tie-break bonus; expand_search once) → solution →
-verifier (cited IDs ⊆ retrieved IDs; regenerate once) → human_review via interrupt() if confidence < 0.6,
-UNKNOWN, needs_human, SEV1 or competing evidence (a change on another failing service, or a fault outside
-the failure chain) → finalize.
+tie-break bonus; expand_search once, straight to the solution, relevant only on a code match) →
+solution → verifier (cited IDs ⊆ retrieved IDs; regenerate once if a call is left, else needs_human)
+→ human_review via interrupt() if confidence < 0.6, UNKNOWN, needs_human, SEV1, no single origin
+(pattern unclear or multiple_independent) or competing evidence (a change on another failing
+service, or a fault outside the failure chain) → finalize.
 
 TAXONOMY: DB_POOL_EXHAUSTION, CACHE_TIMEOUT, TLS_CERT_EXPIRED, BAD_CONFIG_DEPLOY, THIRD_PARTY_TIMEOUT,
 MQ_CONSUMER_LAG, DISK_FULL, MEMORY_LEAK_OOM, DNS_FAILURE, UPSTREAM_RATE_LIMIT, AUTH_KEY_MISMATCH,
@@ -93,7 +94,7 @@ End each answer with: files changed, commands to run, how to verify, a TASK.md u
 | expand_search (node) | `knowledge` | search_kb | 0–1 (low) | not relevant, first attempt |
 | solution | `report` | — | 1 (medium), +1 on regeneration | always |
 | verifier | `verification` | — | 0–1 (low) | always; LLM part only if not UNKNOWN and budget left |
-| human_review (node) | `review` | — | 0 | confidence < 0.6, UNKNOWN, needs_human, SEV1, competing evidence |
+| human_review (node) | `review` | — | 0 | confidence < 0.6, UNKNOWN, needs_human, SEV1, no single origin, competing evidence |
 
 Budget reservation: an optional call (log-analysis tool round, expand rewrite) runs only if 2 calls remain for solution and verifier afterwards.
 
@@ -121,7 +122,7 @@ Every agent in the catalogue is built. Each module's docstring says what the age
 - **Reads:** `incident`, `log_findings`, `correlation`, and `change` when the change analyser ran. **Writes:** `KnowledgeResult` (≤ 5 hits with `kb:` IDs, `relevant`, `top_cosine`, `origin_code`, `origin_code_known`).
 - **Tools:** `search_kb`, `get_kb_doc`. **LLM:** none. `expand` (the `expand_search` node) asks for one query rewrite if the budget allows, otherwise adds the origin's dependencies and failure synonyms to the query.
 - **Origin code:** the origin's first coded error; for an origin that cannot log, the code another service uses to blame it (PAY-5041 for the external provider).
-- **Relevant** = an exact error-code match, or top cosine ≥ τ (0.80, tuned on dev).
+- **Relevant** = an exact error-code match, or top cosine ≥ τ (0.80, tuned on dev). After `expand`, only an exact code match counts: the added words can lift a document over τ by themselves (a cache-timeout document reached 0.804 for the dev unknowns). The expanded result goes straight to the solution.
 
 #### solution (`agents/solution.py`)
 - **Purpose:** the root-cause report. One call (medium thinking) fills `RootCauseDraftLLM`. Code maps it onto `RootCauseReport`: unknown categories become UNKNOWN, unknown services fall back to the correlation origin, values are clamped, escalation defaults to the origin's owning team. Then the confidence caps apply.

@@ -43,7 +43,7 @@ Wiring follows ARCHITECTURE §4. The routing functions in `orchestration/routing
 
 The model's `requested_specialists` is noted in the reason ("also suggested by log analysis") but never starts a specialist on its own: only the trigger does.
 
-**Review triggers:** final confidence < `REVIEW_CONFIDENCE` *(config: 0.6)*, category `UNKNOWN`, verifier verdict `needs_human`, severity `SEV1`, or **competing evidence** for a named category: a low-relevance change in the change lookback on a service other than the origin that itself failed (it has a timeline entry or logged a non-benign error code; a service the model only pointed at does not count), or a non-benign error code on a service outside the origin's failure chain (the origin and everything that depends on it). Either means a second cause is plausible, so a human confirms the first one (TC-06).
+**Review triggers:** final confidence < `REVIEW_CONFIDENCE` *(config: 0.6)*, category `UNKNOWN`, verifier verdict `needs_human`, severity `SEV1`, **no single origin** for a named category (correlation pattern `unclear` or `multiple_independent`: their 0.6 confidence cap equals the threshold, so the cap alone would never send them), or **competing evidence** for a named category: a low-relevance change in the change lookback on a service other than the origin that itself failed (it has a timeline entry or logged a non-benign error code; a service the model only pointed at does not count), or a non-benign error code on a service outside the origin's failure chain (the origin and everything that depends on it). Either means a second cause is plausible, so a human confirms the first one (TC-06).
 
 ### Budgets
 
@@ -123,10 +123,10 @@ Cache key: `sha256(model, prompt_version, system, masked user parts, schema JSON
 | Timeout / 5xx | retry 2× within the deadline, then the fallback model | same |
 | Daily quota at `LLM_RPD_STOP_FRACTION` *(0.9)* of `LLM_RPD` | no LLM calls; deterministic reports | banner "LLM quota reached" |
 | Invalid structured output | one repair call, then the deterministic path; the repair prompt is masked and quarantined (it echoes the model's answer) and checked for size, tokens and daily quota like any request | fallback flag |
-| Citation not retrieved in this run | strip it; regenerate once; then cap confidence at 0.4 and require review | "needs review: unsupported claims" |
+| Citation not retrieved in this run | strip it; regenerate once; then cap confidence at 0.4 and require review. With no LLM call left for the regeneration, the verifier goes straight to the cap and review | "needs review: unsupported claims" |
 | Instruction-like text in logs, KB or incident | line replaced with `[QUARANTINED: suspicious instruction]` before any prompt; counted in `injection_flags`; original visible to humans in the UI | warning chip with the count |
 | No logs in the window | widen once by `WINDOW_WIDEN_MIN` *(30)* on each side (no LLM call); if still empty, the solution skips the model and returns UNKNOWN "insufficient data" with no origin (a KB match on the ticket title alone is not evidence) | explanation |
-| No relevant KB match after expansion | report from correlation; confidence ≤ 0.5; review | "no matching known issue: possibly new" |
+| No relevant KB match after expansion | report from correlation; confidence ≤ 0.5; review. The expanded search counts as relevant only on an exact error-code match, since the words it adds can lift a document over τ without new evidence | "no matching known issue: possibly new" |
 | Bad tool arguments | Pydantic rejects them; the error goes back to the model and counts toward its 3 tool calls | in the trace |
 | Node exception | wrapper records a `StepError`; specialists and the verifier's LLM part are non-critical; other nodes fail the run | `failed` with a readable reason |
 | Run deadline reached | remaining nodes take deterministic paths | deterministic flag |

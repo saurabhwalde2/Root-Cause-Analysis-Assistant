@@ -88,12 +88,12 @@ flowchart TB
     CH --> KS
     KS --> REL{relevant?}
     REL -->|no, first attempt| EX[expand_search<br/>≤ 1 LLM call]
-    EX --> KS
+    EX -->|expanded hits| SO
     REL -->|yes, or retried| SO[solution<br/>1 LLM call]
     SO --> VE[verifier<br/>citations + 0–1 LLM call]
     VE -->|unsupported claims,<br/>first time| SO
     VE --> NR{needs review?}
-    NR -->|conf < 0.6 · UNKNOWN ·<br/>ungrounded · SEV1 ·<br/>competing evidence| HR[human_review<br/>interrupt]
+    NR -->|conf < 0.6 · UNKNOWN ·<br/>ungrounded · SEV1 · no single origin ·<br/>competing evidence| HR[human_review<br/>interrupt]
     NR -->|no| FI[finalize]
     HR --> FI
     FI --> T((end))

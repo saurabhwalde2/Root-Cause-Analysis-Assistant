@@ -11,6 +11,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
+from rca.agents.solution import UNCLEAR_PATTERNS
 from rca.agents.verifier import apply_verification
 from rca.schemas.findings import CorrelationReport, LogFindings
 from rca.schemas.knowledge import ChangeReport
@@ -150,8 +151,20 @@ def review_reasons(state: RCAState, threshold: float) -> list[str]:
     if state.incident.severity == Severity.SEV1:
         reasons.append("SEV1 incident")
     if report.root_cause_category != RootCauseCategory.UNKNOWN:
+        reasons += _unclear_origin(state.correlation)
         reasons += competing_evidence(state.log_findings, state.correlation, state.change)
     return reasons
+
+
+def _unclear_origin(correlation: CorrelationReport | None) -> list[str]:
+    """A review reason when correlation could not single out one origin.
+
+    The confidence cap for these patterns equals the review threshold, so the cap alone never
+    sends such a report to review.
+    """
+    if correlation is None or correlation.pattern not in UNCLEAR_PATTERNS:
+        return []
+    return [f"failure pattern is {correlation.pattern.replace('_', ' ')}: no single origin"]
 
 
 def competing_evidence(

@@ -102,6 +102,24 @@ def test_a_correct_run_is_scored_against_its_label() -> None:
     assert result.tokens == 3700 and result.succeeded and not result.needs_review
 
 
+def test_fix_coverage_reads_where_and_how_as_well_as_the_action() -> None:
+    # The action alone names neither the service nor what to restore; where and how do.
+    step = FixStep(
+        order=1,
+        action="Roll back the release.",
+        where="the order-service deployment",
+        how="restore the previous DB_POOL_MAX value",
+        check="order errors stop",
+        risk="low",
+    )
+    run = _run(["log:7"])
+    run["report"]["recommended_fix"] = [step.model_dump(mode="json")]
+    label = {**LABEL, "key_fix_actions": ["rollback order-service deploy", "restore DB_POOL_MAX"]}
+    result = score_run(run, label)
+    assert result.fix_coverage == 1.0 and result.missed_actions == []
+    assert result.fix_steps == ["Roll back the release."]  # only the actions are displayed
+
+
 def test_a_failed_run_scores_as_wrong_not_as_a_crash() -> None:
     run = {"run_id": "r-2", "status": "failed", "report": None, "steps": [], "error": "boom"}
     result = score_run(run, LABEL)

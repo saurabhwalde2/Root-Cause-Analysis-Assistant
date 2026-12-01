@@ -223,7 +223,7 @@ def solution_node(state: RCAState, deps: Deps) -> dict[str, Any]:
 
 
 def verifier_node(state: RCAState, deps: Deps) -> dict[str, Any]:
-    """Check the report."""
+    """Check the report; a revision the run can no longer afford becomes a human review."""
     regenerations_left = state.budget.max_regenerations - state.budget.regenerations
 
     def body(ctx: AgentContext) -> dict[str, Any]:
@@ -238,6 +238,11 @@ def verifier_node(state: RCAState, deps: Deps) -> dict[str, Any]:
             regenerations_left,
             state.verification,
         )
+        calls_after = spend(state.budget, ctx.calls_used, ctx.tokens_used).calls_left
+        if verification.verdict == "revise" and calls_after < 1:
+            # Routing cannot afford the regeneration, so a "revise" would finalize the report
+            # with its unsupported claims uncapped and unreviewed; a human checks them instead.
+            verification = verification.model_copy(update={"verdict": "needs_human"})
         return {"verification": verification}
 
     return _step(state, deps, "verifier", body)

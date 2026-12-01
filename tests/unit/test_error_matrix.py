@@ -32,6 +32,7 @@ from rca.errors import (
     QuotaExhausted,
 )
 from rca.orchestration import nodes
+from rca.orchestration.graph import build_graph
 from rca.orchestration.routing import review_reasons, route_after_search, route_after_verify
 from rca.schemas.findings import CorrelationReport, TimelineEntry
 from rca.schemas.incident import IncidentInput, TimeWindow
@@ -254,6 +255,12 @@ def test_no_relevant_match_is_expanded_once_then_solved() -> None:
     assert route_after_search(second) == "solve"
 
 
+def test_the_expanded_search_result_goes_straight_to_the_solution() -> None:
+    # Back through knowledge_search, the original query would overwrite the expanded hits.
+    graph = build_graph(StepDeps(), None).get_graph()
+    assert {edge.target for edge in graph.edges if edge.source == "expand_search"} == {"solution"}
+
+
 def test_no_relevant_match_caps_confidence_and_sends_the_report_to_review() -> None:
     gateway = FakeLLMGateway({"solution.report": DRAFT})
     ctx = make_ctx(FakeTools({}), gateway, allowance=2)
@@ -298,6 +305,22 @@ def test_a_citation_that_was_not_retrieved_is_revised_once_then_capped() -> None
     assert shown.evidence_refs == ["log:88123"] and shown.confidence <= 0.4
     spent = make_state(report=report, verification=second, budget=Budget(regenerations=1))
     assert route_after_verify(spent) == "review"
+
+
+def test_a_revision_the_run_cannot_afford_goes_to_review_instead() -> None:
+    report = make_report(evidence_refs=["kb:KI-999#c4", "log:88123"])
+    base = make_state(
+        report=report, log_findings=FINDINGS, correlation=CORRELATION, knowledge=KNOWLEDGE
+    )
+    with_calls = nodes.verifier_node(base, StepDeps())["verification"]
+    assert with_calls.verdict == "revise"
+
+    out_of_calls = base.model_copy(update={"budget": Budget(llm_calls_used=5)})
+    verification = nodes.verifier_node(out_of_calls, StepDeps())["verification"]
+    assert verification.verdict == "needs_human"
+    state = out_of_calls.model_copy(update={"verification": verification})
+    assert route_after_verify(state) == "review"
+    assert verifier.apply_verification(report, verification).confidence <= 0.4
 
 
 def test_a_category_no_retrieved_document_carries_becomes_unknown() -> None:

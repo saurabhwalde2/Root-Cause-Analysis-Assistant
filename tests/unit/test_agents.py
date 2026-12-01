@@ -91,6 +91,13 @@ def test_log_analysis_deterministic_drops_benign_and_quarantines_injection() -> 
     assert f.suspected_services[0] == PAY
 
 
+def test_log_analysis_skips_unknown_services_in_latency_rows() -> None:
+    unknown = LatencyRow(service="search-service", baseline_p95_ms=50, window_p95_ms=9000)
+    summary = SUMMARY.model_copy(update={"latency": [unknown, *SUMMARY.latency]})
+    f = log_analysis.run(INC, make_ctx(FakeTools({"get_error_summary": summary})))
+    assert [shift.service for shift in f.latency_shifts] == [PAY]
+
+
 def test_log_analysis_widens_an_empty_window_once() -> None:
     calls = []
 
@@ -242,6 +249,19 @@ def test_relevance_needs_code_match_or_high_cosine() -> None:
     )
     k = knowledge_search.run(INC, FINDINGS, CORR, make_ctx(tools))
     assert not k.relevant and not k.origin_code_known  # 0.79 < tau 0.80, no code match
+
+
+def test_an_expanded_search_counts_only_an_exact_code_match_as_relevant() -> None:
+    # The words the expansion adds lifted an unrelated document over tau on dev (0.804).
+    first = KnowledgeResult(query_text="q", query_codes=["PAY-4012"], relevant=False)
+    lifted = hit("KI-003", "CACHE_TIMEOUT", False, 0.81, ("REDIS-2001",))
+    tools = FakeTools({"search_kb": [lifted], "get_kb_doc": None})
+    k = knowledge_search.expand(INC, FINDINGS, CORR, first, make_ctx(tools))
+    assert not k.relevant and k.hits == [lifted] and "outage" in k.query_text
+    tools = FakeTools(
+        {"search_kb": [hit("KI-007", "DB_POOL_EXHAUSTION", True)], "get_kb_doc": None}
+    )
+    assert knowledge_search.expand(INC, FINDINGS, CORR, first, make_ctx(tools)).relevant
 
 
 # ------------------------------------------------------------------ fallback / solution

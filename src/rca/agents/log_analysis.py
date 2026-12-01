@@ -59,7 +59,8 @@ def _deterministic_findings(summary: ErrorSummary, window: TimeWindow) -> LogFin
             window_p95_ms=row.window_p95_ms,
         )
         for row in summary.latency
-        if row.baseline_p95_ms > 0
+        if parse_service(row.service) is not None  # as for clusters: ServiceId() would raise
+        and row.baseline_p95_ms > 0
         and row.window_p95_ms >= LATENCY_SHIFT_FACTOR * row.baseline_p95_ms
     ]
     suspects = [cluster.service for cluster in clusters] + [
