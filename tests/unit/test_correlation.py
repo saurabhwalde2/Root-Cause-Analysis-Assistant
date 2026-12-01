@@ -79,6 +79,13 @@ def test_origin_is_first_failing_dependency_not_the_gateway() -> None:  # TC-02
     assert rep.timeline[0].ref_id.startswith("log:")
 
 
+def test_the_report_says_when_the_span_tool_cut_its_result() -> None:
+    assert not run(db_pool_cascade()).truncated
+    data = FailingSpans(spans=db_pool_cascade(), untraced_signals={}, truncated=True)
+    tools = FakeTools({"get_failing_spans": data, "get_deploy_events": []})
+    assert correlation.run(FINDINGS, make_ctx(tools)).truncated
+
+
 def test_clock_skew_within_tolerance_goes_to_the_deeper_service() -> None:
     # gateway timestamp 40 ms *earlier* than payment's (host skew), within the 50 ms tolerance
     rep = run(db_pool_cascade(skew_gateway_ms=-65))

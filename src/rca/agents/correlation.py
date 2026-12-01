@@ -85,6 +85,7 @@ def run(findings: LogFindings, ctx: AgentContext) -> CorrelationReport:
         hypotheses=_hypotheses(first_failure_counts, first_failures, origin, loudest_first),
         traces_examined=total,
         recent_changes=_recent_changes(ctx, suspects, first_error),
+        truncated=failing.truncated,
     )
 
 

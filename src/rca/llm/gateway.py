@@ -368,20 +368,28 @@ class GeminiGateway:
         """One logical call: physical attempts with backoff until success, limit or deadline."""
 
         def should_stop(state: RetryCallState) -> bool:
-            """Stop after the attempt limit or once the deadline is near."""
+            """Stop after the attempt limit, once the deadline is near, or when the provider
+            asks for a wait that would pass the deadline (the fallback model may still answer).
+            """
             error = state.outcome.exception() if state.outcome else None
             if isinstance(error, LLMRateLimited):
                 limit = MAX_ATTEMPTS_ON_RATE_LIMIT
+                spare = self._spare_s(request.deadline)
+                if error.retry_after_s and spare is not None and error.retry_after_s > spare:
+                    return True
             else:
                 limit = MAX_ATTEMPTS_OTHERWISE
             return state.attempt_number >= limit or not self._time_left(request.deadline)
 
         def backoff_seconds(state: RetryCallState) -> float:
-            """Retry-After if given, else exponential with jitter."""
+            """Retry-After if given, else exponential with jitter; never past the deadline."""
             error = state.outcome.exception() if state.outcome else None
             if isinstance(error, LLMRateLimited) and error.retry_after_s:
-                return error.retry_after_s
-            return 2**state.attempt_number + random.uniform(0, 1)  # noqa: S311 - jitter, not security
+                delay = error.retry_after_s
+            else:
+                delay = 2**state.attempt_number + random.uniform(0, 1)  # noqa: S311 - jitter
+            spare = self._spare_s(request.deadline)
+            return delay if spare is None else max(0.0, min(delay, spare))
 
         retrying = Retrying(
             stop=should_stop,

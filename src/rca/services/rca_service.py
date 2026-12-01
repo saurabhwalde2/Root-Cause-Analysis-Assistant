@@ -13,10 +13,14 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
+import psycopg
+from pydantic import ValidationError
+
 from rca.agents.intake import build_incident
 from rca.orchestration.graph import build_graph, resume_with, run_config
 from rca.orchestration.nodes import NodeFailed
 from rca.privacy.masking import mask_text
+from rca.schemas.api import IncidentCreate
 from rca.schemas.state import Budget, HumanReview, RCAState
 from rca.services.deps import Deps
 from rca.services.references import describe
@@ -34,6 +38,10 @@ class Conflict(RuntimeError):
     """The request clashes with the current state, e.g. a duplicate incident (HTTP 409)."""
 
 
+class InvalidInput(ValueError):
+    """The request passed validation but cannot be stored as given (HTTP 422)."""
+
+
 class RCAService:
     """Use-cases behind the API, running analyses on a small thread pool."""
 
@@ -46,7 +54,10 @@ class RCAService:
         self.graph = build_graph(deps, checkpointer)
         self._pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="rca-run")
         self._live: set[str] = set()  # runs this process has queued or is running
+        self._live_by_incident: dict[str, str] = {}  # incident ID -> its live run
         self._live_lock = threading.Lock()
+        # The API is one process, so a process lock is enough to apply one review at a time.
+        self._review_lock = threading.Lock()
 
     # ------------------------------------------------------------------ incidents
     def list_incidents(self) -> list[dict]:
@@ -54,40 +65,69 @@ class RCAService:
         return self.deps.repo.list_incidents()
 
     def create_incident(self, incident: dict) -> dict:
-        """Store a new incident; its free text is masked before it reaches the database."""
-        secret = self.deps.settings.require("pseudonym_secret").encode()
-        if self.deps.repo.get_incident(incident["incident_id"]):
-            raise Conflict(f"{incident['incident_id']} already exists")
+        """Store a new incident and return it; its free text is masked before it is stored.
+
+        Raises InvalidInput if masking pushes the text over its length limit, and Conflict if
+        the incident ID is taken.
+        """
         masked = {
             **incident,
-            "title": mask_text(incident["title"], secret)[0],
-            "symptom": mask_text(incident["symptom"], secret)[0],
+            "title": self._mask(incident["title"]),
+            "symptom": self._mask(incident["symptom"]),
         }
-        self.deps.repo.create_incident(masked)
+        # A placeholder can be longer than what it replaces, and the database checks the same
+        # limits on the masked text, so the masked text is checked again here.
+        try:
+            IncidentCreate.model_validate(masked)
+        except ValidationError:
+            raise InvalidInput(
+                "the title or symptom is too long once personal data is masked; shorten it"
+            ) from None
+        if self.deps.repo.get_incident(incident["incident_id"]):
+            raise Conflict(f"{incident['incident_id']} already exists")
+        try:
+            self.deps.repo.create_incident(masked)
+        except psycopg.errors.UniqueViolation:  # created by another request since the check
+            raise Conflict(f"{incident['incident_id']} already exists") from None
         return masked
+
+    def _mask(self, text: str) -> str:
+        """`text` with personal data and secrets replaced by keyed-hash placeholders."""
+        return mask_text(text, self.deps.settings.require("pseudonym_secret").encode())[0]
 
     # ------------------------------------------------------------------ runs
     def start_run(self, incident_id: str, run_mode: str | None = None, wait: bool = False) -> str:
-        """Start an analysis and return its run ID; `wait=True` runs it in this thread."""
+        """Start an analysis and return its run ID; `wait=True` runs it in this thread.
+
+        If this process already has a run queued or running for the incident, that run's ID
+        is returned and nothing new starts, so repeated clicks do not spend the quota again.
+        """
         run_mode = run_mode or self.default_run_mode
         row = self.deps.repo.get_incident(incident_id)
         if row is None:
             raise NotFound(f"incident {incident_id} not found")
         settings = self.deps.settings
-        run_id = self.deps.repo.start_run(incident_id, run_mode, settings.llm_model_default)
+        incident = build_incident(row, settings)  # before the run is registered: it can raise
+        # The check and the insert share the lock, so two requests cannot both start a run.
+        with self._live_lock:
+            live = self._live_by_incident.get(incident_id)
+            if live:
+                log.info("run already in progress for %s", incident_id, extra={"run_id": live})
+                return live
+            run_id = self.deps.repo.start_run(incident_id, run_mode, settings.llm_model_default)
+            self._live.add(run_id)
+            self._live_by_incident[incident_id] = run_id
         initial = RCAState(
             run_id=run_id,
             run_mode=run_mode,
-            deadline_at=time.time() + settings.run_deadline_s,
-            incident=build_incident(row, settings),
+            deadline_at=0.0,  # set by _execute when a worker starts the run
+            incident=incident,
             budget=Budget(
                 max_llm_calls=settings.llm_max_calls_per_run if self.deps.gateway else 0,
                 max_tokens=settings.llm_max_tokens_per_run,
             ),
         )
         log.info("run started for %s (%s)", incident_id, run_mode, extra={"run_id": run_id})
-        with self._live_lock:
-            self._live.add(run_id)
         if wait:
             self._execute(initial)
         else:
@@ -96,11 +136,19 @@ class RCAService:
 
     def _execute(self, initial: RCAState) -> None:
         """Run the graph to completion or to the review pause; never raises."""
+        # The clock starts now, not when the run was queued: a run that waited for a worker
+        # would otherwise start with part of its time gone and fall back to the evidence-only
+        # report.
+        deadline_at = time.time() + self.deps.settings.run_deadline_s
+        initial = initial.model_copy(update={"deadline_at": deadline_at})
+        incident_id = initial.incident.incident_id
         try:
             self._run_graph(initial)
         finally:
             with self._live_lock:
                 self._live.discard(initial.run_id)
+                if self._live_by_incident.get(incident_id) == initial.run_id:
+                    del self._live_by_incident[incident_id]
 
     def _run_graph(self, initial: RCAState) -> None:
         """Invoke the graph and record how the run ended."""
@@ -175,24 +223,43 @@ class RCAService:
         return datetime.now(UTC) - started_at > timedelta(seconds=self._orphan_age_s())
 
     def review(self, run_id: str, review: HumanReview) -> dict:
-        """Resume a paused run with the review, or just record it if the run has finished."""
-        run = self.get_run(run_id)
-        if run["status"] == "awaiting_review":
+        """Resume a paused run with the review, or just record it if the run has finished.
+
+        The comment is masked first, so neither the review table nor the checkpoint holds it
+        raw. Raises InvalidInput if masking makes it too long, NotFound for an unknown run and
+        Conflict for a run that cannot be reviewed now.
+        """
+        if review.comments:
+            masked = review.model_dump() | {"comments": self._mask(review.comments)}
             try:
-                self.graph.invoke(resume_with(review.model_dump(mode="json")), run_config(run_id))
-            except NodeFailed as exc:
-                self._fail(run_id, str(exc))
-        elif run["status"] == "completed":
-            self.deps.repo.insert_review(
-                run_id,
-                review.decision,
-                review.corrected_category.value if review.corrected_category else None,
-                review.corrected_origin.value if review.corrected_origin else None,
-                review.comments,
-                review.reviewer,
-            )
-        else:
-            raise Conflict(f"run {run_id} is {run['status']}; it cannot be reviewed now")
+                review = HumanReview.model_validate(masked)
+            except ValidationError:
+                raise InvalidInput(
+                    "the comment is too long once personal data is masked; shorten it"
+                ) from None
+        # Without the lock, two clicks both read "awaiting_review" and both resume the run,
+        # which stores two reviews and finalizes the run twice.
+        with self._review_lock:
+            run = self.get_run(run_id)
+            if _repeats_latest_review(run, review):
+                return run  # a repeated click: this decision is already stored
+            if run["status"] == "awaiting_review":
+                try:
+                    resume = resume_with(review.model_dump(mode="json"))
+                    self.graph.invoke(resume, run_config(run_id))
+                except NodeFailed as exc:
+                    self._fail(run_id, str(exc))
+            elif run["status"] == "completed":
+                self.deps.repo.insert_review(
+                    run_id,
+                    review.decision,
+                    review.corrected_category.value if review.corrected_category else None,
+                    review.corrected_origin.value if review.corrected_origin else None,
+                    review.comments,
+                    review.reviewer,
+                )
+            else:
+                raise Conflict(f"run {run_id} is {run['status']}; it cannot be reviewed now")
         return self.get_run(run_id)
 
     def sweep_orphans(self) -> int:
@@ -229,3 +296,10 @@ class RCAService:
     def shutdown(self) -> None:
         """Stop taking runs; runs in progress are abandoned."""
         self._pool.shutdown(wait=False, cancel_futures=True)
+
+
+def _repeats_latest_review(run: dict, review: HumanReview) -> bool:
+    """True if the run's latest stored review is exactly this decision (a repeated click)."""
+    stored = run.get("reviews") or []
+    wanted = review.model_dump(mode="json")
+    return bool(stored) and all(stored[-1].get(key) == value for key, value in wanted.items())

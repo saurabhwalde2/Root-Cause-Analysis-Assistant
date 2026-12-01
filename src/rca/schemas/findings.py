@@ -41,6 +41,7 @@ class LogFindings(BaseModel):
     suspected_services: list[ServiceId] = Field(default_factory=list)
     requested_specialists: list[Literal["cascade", "change"]] = Field(default_factory=list)
     injection_flags: int = 0
+    truncated: bool = False  # the window held more error clusters than the log tool returns
 
 
 class Hypothesis(BaseModel):
@@ -76,6 +77,7 @@ class CorrelationReport(BaseModel):
     hypotheses: list[Hypothesis] = Field(default_factory=list, max_length=3)
     traces_examined: int = 0
     recent_changes: list[str] = Field(default_factory=list)  # change IDs in the lookback
+    truncated: bool = False  # more failing spans than the tool returns; the latest were not read
 
     def failure_share(self) -> str:
         """How the origin was found, in words: its share of failing requests, or why none."""

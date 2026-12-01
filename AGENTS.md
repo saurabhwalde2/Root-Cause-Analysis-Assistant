@@ -66,7 +66,7 @@ triggers fire] → knowledge_search (vector top-20 + OR'd FTS top-20 → RRF k=6
 relevance = exact code match or cosine ≥ τ = 0.80 (tuned on dev); known issues get a small
 tie-break bonus; expand_search once, straight to the solution, relevant only on a code match) →
 solution → verifier (cited IDs ⊆ retrieved IDs; regenerate once if a call is left, else needs_human)
-→ human_review via interrupt() if confidence < 0.6, UNKNOWN, needs_human, SEV1, no single origin
+→ human_review via interrupt() if confidence < 0.6, UNKNOWN, needs_human, SEV1, no single origin, busy window cut short
 (pattern unclear or multiple_independent) or competing evidence (a change on another failing
 service, or a fault outside the failure chain) → finalize.
 
@@ -94,7 +94,7 @@ End each answer with: files changed, commands to run, how to verify, a TASK.md u
 | expand_search (node) | `knowledge` | search_kb | 0–1 (low) | not relevant, first attempt |
 | solution | `report` | — | 1 (medium), +1 on regeneration | always |
 | verifier | `verification` | — | 0–1 (low) | always; LLM part only if not UNKNOWN and budget left |
-| human_review (node) | `review` | — | 0 | confidence < 0.6, UNKNOWN, needs_human, SEV1, no single origin, competing evidence |
+| human_review (node) | `review` | — | 0 | confidence < 0.6, UNKNOWN, needs_human, SEV1, no single origin, competing evidence, busy window cut short (a log tool hit its row cap) |
 
 Budget reservation: an optional call (log-analysis tool round, expand rewrite) runs only if 2 calls remain for solution and verifier afterwards.
 

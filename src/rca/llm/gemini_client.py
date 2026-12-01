@@ -96,6 +96,13 @@ class GeminiClient:
             raise LLMServerError(f"{exc.code} from {model}") from None
         except (httpx.TimeoutException, TimeoutError):
             raise LLMTimeout(f"timeout calling {model}") from None
+        except httpx.TransportError as exc:
+            # No network, DNS failure or reset connection. The SDK re-raises these as they are,
+            # and the agents fall back only on rca.errors types. This clause stays after the
+            # timeout one, because a timeout is also a TransportError.
+            raise LLMServerError(f"network error calling {model}: {type(exc).__name__}") from None
+        except genai_errors.APIError as exc:  # a status the SDK maps to neither 4xx nor 5xx
+            raise LLMServerError(f"{exc.code} from {model}") from None
         usage = resp.usage_metadata
         calls = [(fc.name or "", dict(fc.args or {})) for fc in (resp.function_calls or [])]
         finish = None

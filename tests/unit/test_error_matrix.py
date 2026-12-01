@@ -30,6 +30,7 @@ from rca.errors import (
     LLMTimeout,
     LLMUnavailable,
     QuotaExhausted,
+    ToolError,
 )
 from rca.orchestration import nodes
 from rca.orchestration.graph import build_graph
@@ -200,19 +201,43 @@ def failing_agent(ctx: AgentContext) -> dict[str, Any]:
     raise RuntimeError("boom")
 
 
+HIDDEN = "RuntimeError (details in the API log)"
+
+
 def test_a_failing_specialist_is_recorded_and_the_run_carries_on() -> None:
     deps = StepDeps()
     update = nodes._step(make_state(), deps, "cascade_analyzer", failing_agent, critical=False)
-    assert update == {"errors": [StepError(agent="cascade_analyzer", error="RuntimeError: boom")]}
+    assert update == {"errors": [StepError(agent="cascade_analyzer", error=HIDDEN)]}
     assert deps.repo.finished[0]["status"] == "error"
-    assert deps.repo.finished[0]["error"] == "RuntimeError: boom"
+    assert deps.repo.finished[0]["error"] == HIDDEN
 
 
 def test_a_failing_core_node_fails_the_run_with_a_readable_reason() -> None:
     deps = StepDeps()
-    with pytest.raises(nodes.NodeFailed, match="log_analysis failed: RuntimeError: boom"):
+    with pytest.raises(nodes.NodeFailed, match=r"log_analysis failed: RuntimeError \(details"):
         nodes._step(make_state(), deps, "log_analysis", failing_agent)
     assert deps.repo.finished[0]["status"] == "error"
+
+
+def test_an_unexpected_step_error_is_logged_with_its_traceback(caplog) -> None:
+    def leaks(ctx: AgentContext) -> dict[str, Any]:
+        raise RuntimeError('Failing row contains (INC-9999, "jane.doe@corp.com")')
+
+    with caplog.at_level("ERROR", logger="rca.orchestration.nodes"):
+        with pytest.raises(nodes.NodeFailed) as failed:
+            nodes._step(make_state(), StepDeps(), "error_correlation", leaks)
+    assert "jane.doe" not in str(failed.value)  # the user sees only the type
+    record = caplog.records[-1]
+    assert record.exc_info and record.exc_info[0] is RuntimeError  # engineers get the trace
+    assert record.run_id == make_state().run_id
+
+
+def test_a_domain_error_keeps_its_readable_message() -> None:
+    def tool_failed(ctx: AgentContext) -> dict[str, Any]:
+        raise ToolError("get_error_summary: database error: QueryCanceled")
+
+    with pytest.raises(nodes.NodeFailed, match="ToolError: get_error_summary: database error"):
+        nodes._step(make_state(), StepDeps(), "log_analysis", tool_failed)
 
 
 def test_past_the_run_deadline_nodes_get_no_llm_calls() -> None:
@@ -382,7 +407,7 @@ class _DatabaseDown:
 )
 def test_database_down_gives_503_not_a_stack_trace(error: Exception) -> None:
     app = create_app(lambda: (_DatabaseDown(error), lambda: None))
-    with TestClient(app, raise_server_exceptions=False) as client:
+    with TestClient(app, base_url="http://localhost", raise_server_exceptions=False) as client:
         health = client.get("/health")
         incidents = client.get("/incidents")
     assert health.status_code == 503 and health.json()["db"] is False

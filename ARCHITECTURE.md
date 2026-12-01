@@ -93,7 +93,7 @@ flowchart TB
     SO --> VE[verifier<br/>citations + 0–1 LLM call]
     VE -->|unsupported claims,<br/>first time| SO
     VE --> NR{needs review?}
-    NR -->|conf < 0.6 · UNKNOWN ·<br/>ungrounded · SEV1 · no single origin ·<br/>competing evidence| HR[human_review<br/>interrupt]
+    NR -->|conf < 0.6 · UNKNOWN ·<br/>ungrounded · SEV1 · no single origin ·<br/>competing evidence · window cut short| HR[human_review<br/>interrupt]
     NR -->|no| FI[finalize]
     HR --> FI
     FI --> T((end))

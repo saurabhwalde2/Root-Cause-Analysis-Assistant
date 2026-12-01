@@ -15,17 +15,22 @@ from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 from psycopg_pool import PoolTimeout
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from rca.api.routes import router
 from rca.config import get_settings
 from rca.log_format import configure_logging
 from rca.orchestration.graph import make_checkpointer
 from rca.services.deps import build_deps
-from rca.services.rca_service import Conflict, NotFound, RCAService
+from rca.services.rca_service import Conflict, InvalidInput, NotFound, RCAService
 
 log = logging.getLogger("rca.api")
 MAX_BODY_BYTES = 64 * 1024
 DRAIN_LIMIT_BYTES = 1024 * 1024  # bigger bodies are refused without being read
+# The API has no login and relies on its 127.0.0.1 bind. A web page can still point its own
+# domain at 127.0.0.1 (DNS rebinding), so requests must also name the API by one of these hosts.
+# "api" is the service name the UI container uses inside Docker Compose.
+ALLOWED_HOSTS = ["127.0.0.1", "localhost", "api"]
 
 
 def _default_service() -> tuple[RCAService, Callable[[], None]]:
@@ -86,6 +91,9 @@ def create_app(
                 return JSONResponse({"error": "request body larger than 64 KB"}, status_code=413)
         return await call_next(request)
 
+    # Added last, so it runs first: a request with a foreign Host gets 400 before its body is read.
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=ALLOWED_HOSTS)
+
     @app.exception_handler(RequestValidationError)
     async def invalid(_: Request, exc: RequestValidationError) -> JSONResponse:
         """422 with the first validation errors, never the request body."""
@@ -102,6 +110,11 @@ def create_app(
     async def conflict(_: Request, exc: Conflict) -> JSONResponse:
         """409 when the request clashes with the current state."""
         return JSONResponse({"error": str(exc)}, status_code=409)
+
+    @app.exception_handler(InvalidInput)
+    async def unprocessable(_: Request, exc: InvalidInput) -> JSONResponse:
+        """422 when valid input cannot be stored as given, e.g. too long once masked."""
+        return JSONResponse({"error": str(exc)}, status_code=422)
 
     @app.exception_handler(psycopg.OperationalError)
     @app.exception_handler(PoolTimeout)

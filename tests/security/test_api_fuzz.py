@@ -73,7 +73,7 @@ def api() -> tuple[TestClient, _RecordingService]:
     """A TestClient whose service only records what reached it."""
     service = _RecordingService()
     app = create_app(lambda: (service, lambda: None))
-    with TestClient(app, raise_server_exceptions=False) as client:
+    with TestClient(app, base_url="http://localhost", raise_server_exceptions=False) as client:
         yield client, service
 
 
@@ -156,6 +156,21 @@ def test_review_decisions_are_checked(api) -> None:
     ):
         assert client.post(f"/runs/{RUN_ID}/review", json=body).status_code == 422
     assert service.received == []
+
+
+@pytest.mark.parametrize("host", ["evil.example", "127.0.0.1.nip.io", "attacker.test:8000"])
+def test_foreign_host_header_is_400_before_the_service(api, host) -> None:
+    client, service = api
+    response = client.post("/analyze", json={"incident_id": "INC-2041"}, headers={"host": host})
+    assert response.status_code == 400
+    assert client.get("/incidents", headers={"host": host}).status_code == 400
+    assert service.received == []
+
+
+@pytest.mark.parametrize("host", ["127.0.0.1:8000", "localhost:8000", "api:8000"])
+def test_api_answers_on_its_own_host_names(api, host) -> None:
+    client, _ = api
+    assert client.get("/incidents", headers={"host": host}).status_code == 200
 
 
 def test_random_garbage_never_causes_a_500(api) -> None:

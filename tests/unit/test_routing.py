@@ -257,6 +257,16 @@ def test_an_unclear_or_multiple_origin_asks_for_review() -> None:
         assert len(reasons) == 1 and wording in reasons[0]
 
 
+def test_a_busy_window_that_was_cut_short_asks_for_review() -> None:
+    cut_logs = CHAIN.model_copy(update={"truncated": True})
+    cut_spans = correlation().model_copy(update={"truncated": True})
+    for s in (
+        state(report=report(), correlation=correlation(), log_findings=cut_logs),
+        state(report=report(), correlation=cut_spans, log_findings=CHAIN),
+    ):
+        assert review_reasons(s, 0.6) == ["busy window: not every log line was read"]
+
+
 def test_unknown_reports_are_not_also_flagged_for_competing_evidence() -> None:
     two_changes = ChangeReport(candidates=[change(GATEWAY, "low", "CHG-2")])
     s = state(

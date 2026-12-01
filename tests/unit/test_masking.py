@@ -74,12 +74,43 @@ def test_epoch_millis_are_not_cards() -> None:
         ("key AIzaSyA1234567890abcdefghijklmnopqrstu leaked", "APIKEY"),
         ("from priya.sharma@example.com", "EMAIL"),
         ("card 4111-1111-1111-1111", "CARD"),
+        ("key=AKIAIOSFODNN7EXAMPLE in env", "AWSKEY"),
+        ("token ghp_abcdefghijklmnopqrstuvwxyz0123456789 pushed", "GHTOKEN"),
+        ("sk-proj-abcdefghijklmnopqrstuvwxyz leaked", "APIKEY"),
+        ("dsn postgres://admin:S3cretPass@db:5432/x", "URLCRED"),
+        ("password=hunter2secret", "SECRET"),
+        ("client 2001:db8::1 connected", "IPV6"),
+        ("loopback ::1 refused", "IPV6"),
     ],
 )
 def test_each_pii_kind_is_caught(text: str, label: str) -> None:
     out, counts = mask_text(text, SECRET)
     assert counts[label] == 1, out
     assert re.search(rf"<{label}_[0-9a-f]{{6}}>", out)
+
+
+def test_a_secret_keeps_its_key_and_url_keeps_its_host() -> None:
+    assert m("retry with password=hunter2secret now").startswith("retry with password=<SECRET_")
+    assert m("api_key: abc123def").startswith("api_key: <SECRET_")
+    out = m("dsn postgres://admin:S3cretPass@db:5432/x")
+    assert out.startswith("dsn postgres://<URLCRED_") and out.endswith(">@db:5432/x")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Could not verify the login token: it was signed with key k-17",  # generator wording
+        "token: expired",  # "key: value" prose without a digit
+        "the secret rotation job finished",
+    ],
+)
+def test_prose_about_secrets_is_left_alone(text: str) -> None:
+    assert m(text) == text
+
+
+def test_an_address_right_after_an_evidence_prefix_is_masked() -> None:
+    out = m("see log:alice@corp.com and log:88123")
+    assert "alice@corp.com" not in out and "log:88123" in out
 
 
 def test_public_ipv4_masked_only_after_an_ip_key() -> None:
@@ -90,6 +121,8 @@ def test_public_ipv4_masked_only_after_an_ip_key() -> None:
 def test_masking_is_idempotent() -> None:
     once = m("mail x@example.com ip 10.1.2.3 card 4111 1111 1111 1111 +91 98765 43210")
     assert m(once) == once
+    secrets = m("password=hunter2secret postgres://a:b1@db ::1 AKIAIOSFODNN7EXAMPLE")
+    assert m(secrets) == secrets
 
 
 def test_mask_json_walks_nested_values_and_pseudonymises_user_ids() -> None:

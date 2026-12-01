@@ -27,7 +27,7 @@ def client(settings, db_available):
         svc = RCAService(deps, saver, default_run_mode="test")
         return svc, lambda: (svc.shutdown(), pool.close(), deps.close())
 
-    with TestClient(create_app(factory)) as c:
+    with TestClient(create_app(factory), base_url="http://localhost") as c:
         if not c.get("/incidents").json():
             pytest.skip("no dataset loaded")
         yield c

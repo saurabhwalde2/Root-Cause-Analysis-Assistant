@@ -150,6 +150,10 @@ def review_reasons(state: RCAState, threshold: float) -> list[str]:
         reasons.append("verifier: needs human")
     if state.incident.severity == Severity.SEV1:
         reasons.append("SEV1 incident")
+    if (state.log_findings and state.log_findings.truncated) or (
+        state.correlation and state.correlation.truncated
+    ):
+        reasons.append("busy window: not every log line was read")
     if report.root_cause_category != RootCauseCategory.UNKNOWN:
         reasons += _unclear_origin(state.correlation)
         reasons += competing_evidence(state.log_findings, state.correlation, state.change)

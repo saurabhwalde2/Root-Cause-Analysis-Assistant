@@ -20,9 +20,15 @@ from rca.schemas.tools import (
     ServiceGraphArgs,
     TraceArgs,
 )
-from rca.taxonomy import is_benign
+from rca.taxonomy import ERROR_CODES
 
 MESSAGE_LIMIT = 300  # characters of a log message passed on to agents and prompts
+# Row caps that keep one busy window from flooding an agent; hitting one sets `truncated`.
+CLUSTER_LIMIT = 40
+SPAN_LIMIT = 5000
+DEPLOY_LIMIT = 50
+# Filtered or ranked in SQL, before a cap applies, so background noise cannot use up the cap.
+BENIGN_CODES = sorted(code for code, entry in ERROR_CODES.items() if entry.benign)
 
 
 class LogLine(BaseModel):
@@ -68,6 +74,7 @@ class ErrorSummary(BaseModel):
     error_events: int
     clusters: list[ClusterRow]
     latency: list[LatencyRow]
+    truncated: bool = False  # more than CLUSTER_LIMIT non-benign clusters: the earliest are kept
 
 
 class FailingSpan(BaseModel):
@@ -89,6 +96,7 @@ class FailingSpans(BaseModel):
 
     spans: list[FailingSpan]
     untraced_signals: dict[str, int]  # service -> error/fatal/coded-warning lines without a trace
+    truncated: bool = False  # more than SPAN_LIMIT failing spans: the earliest are kept
 
 
 def get_error_summary(
@@ -97,6 +105,7 @@ def get_error_summary(
     """Cluster WARN/ERROR/FATAL lines by (service, level, error code), plus latency shifts.
 
     A service's normal latency is its p95 over the `baseline_min` minutes before the window.
+    At most CLUSTER_LIMIT clusters come back, oldest first; benign ones are the first to go.
     """
     total_events, error_events = conn.execute(
         "SELECT count(*), count(*) FILTER (WHERE level IN ('ERROR', 'FATAL')) "
@@ -114,13 +123,22 @@ def get_error_summary(
             FROM app.log_events
             WHERE ts BETWEEN %(start)s AND %(end)s AND level IN ('WARN', 'ERROR', 'FATAL')
             GROUP BY service_id, level, error_code
-            ORDER BY min(ts)
-            LIMIT 40
+            ORDER BY (error_code = ANY(%(benign)s::text[])) IS TRUE, min(ts)
+            LIMIT %(limit)s
             """,
-            {"start": args.start, "end": args.end, "message_limit": MESSAGE_LIMIT},
+            {
+                "start": args.start,
+                "end": args.end,
+                "message_limit": MESSAGE_LIMIT,
+                "benign": BENIGN_CODES,
+                "limit": CLUSTER_LIMIT + 1,  # one extra row shows whether the cap was hit
+            },
         ).fetchall()
     for cluster in clusters:
-        cluster.benign = is_benign(cluster.error_code)
+        cluster.benign = cluster.error_code in BENIGN_CODES
+    # Benign clusters sort last, so a dropped row that is benign means nothing relevant was lost.
+    truncated = len(clusters) > CLUSTER_LIMIT and not clusters[CLUSTER_LIMIT].benign
+    clusters = sorted(clusters[:CLUSTER_LIMIT], key=lambda cluster: cluster.first_seen)
 
     with conn.cursor(row_factory=class_row(LatencyRow)) as cursor:
         latency = cursor.execute(
@@ -145,7 +163,11 @@ def get_error_summary(
         ).fetchall()
 
     return ErrorSummary(
-        total_events=total_events, error_events=error_events, clusters=clusters, latency=latency
+        total_events=total_events,
+        error_events=error_events,
+        clusters=clusters,
+        latency=latency,
+        truncated=truncated,
     )
 
 
@@ -195,7 +217,8 @@ def get_failing_spans(
 
     The baseline is the service's p95 over the `baseline_min` minutes before the window. Slow
     spans must also take at least 100 ms, so tiny services (redis at ~4 ms) don't turn ordinary
-    jitter into "anomalies". Benign error codes are left out.
+    jitter into "anomalies". Benign error codes are left out. At most SPAN_LIMIT spans come
+    back, oldest first.
     """
     params = {
         "start": args.start,
@@ -217,13 +240,19 @@ def get_failing_spans(
                    l.latency_ms, baseline.p95 AS baseline_p95_ms
             FROM app.log_events l LEFT JOIN baseline USING (service_id)
             WHERE l.ts BETWEEN %(start)s AND %(end)s AND l.correlation_id IS NOT NULL
+              AND (l.error_code IS NULL OR NOT l.error_code = ANY(%(benign)s::text[]))
               AND (l.level IN ('ERROR', 'FATAL')
                    OR (baseline.p95 IS NOT NULL
                        AND l.latency_ms >= GREATEST(100, %(k)s * baseline.p95)))
             ORDER BY l.ts
-            LIMIT 5000
+            LIMIT %(limit)s
             """,
-            {**params, "message_limit": MESSAGE_LIMIT},
+            {
+                **params,
+                "message_limit": MESSAGE_LIMIT,
+                "benign": BENIGN_CODES,
+                "limit": SPAN_LIMIT + 1,  # one extra row shows whether the cap was hit
+            },
         ).fetchall()
 
     untraced_rows = conn.execute(
@@ -236,8 +265,9 @@ def get_failing_spans(
         params,
     ).fetchall()
     return FailingSpans(
-        spans=[span for span in spans if not is_benign(span.error_code)],
+        spans=spans[:SPAN_LIMIT],
         untraced_signals=dict(untraced_rows),
+        truncated=len(spans) > SPAN_LIMIT,
     )
 
 
@@ -251,20 +281,27 @@ def get_service_graph(_: ServiceGraphArgs, conn: psycopg.Connection) -> list[dic
 
 
 def get_deploy_events(args: DeployEventsArgs, conn: psycopg.Connection) -> list[dict[str, Any]]:
-    """Change events in a window, optionally for some services only."""
+    """Change events in a window, optionally for some services only, oldest first.
+
+    At most DEPLOY_LIMIT come back: the latest ones, which sit closest to the failure.
+    """
     with conn.cursor(row_factory=dict_row) as cursor:
         return cursor.execute(
             """
-            SELECT change_id, ts, service_id AS service, change_type, version, details
-            FROM app.change_events
-            WHERE ts BETWEEN %(start)s AND %(end)s
-              AND (cardinality(%(services)s::text[]) = 0
-                   OR service_id = ANY(%(services)s::text[]))
+            SELECT * FROM (
+              SELECT change_id, ts, service_id AS service, change_type, version, details
+              FROM app.change_events
+              WHERE ts BETWEEN %(start)s AND %(end)s
+                AND (cardinality(%(services)s::text[]) = 0
+                     OR service_id = ANY(%(services)s::text[]))
+              ORDER BY ts DESC
+              LIMIT %(limit)s) latest
             ORDER BY ts
             """,
             {
                 "start": args.start,
                 "end": args.end,
                 "services": [service.value for service in args.services],
+                "limit": DEPLOY_LIMIT,
             },
         ).fetchall()

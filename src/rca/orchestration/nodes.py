@@ -5,6 +5,7 @@ step ID). A failing critical node fails the run with a readable reason; a failin
 node (specialists, query expansion) records a StepError and the run carries on.
 """
 
+import logging
 import time
 from collections.abc import Callable
 from typing import Any
@@ -14,14 +15,29 @@ from langgraph.types import interrupt
 from rca.agents import cascade, change, correlation, knowledge_search, log_analysis, solution
 from rca.agents import verifier as verifier_agent
 from rca.agents.context import AgentContext
+from rca.errors import RCAError
 from rca.orchestration.budget import allowance, spend
 from rca.orchestration.routing import final_report, review_reasons, specialist_reasons
 from rca.schemas.state import Budget, HumanReview, RCAState, StepError
 from rca.services.deps import Deps
 
+log = logging.getLogger(__name__)
+
 
 class NodeFailed(RuntimeError):
     """A critical node failed; the run is marked failed with this message."""
+
+
+def _failure_message(exc: Exception) -> str:
+    """What the step trace and the UI show for a failed step.
+
+    Domain errors carry messages written for people. Anything else is a bug or a driver error
+    whose text can hold stored values (psycopg's "Failing row contains ..."), so only its type
+    is shown; the traceback goes to the API log.
+    """
+    if isinstance(exc, RCAError):
+        return f"{type(exc).__name__}: {exc}"[:500]
+    return f"{type(exc).__name__} (details in the API log)"
 
 
 def _step(
@@ -62,7 +78,11 @@ def _step(
     try:
         update = body(ctx)
     except Exception as exc:
-        message = f"{type(exc).__name__}: {exc}"[:500]
+        message = _failure_message(exc)
+        if isinstance(exc, RCAError):
+            log.warning("%s failed: %s", name, message, extra={"run_id": state.run_id})
+        else:
+            log.exception("%s failed", name, extra={"run_id": state.run_id})
         finish("error", None, message)
         if critical:
             raise NodeFailed(f"{name} failed: {message}") from exc

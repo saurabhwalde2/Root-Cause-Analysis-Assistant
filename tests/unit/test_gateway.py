@@ -102,6 +102,27 @@ def test_retry_after_is_honoured() -> None:
     assert slept == [7.0]
 
 
+def test_retry_after_past_the_deadline_skips_to_the_fallback_model() -> None:
+    client = ScriptedClient(LLMRateLimited("429", retry_after_s=60.0), ok(GOOD))
+    slept: list[float] = []
+    gw = GeminiGateway(
+        client, settings(), MemoryStore(), b"s", sleep=slept.append, clock=lambda: 1000.0
+    )
+    res = call(gw, deadline=1070.0)  # 40 s spare after one 30 s request; 60 s asked for
+    assert slept == []
+    assert res.model == "m-fallback"
+
+
+def test_backoff_never_sleeps_past_the_deadline() -> None:
+    client = ScriptedClient(LLMServerError("503"), ok(GOOD))
+    slept: list[float] = []
+    gw = GeminiGateway(
+        client, settings(), MemoryStore(), b"s", sleep=slept.append, clock=lambda: 1000.0
+    )
+    call(gw, deadline=1031.0)  # 1 s spare; the backoff would be 2-3 s
+    assert slept == [1.0]
+
+
 def test_server_errors_retry_twice_then_fallback() -> None:
     e = LLMServerError("503")
     client = ScriptedClient(e, e, e, ok(GOOD))

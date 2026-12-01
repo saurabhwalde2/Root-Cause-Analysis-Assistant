@@ -131,8 +131,16 @@ def insufficient_data(
 
 
 def _resolution_from_doc(hit: KbHit, ctx: AgentContext) -> tuple[list[FixStep], list[str]]:
-    """Fix steps from the document's Resolution section, and its Verification text."""
-    doc: KbDocView | None = ctx.tools.call(AGENT, "get_kb_doc", {"doc_id": hit.doc_id}, ctx.step_id)
+    """Fix steps from the document's Resolution section, and its Verification text.
+
+    A failed lookup gives no steps and a note: this path is the run's last resort, so a
+    database error here must not fail the run.
+    """
+    outcome = ctx.tools.try_call(AGENT, "get_kb_doc", {"doc_id": hit.doc_id}, ctx.step_id)
+    if not outcome.ok:
+        ctx.notes.append(f"resolution lookup failed: {outcome.error}")
+        return [], []
+    doc: KbDocView | None = outcome.result
     if doc is None:
         return [], []
     chunk_id = doc.section_chunks.get("Resolution")

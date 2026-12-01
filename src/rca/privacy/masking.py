@@ -12,26 +12,48 @@ from collections import Counter
 from functools import partial
 from typing import Any
 
+from rca.schemas.evidence import REF_ID
+
 PLACEHOLDER = re.compile(r"<[A-Z]+_[0-9a-f]{6}>")
 
 # Spans that must survive masking unchanged.
 _PROTECTED = re.compile(
     PLACEHOLDER.pattern  # existing placeholders
-    + r"|\b(?:log|kb|chg):[\w#.-]+"  # evidence refs
-    r"|\bINC-\d{4,6}\b"
+    # Evidence refs in exactly the citation format: a looser "log:\w+" also swallowed the
+    # user part of an address written right after it ("log:alice@corp.com").
+    + rf"|\b{REF_ID}"
+    + r"|\bINC-\d{4,6}\b"
     r"|\b[cs]-[0-9a-f]{8,16}\b"  # correlation / span IDs
     r"|\buser_[0-9a-f]{8}\b"  # pseudonyms
     r"|\b[A-Z]{2,6}-\d{4}\b"  # error codes
 )
 
 _OCTET = r"(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)"
-_IPV6_GROUP = r"[0-9A-Fa-f]{1,4}"
+_G = r"[0-9A-Fa-f]{1,4}"  # one IPv6 group
+_IPV6_FULL = rf"(?:{_G}:){{2,7}}{_G}"
+# The "::" forms: 2001:db8::1, 2001:db8::, ::1.
+_IPV6_SHORT = rf"(?:{_G}:){{1,6}}(?::{_G}){{1,6}}|(?:{_G}:){{1,7}}:|::(?:{_G}:){{0,5}}{_G}"
+_SENSITIVE_KEYS = r"password|passwd|pwd|client_secret|secret|access_token|token|api_?key"
 
-# Order matters: longer, more specific patterns first.
+# Order matters: longer, more specific patterns first. A pattern with a `value` group masks
+# only that group, so the key stays readable (password=<SECRET_1a2b3c>).
 PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("JWT", re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}")),
     ("TOKEN", re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._~+/=-]{16,}")),
-    ("APIKEY", re.compile(r"\b(?:AIza[0-9A-Za-z_-]{30,}|sk-[A-Za-z0-9]{20,})")),
+    ("APIKEY", re.compile(r"\b(?:AIza[0-9A-Za-z_-]{30,}|sk-[A-Za-z0-9-]{20,})")),
+    ("AWSKEY", re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b")),
+    ("GHTOKEN", re.compile(r"\bgh[pousr]_[A-Za-z0-9]{36,}\b")),
+    # user:password in a connection URL; before EMAIL, which would take "password@host.tld".
+    ("URLCRED", re.compile(r"(?<=://)[^/\s:@]+:[^/\s@]+(?=@)")),
+    # key=value always; "key: value" only when the value holds a digit, so ordinary prose such
+    # as "token: expired" is left alone.
+    (
+        "SECRET",
+        re.compile(
+            rf"(?i)\b(?:{_SENSITIVE_KEYS})(?:\s*=\s*|:\s*(?=[^\s,;\"']*\d))"
+            r"(?P<value>[^\s,;\"']{4,})"
+        ),
+    ),
     ("EMAIL", re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")),
     # 13-19 digits in groups of 4ish, starting with a card-network digit; Luhn-checked below.
     ("CARD", re.compile(r"(?<![\d.])[3-6]\d{3}(?:[ -]?\d{3,4}){2,4}(?:[ -]?\d{1,3})?(?![\d.])")),
@@ -43,7 +65,7 @@ PATTERNS: list[tuple[str, re.Pattern[str]]] = [
             r"|(?i:(?<=phone[=: ])|(?<=mobile[=: ])|(?<=tel[=: ]))[6-9]\d{4}[ -]?\d{5}\b"
         ),
     ),
-    ("IPV6", re.compile(rf"(?<![\w:])(?:{_IPV6_GROUP}:){{2,7}}{_IPV6_GROUP}(?![\w:])")),
+    ("IPV6", re.compile(rf"(?<![\w:])(?:{_IPV6_SHORT}|{_IPV6_FULL})(?![\w:])")),
     # IPv4: a bare dotted quad is ambiguous with version strings (2.14.0.1), so only private /
     # loopback / link-local ranges are masked unconditionally; other addresses only after an
     # IP-like key. See _ip_context_ok.
@@ -139,6 +161,9 @@ def _replacement(
     if label == "IP" and not _ip_context_ok(source, match.start(), value):
         return value
     counts[label] += 1
+    if "value" in match.re.groupindex:
+        key = value[: match.start("value") - match.start()]
+        return key + _placeholder(label, match.group("value"), secret)
     return _placeholder(label, value.strip(), secret)
 
 

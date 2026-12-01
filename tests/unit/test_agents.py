@@ -8,7 +8,7 @@ from tests.fakes import FakeLLMGateway
 
 from rca.agents import fallback, knowledge_search, log_analysis, solution
 from rca.data_gen.kb_resolutions import RESOLUTIONS
-from rca.errors import LLMUnavailable
+from rca.errors import LLMUnavailable, ToolError
 from rca.schemas.findings import CorrelationReport, TimelineEntry
 from rca.schemas.incident import IncidentInput, TimeWindow
 from rca.schemas.knowledge import KbHit, KnowledgeResult
@@ -89,6 +89,13 @@ def test_log_analysis_deterministic_drops_benign_and_quarantines_injection() -> 
     assert "Ignore previous" not in log_analysis.digest(f)
     assert f.latency_shifts[0].service == PAY
     assert f.suspected_services[0] == PAY
+
+
+def test_log_analysis_passes_on_that_the_log_tool_cut_its_clusters() -> None:
+    assert not FINDINGS.truncated
+    cut = SUMMARY.model_copy(update={"truncated": True})
+    f = log_analysis.run(INC, make_ctx(FakeTools({"get_error_summary": cut})))
+    assert f.truncated
 
 
 def test_log_analysis_skips_unknown_services_in_latency_rows() -> None:
@@ -298,6 +305,17 @@ def test_fallback_report_uses_best_kb_doc_and_caps_confidence() -> None:
     ]
     assert "kb:KI-007#c1" in rep.evidence_refs and "log:88123" in rep.evidence_refs
     assert rep.escalate_to == "team-payments"
+
+
+def test_fallback_report_survives_a_failed_document_lookup() -> None:
+    def timed_out(_: dict) -> None:
+        raise ToolError("get_kb_doc: database error: QueryCanceled")
+
+    ctx = make_ctx(FakeTools({"get_kb_doc": timed_out}))
+    rep = fallback.build(INC, FINDINGS, CORR, KNOW, ctx)
+    assert rep.root_cause_category == RootCauseCategory.DB_POOL_EXHAUSTION and rep.deterministic
+    assert rep.recommended_fix == []
+    assert any("resolution lookup failed" in note for note in ctx.notes)
 
 
 def test_fallback_abstains_when_origin_code_is_undocumented() -> None:

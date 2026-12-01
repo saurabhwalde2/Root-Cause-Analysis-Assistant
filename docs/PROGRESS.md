@@ -70,6 +70,40 @@ All at the repo root, as §3.11 lays out. `docs/` keeps the spec (`source/`), th
 
 ## Change log
 
+### 2026-12-01: Code audit findings 8–12
+
+- **Masking catches more secrets:** AWS and GitHub keys, `sk-proj-` keys, passwords in connection URLs, values after `password=` and similar keys, and short IPv6 addresses. An email written right after `log:` is masked too. The synthetic data masks exactly as before (checked on all 154,064 records), so no re-seed is needed.
+- **Rate-limit waits stay inside the deadline.** A wait longer than the time left goes straight to the fallback model.
+- **Failed steps keep their traceback** in the API log, with the run ID. The UI shows a domain error's message, but only the type of anything else, so driver text with stored values is not shown.
+- **Busy windows are flagged.** When a log tool hits its row cap and drops relevant rows, the run goes to review with "busy window: not every log line was read". Benign noise is dropped first.
+- **Tests** for each fix. Still missing: a CI job, and unit tests for the evaluation, ingest and seed code.
+
+Checks: 670 unit tests and Ruff clean; Docker suite 718 passed, 4 skipped. The API and UI were rebuilt and checked live:
+- A known incident (INC-2253) gave the right cause, origin and fix steps. A second Analyze click followed the same run.
+- An unknown one (INC-2736) paused for review.
+- Two simultaneous approvals of the paused run stored one review, with the email in the comment masked. The checkpoint tables hold only the placeholder.
+
+Files changed: `privacy/masking.py`, `llm/gateway.py`, `orchestration/nodes.py`, `orchestration/routing.py`, `tools/log_tools.py`, `schemas/findings.py`, `agents/log_analysis.py`, `agents/correlation.py`; tests in `test_masking.py`, `test_gateway.py`, `test_error_matrix.py`, `test_agents.py`, `test_correlation.py`, `test_routing.py` and the new `integration/test_log_tools_db.py`; DESIGN, AGENTS, ARCHITECTURE, README and SECURITY docs.
+
+### 2026-12-01: Code audit findings 4–7
+
+- **A double click on Submit stores one review.** Reviews are applied one at a time, and an exact repeat of the latest one is skipped. A different later review is still recorded.
+- **Repeated Analyze clicks follow the run in progress** for that incident instead of starting more runs and spending the quota again.
+- **The run's 180-second deadline starts when a worker picks it up**, not when it is queued, so a run that waited no longer falls back early.
+- **The evidence-only report cannot fail on a document lookup.** A failed lookup gives a report without fix steps and a note in the trace.
+- **The API refuses foreign `Host` headers** (400), which closes the DNS-rebinding path from a web page to the local API.
+
+Files changed: `services/rca_service.py`, `agents/fallback.py`, `api/main.py`, tests (`test_rca_service.py`, `test_agents.py`, `test_api_fuzz.py`, and the test clients in `test_error_matrix.py` and `integration/test_api.py`), and DESIGN.md, SECURITY.md and README.md. The locks assume one API process, which is how the Dockerfile starts it.
+
+### 2026-12-01: P1 fixes from the code audit
+
+The three must-fix P1 findings in `reports/CODE_AUDIT_2026-12-01.html` are fixed, with your approval:
+- **A lost network connection falls back.** The Gemini adapter turns network errors (no connection, DNS failure, reset) into `LLMServerError`, which the gateway retries and the agents fall back on. Before, the raw `httpx` error failed the run.
+- **Custom incidents give 422 or 409, not 500.** Masking can make text longer, so the title and symptom are checked again after masking; too long gives a 422 with a plain message. A duplicate ID created by a second request at the same moment gives a 409.
+- **Review comments are masked** before they are stored or put into the checkpoint (RULES 9). Comments stored earlier are unchanged.
+
+Files changed: `llm/gemini_client.py`, `services/rca_service.py`, `api/main.py`, two new unit test files (`test_gemini_client.py`, `test_rca_service.py`). No schema, setting or dependency changes.
+
 ### 2026-12-01: Fix coverage above the baseline on test
 
 - **Fix coverage is scored on the full step.** It now reads each step's action, where and how, the same text the engineer reads (`eval/scoring.py`, one new test). Before, only the one-line action was read, so correct steps that named the service in `where` counted as misses. On dev, both systems went from 0.69 to 0.96.

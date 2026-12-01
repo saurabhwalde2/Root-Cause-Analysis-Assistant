@@ -75,6 +75,7 @@ def _deterministic_findings(summary: ErrorSummary, window: TimeWindow) -> LogFin
         latency_shifts=latency_shifts,
         suspected_services=list(dict.fromkeys(suspects)),
         injection_flags=injection_flags,
+        truncated=summary.truncated,
     )
 
 

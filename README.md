@@ -104,7 +104,7 @@ flowchart TB
     SO --> VE[Verifier<br/>citations and claims]
     VE -->|unsupported claims, first time| SO
     VE --> NR{Needs a person?}
-    NR -->|low confidence, unknown,<br/>SEV1, failed checks,<br/>no single origin,<br/>competing evidence| HR[Human review<br/>run pauses]
+    NR -->|low confidence, unknown,<br/>SEV1, failed checks,<br/>no single origin,<br/>competing evidence,<br/>busy window cut short| HR[Human review<br/>run pauses]
     NR -->|no| FI[Finalize]
     HR --> FI
     FI --> OUT([Report, evidence and review in the UI])
@@ -418,14 +418,14 @@ sequenceDiagram
 |---|---|---|---|
 | GET | `/health` | | `{"status": "ok", "db": true, "llm": true}`; `status` is `degraded` with HTTP 503 when the database is down, and `llm` is false when no gateway is configured |
 | GET | `/incidents` | | every incident, oldest first |
-| POST | `/incidents` | an incident (section 2) | the stored, masked incident; 409 if the ID exists |
-| POST | `/analyze` | `{"incident_id": "INC-2058"}` | 202 `{"run_id", "status": "running"}` |
+| POST | `/incidents` | an incident (section 2) | the stored, masked incident; 409 if the ID exists; 422 if masking makes the text too long |
+| POST | `/analyze` | `{"incident_id": "INC-2058"}` | 202 `{"run_id", "status": "running"}`; the run already in progress for that incident, if there is one |
 | GET | `/runs/{run_id}` | | the run: status, steps, report, references, reviews, review reasons |
 | GET | `/runs/{run_id}/evidence` | | the log lines the report cites |
-| POST | `/runs/{run_id}/review` | `{"decision": "approved" \| "corrected" \| "rejected", "corrected_category", "corrected_origin", "comments"}` | the updated run |
+| POST | `/runs/{run_id}/review` | `{"decision": "approved" \| "corrected" \| "rejected", "corrected_category", "corrected_origin", "comments"}` | the updated run; comments are masked, and a repeated click is stored once |
 | GET | `/quota` | | model requests used and left today, and when the quota resets |
 
-Bodies over 64 KB get 413; invalid bodies get 422 without echoing the input. A correction must name the right category or origin. Interactive docs are at `http://127.0.0.1:8000/docs` while the API runs.
+Bodies over 64 KB get 413; invalid bodies get 422 without echoing the input. Requests must name the API as `127.0.0.1`, `localhost` or `api` (the Compose service name); any other `Host` gets 400. A correction must name the right category or origin. Interactive docs are at `http://127.0.0.1:8000/docs` while the API runs.
 
 ## 6. Tech stack
 

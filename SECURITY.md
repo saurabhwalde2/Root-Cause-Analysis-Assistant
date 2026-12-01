@@ -19,7 +19,7 @@ Gemini API key · database credentials · pseudonym secret · the synthetic data
 
 | Boundary | Threat | Controls |
 |---|---|---|
-| Browser → API | malformed or malicious input, oversized bodies | Pydantic `extra="forbid"`, patterns and enums on IDs, 64 KB limit, ports on 127.0.0.1 |
+| Browser → API | malformed or malicious input, oversized bodies, a web page reaching the local API through DNS rebinding | Pydantic `extra="forbid"`, patterns and enums on IDs, 64 KB limit, ports on 127.0.0.1, `Host` must be `127.0.0.1`, `localhost` or `api` |
 | Logs / KB / incident text → prompt | indirect prompt injection | `<untrusted_*>` tags, quarantine of instruction-like lines, schema-validated output, citation check, no write tools |
 | API → Gemini | sensitive data leaving the machine | masking at ingestion and in the gateway, bounded digests, synthetic data |
 | API → Postgres | SQL injection, privilege misuse | parameterised SQL only, the LLM never writes SQL, four roles, read-only tool role, timeouts |
@@ -68,7 +68,7 @@ Checked on 2026-11-29.
 ## Known limits
 
 - Quarantine is pattern-based. A paraphrased injection that avoids the patterns reaches the prompt as tagged, untrusted data; the remaining defences are the system-prompt rule, schema-bound output, read-only tools, the verifier's grounding rule and human review.
-- Masking is regex-based (no NER), tuned on the synthetic data's formats.
+- Masking is regex-based (no NER), tuned on the synthetic data's formats. Since 2026-12-01 it also catches AWS and GitHub keys, `sk-proj-` keys, credentials in connection URLs, values after `password=`-style keys and `::` IPv6 addresses. Names, street addresses and free-form secrets (a password after "key:" with no digit in it) still pass.
 - There is no authentication: the API and UI are for one person on localhost.
 
 ## Production backlog
