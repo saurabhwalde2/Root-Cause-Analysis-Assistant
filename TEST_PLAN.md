@@ -1,6 +1,6 @@
 # Test plan
 
-Status: final (Day 4), updated 2026-12-01 after the four workflow bug fixes. 676 tests passing (unit, integration against the Docker DB, security), on the host and inside the Docker `test` service. The inventory grows each day, and the final version is completed on Day 4.
+Status: final (Day 4), updated 2026-12-01 after the four workflow bug fixes and the full-step fix scoring. 677 tests passing (unit, integration against the Docker DB, security), on the host and inside the Docker `test` service. The inventory grows each day, and the final version is completed on Day 4.
 
 ### Implemented so far
 
@@ -34,7 +34,7 @@ Status: final (Day 4), updated 2026-12-01 after the four workflow bug fixes. 676
 | security/test_injection.py | TC-17/18/19: the five incidents with planted injection lines run through the real agents and gateway (scripted client): lines quarantined, answers unchanged, no planted line or personal data in any prompt; a fake `system:` block in incident text is quarantined line by line; every system prompt says untrusted text is data |
 | security/test_api_fuzz.py | TC-20: malformed IDs, unknown fields, bad enums and dates → 422 without reaching the service; oversize → 413; SQL meta-characters in free text stored as given; 200 random bodies, never a 500 |
 | security/test_secrets.py | `.env` untracked and ignored by git and Docker; no Google key or private key in tracked files; secret assignments in tracked files are placeholders |
-| eval/test_metrics.py, eval/test_scoring_and_report.py, eval/test_perf.py | metric functions against hand-computed values (recall, MRR, top-1/top-3 rules, citation validity, fix-action matching, percentiles, Wilson intervals); scoring a run against its label; report and perf rendering; schema validity per logical request, the calibration table and the unsupported-claim rate |
+| eval/test_metrics.py, eval/test_scoring_and_report.py, eval/test_perf.py | metric functions against hand-computed values (recall, MRR, top-1/top-3 rules, citation validity, fix-action matching over a step's action, where and how, percentiles, Wilson intervals); scoring a run against its label; report and perf rendering; schema validity per logical request, the calibration table and the unsupported-claim rate |
 | security/test_no_leakage.py | no category labels in logs/tickets; no eval IDs in the KB; no shared 8-grams; KB silent on hidden causes; opaque tags on all window lines |
 
 ## Levels

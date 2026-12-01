@@ -13,13 +13,13 @@
 | Right origin service (all 25) | **25/25** (87–100 %) | ≥ 80 % (cascading) |
 | Unknown incidents answered "UNKNOWN" and sent to review | **4/4** (51–100 %) | ≥ 60 % |
 | Citations that point at real retrieved evidence | **100 %** | 100 % |
-| Fix steps covering the expected actions | 0.57 automatic, **0.74** after a hand check | ≥ 0.70 |
+| Fix steps covering the expected actions | 0.57 automatic, **0.74** after a hand check; **0.88** in the second test run (2026-12-01, same rule; baseline 0.83) | ≥ 0.70 |
 | Time per analysis, p50 / p95 (excluding rate-limit waits) | **6.7 s / 36.5 s** | ≤ 25 s / ≤ 60 s |
 | Model calls per analysis, mean / max | 3.9 / 5 | ≤ 4 / ≤ 5 |
 
 A model-judged sample of 10 scored 4.4/5 for correctness and 4.8/5 for staying within the evidence; a hand check of five agreed on the average but not case by case, so treat it as a sanity check.
 
-**Read these numbers carefully.** The data is synthetic and cleaner than real logs, n = 25, and one model was tested, so this is an upper bound. A deterministic baseline with no model at all also gets every category right on this data: on clean logs, exact error codes plus the knowledge base do most of the work. What the model adds is calibrated confidence (it sent 8 of 25 reports to review against 25 of 25 for the baseline), readable reasoning, and alternatives. Its weak spot was fix steps: the baseline covered more expected actions (0.83) because it copies the matched document's resolution. The cause was found (search rarely returned the Resolution section) and fixed after the test run: on the dev split, hand-checked fix coverage went from 0.85 to 1.00 with accuracy unchanged. Confirming that on the test split needs a second test run.
+**Read these numbers carefully.** The data is synthetic and cleaner than real logs, n = 25, and one model was tested, so this is an upper bound. A deterministic baseline with no model at all also gets every category right on this data: on clean logs, exact error codes plus the knowledge base do most of the work. What the model adds is calibrated confidence (it sent 8 of 25 reports to review against 25 of 25 for the baseline), readable reasoning, and alternatives. Its weak spot was fix steps: the baseline covered more expected actions (0.83) because it copies the matched document's resolution. The cause was found (search rarely returned the Resolution section) and fixed after the test run: on the dev split, hand-checked fix coverage went from 0.85 to 1.00 with accuracy unchanged. A second test run on 2026-12-01 confirmed it: the model's fix coverage rose from 0.57 to 0.88 under the same rule, ahead of the baseline's 0.83, with category and origin still 17/17 and 25/25 (0.93 against 0.88 when each step's where and how are scored too). This is the test split's second use, so treat it as a confirmation rather than a fresh held-out result.
 
 ## Cost
 

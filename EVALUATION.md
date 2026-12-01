@@ -16,7 +16,7 @@ Status: final (Day 4), updated 2026-11-30. The test split ran once, at commit `1
 | Abstention | share of unknown cases answered UNKNOWN | unknown | ≥ 60 % |
 | False abstention | share of known cases answered UNKNOWN | known + noisy + cascading | ≤ 15 % |
 | Review on unknowns | share of unknown cases that ended awaiting_review | unknown | 100 % |
-| Fix-action coverage | share of `key_fix_actions` matched by a fix step (keyword first; cosine only as a hand-checked fallback) | non-unknown | ≥ 70 % mean |
+| Fix-action coverage | share of `key_fix_actions` matched by a fix step's action, where and how (keyword first; cosine only as a hand-checked fallback). Runs before 2026-12-01 were scored on the action alone | non-unknown | ≥ 70 % mean |
 | Recall@5 / MRR | relevant doc IDs among the top 5 retrieved / mean 1 ÷ rank of the first relevant | cases with relevant docs | ≥ 0.80 / ≥ 0.60 |
 | Citation validity | cited IDs that exist and were retrieved in the run ÷ all cited IDs | all | 100 % |
 | Evidence presence | non-UNKNOWN reports with ≥ 1 valid citation | all | 100 % |
@@ -123,7 +123,35 @@ The averages land close (judge 4.0, hand 4.4 on these five) but single scores ar
 
 **Latency.** p95 comes from two runs: INC-2795 hit two server errors on the solution call and succeeded on the third attempt (52 s), and INC-2864 got four slow responses of about 10 s each (39 s). Rate-limit waiting, excluded above, averaged 10.4 s a run because the runs were back to back. Details: `uv run python -m rca.eval.perf --eval-run test-20261128T182957Z-llm`.
 
+### Second test run (2026-12-01)
+
+Run with the owner's approval, to measure the fixes made after Day 4 on the held-out split. Commit `36b38d5`, clean tree: `uv run rca-eval --split test --allow-rerun` (eval run `test-20261201T110612Z-llm`) and `--no-llm` (`test-20261201T111420Z-nollm`). Same model, τ and budgets as Day 4. Since Day 4, the solution sees the best document's Resolution section (prompt v3), the log wording is plain English, the competing-evidence review trigger exists, and the four workflow bugs from docs/IMPROVEMENT_REPORT.md are fixed. The cache was on, but no test prompt had been cached for this code, so 99 requests were sent for 96 logical requests.
+
+Fix coverage is now scored on each step's action, where and how (`eval/scoring.py`, since 2026-12-01). Scoring the action alone missed correct steps that name the service or the concrete change only in `where` or `how`. The action-only score is given next to it so that the result can be compared with Day 4.
+
+| Metric | Over | Full system | No-LLM baseline | Day 4 full system / baseline |
+|---|---|---|---|---|
+| Top-1 / top-3 | known + noisy + cascading / all but unknown | **17/17** / **21/21** | 17/17 / 21/21 | 17/17 / 21/21 |
+| Origin accuracy | all | **25/25** | 25/25 | 25/25 / 25/25 |
+| Abstention / review on unknowns | unknown | **4/4** / **4/4** | 4/4 / 4/4 | 4/4 / 4/4 |
+| Fix-action coverage, action only (Day 4 rule) | all but unknown | **0.88** | 0.83 | 0.57 / 0.83 |
+| Fix-action coverage, action + where + how | all but unknown | **0.93** | 0.88 | — |
+| Reports sent to review | all | 10/25 | 25/25 | 8/25 / 25/25 |
+| Ambiguous incidents sent to review | ambiguous | 2/4 | 4/4 | 0/4 / 4/4 |
+| Recall@5 / MRR | cases with relevant docs | 0.90 / 1.00 | 0.90 / 1.00 | 0.89 / 1.00 |
+| Citation validity · unsupported claims | all · 20 checked reports | 1.00 · 0.00 | 1.00 · n/a | 1.00 · 0.00 |
+| Latency p50 / p95, excl. rate-limit wait | all | 9.1 s / 13.3 s | 3.6 s / 5.8 s | 6.7 s / 36.5 s |
+| LLM calls per run, mean / max · tokens mean / max | all | 4.0 / 5 · 7 595 / 10 866 | 0 | 3.9 / 5 · 6 499 / 8 176 |
+
+- **The model now does better than the baseline on fix steps under both rules:** 0.88 against 0.83 with the Day 4 rule, and 0.93 against 0.88 with the full step. Under the same rule, the model's score rose from 0.57 to 0.88. That gain comes from the Resolution fix, not from the scorer. The full-step rule adds about 0.05 to both systems.
+- **Remaining misses.** Full system: *restore DB_POOL_MAX* (INC-2235; the step says "set DB_POOL_MAX back to 50"), and *extend broker volume* in both DISK_FULL incidents (INC-2966, INC-2218). Baseline: the same three, plus *free broker disk space* in both DISK_FULL incidents.
+- **Two more ambiguous incidents go to review** (INC-2864, INC-2787) through the competing-evidence trigger added after Day 4. INC-2470 and INC-2825 still finish unreviewed, as noted in TASK.md.
+- **Latency is not directly comparable.** The model's p95 fell to 13.3 s because no request needed retrying this time. The baseline ran right after the model run on the same host.
+- **This is the test split's second use.** It was looked at after Day 4 and the fixes were checked on dev first, so read these numbers as a confirmation, not as a fresh held-out result.
+
 ### What the numbers say
+
+The bullets below describe the Day 4 run. The second test run (above) updates two of them: fix coverage now meets the target, and the full system does better than the baseline on fix coverage (0.88 against 0.83 under the same rule). Top-1 still ties at 17/17.
 
 - **Every metric target is met except automatic fix coverage** (0.57; a hand check puts it at 0.74).
 - **One success criterion is not met: the full system does not beat the no-LLM baseline.** REQUIREMENTS.md (spec §8.2) asks for it to be better on top-1 and on fix coverage. Top-1 ties at 17/17, and automatic fix coverage is lower (0.57 against the baseline's 0.83). What is being done: the fix-coverage gap had one cause (the model never saw the Resolution section the baseline copies), fixed after this run and checked on dev (see the error analysis). It has not been re-measured on test: that needs a second test run, which hasn't been done. Top-1 cannot rise above 17/17 here, so showing a gain over the baseline on it needs incidents where exact error codes and the knowledge base are not enough: real logs, in the pilot.

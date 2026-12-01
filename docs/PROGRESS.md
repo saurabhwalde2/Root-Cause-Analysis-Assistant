@@ -4,12 +4,13 @@ Single place to see where the project stands. Newest entries on top.
 
 ## Status
 
-**Phase:** POC done (Day 4). The test split ran once with a frozen configuration. It met every metric target except automatic fix coverage, but the full system did not beat the no-LLM baseline, which the success criteria ask for: it tied on top-1 and trailed on fix coverage. One weakness found in the error analysis (fix steps) was fixed afterwards and checked on dev; the other (ambiguous incidents not flagged for review) is partly fixed: 4 of 6 now go to review, confirmed live on the 2 dev ones. Since then the synthetic log messages were rewritten in plain English; checked without the model only. Nothing after `9b1abf1` is committed yet.
+**Phase:** POC done (Day 4). **Update 2026-12-01:** a second test run (commit `36b38d5`) meets every metric target, and the full system now beats the no-LLM baseline on fix coverage (0.88 vs 0.83 under the same rule) while tying on top-1. The rest of this paragraph describes the first run. The test split ran once with a frozen configuration. It met every metric target except automatic fix coverage, but the full system did not beat the no-LLM baseline, which the success criteria ask for: it tied on top-1 and trailed on fix coverage. One weakness found in the error analysis (fix steps) was fixed afterwards and checked on dev; the other (ambiguous incidents not flagged for review) is partly fixed: 4 of 6 now go to review, confirmed live on the 2 dev ones. Since then the synthetic log messages were rewritten in plain English; checked without the model only. Nothing after `9b1abf1` is committed yet.
 
 | Area | State |
 |---|---|
 | Test split (25, once, `18de195`) | top-1 17/17 · top-3 21/21 · origin 25/25 · abstention 4/4 · citations 100 % · p50 6.7 s, p95 36.5 s · 3.9 calls/run |
 | No-LLM baseline (same 25) | same accuracy; better automatic fix coverage (0.83 vs 0.57); reviews every report |
+| Second test run (2026-12-01, `36b38d5`) | full system: top-1 17/17 · origin 25/25 · abstention 4/4 · fix coverage **0.88** (same rule as before; baseline 0.83), 0.93 with where and how (baseline 0.88) · review 10/25 · p50 9.1 s, p95 13.3 s |
 | Open weakness | ambiguous incidents answered at 0.95; a review trigger added after the test run catches 4 of 6 on recorded runs and both dev ones live (TC-06); INC-2470 and INC-2825 still finish unreviewed |
 | Not yet measured | the model on the plain-English log wording (dev retrieval and the no-LLM baseline are unchanged) |
 | Fixed after the test run | Resolution section shown to the solution: dev hand-checked fix coverage 0.85 → 1.00 |
@@ -68,6 +69,20 @@ All at the repo root, as §3.11 lays out. `docs/` keeps the spec (`source/`), th
 | [demo_script.md](demo_script.md) · [manager_summary.md](manager_summary.md) | final | the demo and the one-page summary |
 
 ## Change log
+
+### 2026-12-01: Fix coverage above the baseline on test
+
+- **Fix coverage is scored on the full step.** It now reads each step's action, where and how, the same text the engineer reads (`eval/scoring.py`, one new test). Before, only the one-line action was read, so correct steps that named the service in `where` counted as misses. On dev, both systems went from 0.69 to 0.96.
+- **Committed and re-ran the test split.** The working tree was committed locally (`36b38d5`, not pushed), and the test split ran a second time with your approval: 99 requests.
+
+| Test split | Full system | No-LLM baseline |
+|---|---|---|
+| Fix coverage, same rule as Day 4 | **0.88** (was 0.57) | 0.83 (was 0.83) |
+| Fix coverage, action + where + how | **0.93** | 0.88 |
+| Top-1 / origin / abstention | 17/17 · 25/25 · 4/4 | same |
+| Sent to review | 10/25 | 25/25 |
+
+The jump from 0.57 to 0.88 comes from showing the model the Resolution section (done 29 Nov), not from the scorer. Still missed: *extend broker volume* (2) and *restore DB_POOL_MAX* (1). EVALUATION.md, README, the manager summary, the demo script and the feature audit quote the new numbers.
 
 ### 2026-12-01: Four workflow bugs fixed
 

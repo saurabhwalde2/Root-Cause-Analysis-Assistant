@@ -1,6 +1,6 @@
 # TASK.md
 
-Current phase: **POC done** · Status: D4 done; test split run once: every metric target met except automatic fix coverage, and the full system does not beat the no-LLM baseline (spec §8.2); fixes made after it, checked on dev; synthetic log wording made plain English, checked without the model; nothing after `9b1abf1` committed · Last updated: 2026-11-30
+Current phase: **POC done** · Status: D4 done; test split run twice. The second run (2026-12-01, commit `36b38d5`) meets every metric target and beats the no-LLM baseline on fix coverage (0.88 vs 0.83, same rule); top-1 ties at 17/17 (spec §8.2 half met). Four workflow bugs fixed, and fix coverage is now scored on the full step · Last updated: 2026-12-01
 
 ## D1: Foundations
 
@@ -160,6 +160,8 @@ Each entry names the review finding in [docs/REVIEW.md](docs/REVIEW.md) it comes
   - **§2.10:** new review reason "no single origin" for a named category when the correlation pattern is `unclear` or `multiple_independent`. Owner's choice over lowering the 0.6 cap, so both documented numbers stay.
   - **§2.11:** latency rows from services outside the taxonomy are skipped, as cluster rows already were; before, `ServiceId()` raised and failed log analysis.
   - **Check:** dev no-LLM eval, same answers as 2026-11-29 on 14 of 15 incidents; INC-2253 Recall@5 rose from 0.67 to 1.00. Not yet run with the LLM.
+- 2026-12-01: Fix coverage is scored on each step's action, where and how (`eval/scoring.py`), for both systems (owner's choice). Before, only the one-line action was read, so correct steps that named the service or the change only in `where` or `how` counted as misses. Dev: 0.69 → 0.96 for both the LLM and the baseline. Earlier reports keep the old rule; EVALUATION.md gives both numbers for the second test run.
+- 2026-12-01: Working tree committed (`36b38d5`, local), then the test split ran a second time with the owner's approval. Full system: top-1 17/17, origin 25/25, abstention 4/4, fix coverage 0.88 action-only (Day 4: 0.57) and 0.93 full step, review 10/25, p50/p95 9.1/13.3 s. Baseline: 0.83 and 0.88. The gain over Day 4 comes from showing the Resolution section, not from the scorer.
 - 2026-11-29: Log and error messages in the synthetic data are written in plain English (`Could not get a database connection within 5000 ms: the connection pool is full …` instead of `Timeout acquiring DB connection after 5000ms (pool active=10/10 …)`), and the error-code meanings in `taxonomy.py` match. Codes, timings and labels are unchanged. Caller messages keep the "call to X" / "upstream X" phrase because error correlation follows it; a unit test holds that. The example lines in the source spec (docs/source/06) keep the old style; the repo's DATA_DICTIONARY.md is the reference now. The frozen test run predates this change.
 - 2026-11-29: The sequential runner closes its runs like the graph does: `completed`, or `failed` with the reason (and the failing step marked `error`). Its rows used to stay `running` until the API's startup sweep failed them, which counted test and retrieval-check runs as failures in analytics (NFR-5: every run ends completed, awaiting_review or failed).
 - 2026-11-29: Code audit. Removed what nothing used: settings `CORRELATION_NARRATIVE` (the narrative call was never built), `QUERY_LOGS_MAX_ROWS` (the cap lives in the tool's argument model), `TRACE_RETENTION_DAYS` (no purge job exists; retention stays in the production backlog) and `API_BASE_URL` (the UI reads it from its own environment); `CascadeReport.first_failing_dependency` (always equal to the origin); `Repository.set_status`, `DailyQuota.remaining` and `chunking.section_text` (used only by tests).
@@ -172,7 +174,7 @@ Each entry names the review finding in [docs/REVIEW.md](docs/REVIEW.md) it comes
 
 ## Known issues / risks
 
-- Success criterion not met: the full system ties the no-LLM baseline on top-1 (17/17) and trails it on automatic fix coverage (0.57 vs 0.83) on the frozen test run. The fix-coverage cause is fixed and checked on dev; a second test run would re-measure it on test (not done). Top-1 needs harder (real) incidents to separate them.
+- Success criterion half met. The second test run (2026-12-01) puts the full system ahead of the no-LLM baseline on fix coverage (0.88 vs 0.83 action-only, 0.93 vs 0.88 full step), but top-1 still ties at 17/17. Top-1 needs harder (real) incidents to separate them. It was the test split's second use, so it confirms the fix rather than giving a fresh held-out result.
 - RPM/RPD and the billing state (D1.1) are the owner's to confirm on AI Studio.
 - Docker Desktop must be running for the DB steps and integration tests (they skip otherwise).
 - Reseeding wipes runs and reviews; fine for the POC, noted for the demo.
@@ -200,8 +202,9 @@ Each entry names the review finding in [docs/REVIEW.md](docs/REVIEW.md) it comes
 
 - Owner: confirm RPM/RPD and that no billing account is linked (D1.1).
 - Owner: rehearse the demo twice, record the backup capture, decide on the pilot (docs/manager_summary.md).
-- Owner: decide when to commit the working tree, and whether the reports EVALUATION.md cites go in with it.
-- Optional: a second test run (`rca-eval --split test --allow-rerun`, about 100 requests) to confirm the Resolution fix and the new log wording on test; report it next to the first. It needs the current changes committed first (the harness refuses a dirty tree).
+- Owner: decide whether the reports EVALUATION.md cites go into the repository (`reports/` is git-ignored). The working tree was committed as `36b38d5` on 2026-12-01 (local, not pushed).
+- Done 2026-12-01: second test run (`test-20261201T110612Z-llm`, `test-20261201T111420Z-nollm`), reported in EVALUATION.md next to the first.
+- Open fix-coverage misses on test: *extend broker volume* (both DISK_FULL incidents) and *restore DB_POOL_MAX* (INC-2235, worded "set DB_POOL_MAX back to 50").
 - No quota needed: time a cold start; decide whether custom incidents need a delete or hide action.
 - Pilot: an ambiguity signal for concurrent faults that leave no second change and no error code outside the failure chain (INC-2470, INC-2825 still finish unreviewed). Candidates: a second relevant KB document with a different category and a close score, or a latency shift on a service outside the chain. Tune it on real incidents, not on this test split, which has now been looked at.
 - Improvement review (2026-12-01): [docs/IMPROVEMENT_REPORT.md](docs/IMPROVEMENT_REPORT.md) lists the open weaknesses with file references and a suggested order. The four confirmed workflow bugs (§2.7, §2.8, §2.10, §2.11) are fixed (decisions log, 2026-12-01). Next in the suggested order: step 1 (mask review comments, 409 on a duplicate incident, hide raw errors, check the masking secret at startup). Items marked "needs approval" change schema, grants or stored data.

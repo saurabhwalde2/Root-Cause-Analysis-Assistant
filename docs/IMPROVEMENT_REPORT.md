@@ -26,7 +26,8 @@ database roles are split, every LLM call is budgeted, and there is a determinist
 The weak spots are not in code quality. They are in **what the project can prove** and in
 **what happens outside the happy path**.
 
-1. **The model does not yet beat the no-LLM baseline.** On the frozen test split the
+1. **The model does not yet beat the no-LLM baseline.** *(Update 2026-12-01: a second test run puts
+   it ahead on fix coverage, 0.88 against 0.83 under the same rule. Top-1 still ties at 17/17.)* On the frozen test split the
    deterministic path ties on top-1 (17/17) and origin (25/25), and *wins* on fix coverage
    (0.83 vs 0.57). On dev the baseline gets 15/15. Spec §8.2 is not met (`EVALUATION.md:129`,
    `TASK.md:168`). A manager will ask "why do we need the LLM?" and the numbers don't answer it yet.

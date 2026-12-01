@@ -22,7 +22,7 @@ The most urgent items are about keeping the work, not about the code:
 | Unknown incidents answered UNKNOWN and sent to review | 4/4 | 4/4 | ≥ 60 % / 100 % |
 | Citations that point at retrieved evidence | 100 % | 100 % | 100 % |
 | Search: Recall@5 / MRR (test) | 0.89 / 1.00 | 0.89 / 1.00 | ≥ 0.80 / ≥ 0.60 |
-| Fix-step coverage, automatic (test) | 0.57 | 0.83 | ≥ 0.70 |
+| Fix-step coverage, automatic (test) | 0.57 (second run 2026-12-01: **0.88**) | 0.83 (second run: 0.83) | ≥ 0.70 |
 | Fix-step coverage, checked by hand (test) | 0.74 | — | ≥ 0.70 |
 | Runs that finished | 25/25 | 25/25 | ≥ 95 % |
 | Time per analysis p50 / p95 (test, excluding rate-limit wait) | 6.7 s / 36.5 s | 0.5 s / 0.6 s | ≤ 25 s / ≤ 60 s |
@@ -71,7 +71,7 @@ Ordered by how much the feature decides what the product is worth.
 
 **State.** Built. After the test run, the Resolution section was attached to the evidence (search had ranked it out in 10 of 11 misses). On dev, hand-checked coverage went from 0.85 to 1.00.
 
-**Open.** Automatic coverage is 0.57 on test and 0.69 on dev, below 0.70, mostly because the keyword matcher misses paraphrases. The fix has not been shown on the test split.
+**Closed 2026-12-01.** A second test run scored 0.88 under the old action-only rule (baseline 0.83) and 0.93 with the full step (action, where and how) that the scorer now reads (baseline 0.88). Dev is 0.96 for both systems with the full step. Three actions are still missed on test (EVALUATION.md, second test run).
 
 **Since 30 November:** every step says where, how and how to check it worked, and names the document it came from; known issues and runbooks carry those details. Checked live on 5 dev incidents: the model filled in all 15 steps from the documents.
 
@@ -193,7 +193,7 @@ Ranked by how much it matters for the demo and the pilot decision.
    - On clean synthetic data, exact error codes and the knowledge base do the diagnosing.
    - The model's measured value is calibration (8 of 25 reports sent to review, against all 25 for the baseline) and readable reasoning.
    - This is stated in EVALUATION.md. It has to be said in the demo, not discovered.
-2. **Fix-step coverage is below target.** The frozen test run scored 0.57 automatic (0.74 by hand), and dev scores 0.69 automatic after the fix. The cause is found and fixed, but the fix has not been run on the test split.
+2. **Fix-step coverage was below target. Resolved on 2026-12-01:** the second test run scored 0.88 under the same rule (0.93 with the full step), ahead of the baseline. Item 1 now holds for top-1 only.
 3. **Nothing is committed since `9b1abf1`.** 109 files of verified work exist only in the working tree, 8 of them new. That covers the limit fixes, routing, the review rule, the evaluation changes, the code audit, the sequential-run fix and the log wording. The harness also refuses a second test run until the tree is committed.
 4. **The evaluation evidence is not in the repository.** `reports/` is in `.gitignore`, so the frozen test report (`eval_test-20261128T182957Z-llm`), its performance report and every dev report quoted in EVALUATION.md exist only on this machine. The runs behind them are gone from the database as well: re-seeding clears runs, and `eval.results` is empty. If the folder is lost, the headline numbers can be quoted but not shown. Fix: commit the reports EVALUATION.md cites (force-add them, or un-ignore `reports/eval_*` and `reports/perf_*`), or archive the folder.
 5. **The ₹0 and quota claims are unverified.** Three things have not been confirmed on AI Studio (D1.1): whether a billing account is linked, the real per-minute and daily limits, and the key's API restriction.

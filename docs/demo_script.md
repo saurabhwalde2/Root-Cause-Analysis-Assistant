@@ -58,7 +58,7 @@ Remove-Item Env:GEMINI_API_KEY; docker compose up -d api
 
 - The test split (25 incidents, run once with a frozen configuration) and the no-LLM baseline side by side, per difficulty.
 - Say plainly: synthetic data, n = 25, one model. These numbers are an upper bound for real logs.
-- Say it before anyone asks: the no-model baseline gets the same categories and origins on this data and scores better on automatic fix coverage (0.83 against 0.57). What the model adds is calibration (8 of 25 reports sent to review, against all 25) and readable reasoning. The fix-step cause was found and fixed afterwards, checked on dev.
+- Say it before anyone asks: the no-model baseline gets the same categories and origins on this data and scores better on automatic fix coverage (0.83 against 0.57). What the model adds is calibration (8 of 25 reports sent to review, against all 25) and readable reasoning. The fix-step cause was found and fixed afterwards. A second test run (2026-12-01) put the model ahead on fix steps: 0.88 against the baseline's 0.83 under the same rule.
 
 ## 7. Next steps (0.5 minute): docs/manager_summary.md
 
