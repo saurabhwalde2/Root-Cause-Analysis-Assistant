@@ -14,6 +14,7 @@ from rca.schemas.records import GroundTruth, Incident
 
 @pytest.fixture(scope="module")
 def plan() -> Plan:
+    """The medium-scale plan for seed 42, built once."""
     return plan_incidents(random.Random(42), "medium", SIMULATION_START)
 
 

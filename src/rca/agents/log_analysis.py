@@ -22,6 +22,7 @@ LATENCY_SHIFT_FACTOR = 2.0  # window p95 at least this many times the baseline p
 
 
 def run(incident: IncidentInput, ctx: AgentContext) -> LogFindings:
+    """Summarise the incident window's logs; widen the window once if it is empty."""
     window = incident.window
     summary = _error_summary(window, ctx)
     widened = False
@@ -43,6 +44,7 @@ def run(incident: IncidentInput, ctx: AgentContext) -> LogFindings:
 
 
 def _error_summary(window: TimeWindow, ctx: AgentContext) -> ErrorSummary:
+    """Error clusters and latency for `window`, from the read-only log tool."""
     args = {"start": window.start, "end": window.end}
     return ctx.tools.call(AGENT, "get_error_summary", args, ctx.step_id)
 
@@ -135,6 +137,7 @@ def incident_block(incident: IncidentInput) -> str:
 def _add_llm_observations(
     incident: IncidentInput, findings: LogFindings, ctx: AgentContext
 ) -> LogFindings:
+    """Let the model drill into the logs and add short observations."""
     prompt = load_prompt(AGENT)
     parts = [incident_block(incident), untrusted("log_digest", digest(findings))]
 

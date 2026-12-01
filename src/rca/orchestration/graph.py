@@ -45,6 +45,7 @@ def make_checkpointer(settings: Settings) -> tuple[ConnectionPool, PostgresSaver
         min_size=1,
         max_size=4,
         kwargs={"autocommit": True, "prepare_threshold": 0, "row_factory": dict_row},
+        check=ConnectionPool.check_connection,  # drop connections that died with a DB restart
         timeout=settings.db_wait_s,
         open=False,
         name="rca-checkpoints",
@@ -68,7 +69,7 @@ def build_graph(deps: Deps, checkpointer: PostgresSaver | None) -> CompiledState
     # fan out to the specialists whose triggers fire (both run in one step), else go straight on
     graph.add_conditional_edges(
         "error_correlation",
-        select_specialists,
+        partial(select_specialists, skew_ms=deps.settings.skew_tolerance_ms),
         ["cascade_analyzer", "change_analyzer", "knowledge_search"],
     )
     graph.add_edge("cascade_analyzer", "knowledge_search")

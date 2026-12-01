@@ -1,8 +1,8 @@
 """Evaluation report: one Markdown file to read and one CSV row per incident.
 
 The Markdown has the overall table (counts, 95 % intervals and targets from EVALUATION.md), a
-per-difficulty table, a confusion summary, every failure with its evidence, and the cost and
-latency figures. `render_markdown` is pure so it can be tested without a database.
+per-difficulty table, a confusion summary, a calibration table, every failure with its evidence,
+and the cost and latency figures. `render_markdown` is pure so it can be tested without a database.
 """
 
 import csv
@@ -17,10 +17,13 @@ from rca.eval.scoring import IncidentResult
 
 ANSWERED = ("known", "noisy", "cascading")
 DIFFICULTIES = ("known", "noisy", "cascading", "ambiguous", "unknown")
+CONFIDENCE_BUCKETS = ((0.0, 0.4), (0.4, 0.6), (0.6, 0.8), (0.8, 0.9), (0.9, 1.01))
 
 
 @dataclass
 class EvalMeta:
+    """What the report says about the run itself: split, commit, model, settings."""
+
     eval_run_id: str
     split: str
     mode: str  # "LLM" or "no-LLM baseline"
@@ -28,15 +31,17 @@ class EvalMeta:
     commit: str
     models: str
     settings: dict[str, Any]
-    llm_calls_sent: int = 0  # requests that reached the model (cache hits excluded)
-    valid_first_try: int = 0
-    repaired: int = 0
+    llm_calls_sent: int = 0  # physical requests: failed attempts and repairs included
+    llm_requests: int = 0  # logical requests that got an answer (repairs and cache hits excluded)
+    valid_first_try: int = 0  # of llm_requests, answered validly the first time
+    repaired: int = 0  # of llm_requests, invalid at first and fixed by the one repair
     stopped_early: str | None = None
     judge: dict[str, Any] = field(default_factory=dict)
 
 
 # --------------------------------------------------------------------------- formatting
 def _rate(successes: int, total: int) -> str:
+    """`k/n = p%` with its 95 % Wilson interval, or n/a for no cases."""
     if total == 0:
         return "n/a"
     low, high = wilson_interval(successes, total)
@@ -44,15 +49,18 @@ def _rate(successes: int, total: int) -> str:
 
 
 def _number(value: float, digits: int = 2) -> str:
+    """A number to `digits` places, or n/a for NaN."""
     return "n/a" if math.isnan(value) else f"{value:.{digits}f}"
 
 
 def _count(results: list[IncidentResult], test: str) -> tuple[int, int]:
+    """(how many results have `test` set, how many results)."""
     return sum(bool(getattr(result, test)) for result in results), len(results)
 
 
 # --------------------------------------------------------------------------- sections
 def _overall(results: list[IncidentResult], meta: EvalMeta) -> list[str]:
+    """The overall table: every metric with its scope and target."""
     answered = [result for result in results if result.difficulty in ANSWERED]
     with_answer = [result for result in results if result.difficulty != "unknown"]
     unknown = [result for result in results if result.difficulty == "unknown"]
@@ -62,12 +70,10 @@ def _overall(results: list[IncidentResult], meta: EvalMeta) -> list[str]:
     calls = [result.llm_calls for result in results]
     tokens = [result.tokens for result in results]
     review_on_unknown = sum(result.needs_review for result in unknown)
-    first_try = _rate(meta.valid_first_try, meta.llm_calls_sent) if meta.llm_calls_sent else "n/a"
-    after_repair = (
-        _rate(meta.valid_first_try + meta.repaired, meta.llm_calls_sent)
-        if meta.llm_calls_sent
-        else "n/a"
-    )
+    first_try = _rate(meta.valid_first_try, meta.llm_requests)
+    after_repair = _rate(meta.valid_first_try + meta.repaired, meta.llm_requests)
+    checked = [r.unsupported_claims for r in results if r.unsupported_claims is not None]
+    unsupported = f"{_number(mean(checked))} ({len(checked)} reports)" if checked else "n/a"
 
     rows = [
         ("Top-1 (strict)", _rate(*_count(answered, "top1")), "known + noisy + cascading", "≥ 70 %"),
@@ -112,9 +118,15 @@ def _overall(results: list[IncidentResult], meta: EvalMeta) -> list[str]:
             "named categories",
             "100 %",
         ),
+        (
+            "Unsupported claims per report",
+            unsupported,
+            "reports the verifier's LLM checked",
+            "≤ 0.2",
+        ),
         ("Run success", _rate(*_count(results, "succeeded")), "all", "≥ 95 %"),
-        ("Schema valid, first try", first_try, "LLM requests", "≥ 90 %"),
-        ("Schema valid after one repair", after_repair, "LLM requests", "100 %"),
+        ("Schema valid, first try", first_try, "logical LLM requests", "≥ 90 %"),
+        ("Schema valid after one repair", after_repair, "logical LLM requests", "100 %"),
         (
             "Latency p50 / p95 (s, excl. rate-limit wait)",
             f"{_number(percentile(latencies_s, 0.5), 1)} / "
@@ -141,6 +153,7 @@ def _overall(results: list[IncidentResult], meta: EvalMeta) -> list[str]:
 
 
 def _by_difficulty(results: list[IncidentResult]) -> list[str]:
+    """The per-difficulty table."""
     lines = [
         "| Difficulty | n | Top-1 | Top-3 | Origin | Abstained | Review | Fix coverage "
         "| R@5 | MRR |",
@@ -165,6 +178,7 @@ def _by_difficulty(results: list[IncidentResult]) -> list[str]:
 
 
 def _confusion(results: list[IncidentResult]) -> list[str]:
+    """Which categories were answered for each true category."""
     answers: dict[str, Counter] = defaultdict(Counter)
     for result in results:
         answers[result.true_category][result.predicted_category] += 1
@@ -178,7 +192,31 @@ def _confusion(results: list[IncidentResult]) -> list[str]:
     return lines
 
 
+def _calibration(results: list[IncidentResult]) -> list[str]:
+    """Observed top-1 accuracy per confidence bucket (UNKNOWN counts as right on unknowns)."""
+    lines = [
+        "Confidence is the final value after the caps. A well-calibrated bucket's accuracy is "
+        "close to its mean confidence; with this few incidents, read the counts, not the rates.",
+        "",
+        "| Confidence | n | Right (top-1) | Mean confidence | Sent to review |",
+        "|---|---|---|---|---|",
+    ]
+    for low, high in CONFIDENCE_BUCKETS:
+        group = [r for r in results if r.succeeded and low <= r.confidence < high]
+        label = f"{low:.1f}–{min(high, 1.0):.1f}"
+        if not group:
+            lines.append(f"| {label} | 0 | – | – | – |")
+            continue
+        lines.append(
+            f"| {label} | {len(group)} | {sum(r.top1 for r in group)}/{len(group)} "
+            f"| {mean([r.confidence for r in group]):.2f} "
+            f"| {sum(r.needs_review for r in group)}/{len(group)} |"
+        )
+    return lines
+
+
 def _failures(results: list[IncidentResult]) -> list[str]:
+    """Every wrong category or origin, with the evidence the run used."""
     failed = [result for result in results if not (result.top1 and result.origin_correct)]
     if not failed:
         return ["None: every incident got the right category and origin."]
@@ -200,6 +238,7 @@ def _failures(results: list[IncidentResult]) -> list[str]:
 
 
 def _missed_actions(results: list[IncidentResult]) -> list[str]:
+    """Expected fix actions the keyword match did not find, for a hand check."""
     missed = [result for result in results if result.missed_actions]
     if not missed:
         return ["None."]
@@ -217,6 +256,7 @@ def _missed_actions(results: list[IncidentResult]) -> list[str]:
 
 
 def _incidents(results: list[IncidentResult]) -> list[str]:
+    """One row per incident: answer, confidence, status, time and calls."""
     lines = [
         "| Incident | Difficulty | Expected | Answer | Origin | Conf. | Status "
         "| Latency s (wait) | Calls (cached) |",
@@ -236,6 +276,7 @@ def _incidents(results: list[IncidentResult]) -> list[str]:
 
 
 def render_markdown(results: list[IncidentResult], meta: EvalMeta) -> str:
+    """The whole evaluation report as Markdown."""
     settings = ", ".join(f"{key} = {value}" for key, value in meta.settings.items())
     deterministic = sum(result.deterministic for result in results)
     fallback = sum(result.used_fallback for result in results)
@@ -246,7 +287,8 @@ def render_markdown(results: list[IncidentResult], meta: EvalMeta) -> str:
         f"- Commit: `{meta.commit}` · models: {meta.models}",
         f"- Settings: {settings}",
         f"- Incidents: {len(results)} · deterministic reports: {deterministic} · runs that used "
-        f"the fallback model: {fallback} · requests sent to the model: {meta.llm_calls_sent}",
+        f"the fallback model: {fallback} · requests sent to the model: {meta.llm_calls_sent} "
+        f"(for {meta.llm_requests} answered logical requests)",
     ]
     if meta.stopped_early:
         lines.append(f"- **Stopped early:** {meta.stopped_early}. Results are partial.")
@@ -265,6 +307,10 @@ def render_markdown(results: list[IncidentResult], meta: EvalMeta) -> str:
         "## Answers per true category",
         "",
         *_confusion(results),
+        "",
+        "## Calibration",
+        "",
+        *_calibration(results),
         "",
         "## Failures (wrong category or wrong origin)",
         "",
@@ -299,4 +345,5 @@ def write_report(results: list[IncidentResult], meta: EvalMeta, out_dir: Path) -
 
 
 def _csv_value(value: Any) -> Any:
+    """A value as a CSV cell (lists joined with '; ')."""
     return "; ".join(value) if isinstance(value, list) else value

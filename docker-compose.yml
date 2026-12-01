@@ -91,6 +91,17 @@ services:
       - --server.headless=true
       - --browser.gatherUsageStats=false
       - --client.toolbarMode=minimal
+      # the theme in .streamlit/config.toml (the container does not read that file)
+      - --theme.base=light
+      - --theme.primaryColor=#0F6973
+      - --theme.backgroundColor=#F6F7F9
+      - --theme.secondaryBackgroundColor=#EAEDF2
+      - --theme.textColor=#1C2433
+      - --theme.borderColor=#D9DEE6
+      - --theme.font=sans-serif
+      - --theme.headingFont=serif
+      - --theme.codeFont=monospace
+      - --theme.baseRadius=small
     ports: ["127.0.0.1:8501:8501"]
     restart: unless-stopped
     depends_on: { api: { condition: service_healthy } }

@@ -11,15 +11,20 @@ MAX_WINDOW_HOURS = 6
 
 
 class _Args(BaseModel):
+    """Tool arguments reject unknown fields."""
+
     model_config = ConfigDict(extra="forbid")
 
 
 class _Windowed(_Args):
+    """Arguments with a time window of at most MAX_WINDOW_HOURS."""
+
     start: datetime
     end: datetime
 
     @model_validator(mode="after")
     def _bounded(self) -> "_Windowed":
+        """Reject an empty, reversed or too long window."""
         if self.end <= self.start:
             raise ValueError("end must be after start")
         if (self.end - self.start).total_seconds() > MAX_WINDOW_HOURS * 3600:

@@ -32,36 +32,45 @@ class _RecordingService:
     """Accepts whatever passes validation and remembers it."""
 
     def __init__(self) -> None:
+        """Start with no calls recorded."""
         self.received: list[tuple[str, Any]] = []
         self.deps = SimpleNamespace(repo=self, settings=make_settings(), gateway=None)
 
     def requests_today(self, model: str) -> int:
+        """No requests used."""
         return 0
 
     def list_incidents(self) -> list[dict]:
+        """No incidents."""
         return []
 
     def create_incident(self, incident: dict) -> dict:
+        """Record the incident as stored."""
         self.received.append(("create", incident))
         return incident
 
     def start_run(self, incident_id: str) -> str:
+        """Record the request and return a fixed run ID."""
         self.received.append(("analyze", incident_id))
         return RUN_ID
 
     def get_run(self, run_id: str) -> dict:
+        """Every run is unknown here (404)."""
         raise NotFound(f"run {run_id} not found")
 
     def review(self, run_id: str, review: Any) -> dict:
+        """Record the review."""
         self.received.append(("review", review))
         return {}
 
     def shutdown(self) -> None:
+        """Nothing to stop."""
         pass
 
 
 @pytest.fixture
 def api() -> tuple[TestClient, _RecordingService]:
+    """A TestClient whose service only records what reached it."""
     service = _RecordingService()
     app = create_app(lambda: (service, lambda: None))
     with TestClient(app, raise_server_exceptions=False) as client:
@@ -140,6 +149,8 @@ def test_review_decisions_are_checked(api) -> None:
     for body in (
         {"decision": "approve"},
         {"decision": "corrected", "corrected_category": "SOMETHING_ELSE"},
+        {"decision": "corrected"},  # a correction must say what is right
+        {"decision": "approved", "corrected_category": "DNS_FAILURE"},
         {"decision": "approved", "comments": "x" * 2001},
         {"decision": "approved", "reviewer": "admin"},  # the reviewer is set by the server
     ):

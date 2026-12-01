@@ -8,6 +8,7 @@ pytestmark = pytest.mark.integration
 
 
 def _fails(conn: psycopg.Connection, sql: str, exc: type[Exception]) -> None:
+    """Assert that running `sql` as `conn`'s role raises `exc`."""
     with pytest.raises(exc):
         conn.execute(sql)
 

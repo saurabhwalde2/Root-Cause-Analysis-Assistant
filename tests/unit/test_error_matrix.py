@@ -70,7 +70,7 @@ SUMMARY = ErrorSummary(
             first_seen=REPORTED_AT,
             last_seen=REPORTED_AT,
             sample_log_ids=[88123],
-            sample_message="Timeout acquiring DB connection",
+            sample_message="Could not get a database connection",
         )
     ],
     latency=[],
@@ -131,11 +131,13 @@ DRAFT = RootCauseDraftLLM(
 
 
 def make_state(**updates: Any) -> RCAState:
+    """A run state for INCIDENT with the given fields set."""
     state = RCAState(run_id="run-1", deadline_at=time.time() + 120, incident=INCIDENT)
     return state.model_copy(update=updates)
 
 
 def make_report(**updates: Any) -> RootCauseReport:
+    """A grounded DB-pool report with the given fields changed."""
     report = RootCauseReport(
         root_cause_category=RootCauseCategory.DB_POOL_EXHAUSTION,
         origin_service=PAYMENT,
@@ -155,9 +157,11 @@ class RecordingRepo:
     finished: list[dict[str, Any]] = field(default_factory=list)
 
     def start_step(self, run_id: str, agent_name: str, reason: str | None = None) -> int:
+        """Hand out the next step ID."""
         return len(self.finished) + 1
 
     def finish_step(self, step_id: int, status: str, output: Any, **counters: Any) -> None:
+        """Keep what the step wrote."""
         self.finished.append({"status": status, "output": output, **counters})
 
 
@@ -170,8 +174,14 @@ class StepDeps:
     repo: RecordingRepo = field(default_factory=RecordingRepo)
 
     def context(
-        self, run_id: str | None, step_id: int | None, allowance: int, deadline: float | None
+        self,
+        run_id: str | None,
+        step_id: int | None,
+        allowance: int,
+        deadline: float | None,
+        tokens_left: int | None = None,
     ) -> AgentContext:
+        """An AgentContext over fake tools, like Deps.context."""
         return AgentContext(
             settings=self.settings,
             tools=FakeTools({}, self.settings),
@@ -180,10 +190,12 @@ class StepDeps:
             step_id=step_id,
             deadline=deadline,
             llm_allowance=allowance,
+            token_allowance=tokens_left,
         )
 
 
 def failing_agent(ctx: AgentContext) -> dict[str, Any]:
+    """An agent body that always raises."""
     raise RuntimeError("boom")
 
 
@@ -327,13 +339,16 @@ class _DatabaseDown:
     """A service whose every database read fails, as when Postgres is stopped."""
 
     def __init__(self, error: Exception) -> None:
+        """Fail every database call with `error`."""
         self.error = error
         self.deps = SimpleNamespace(repo=self, settings=make_settings(), gateway=None)
 
-    def requests_today(self, model: str) -> int:
+    def ping(self) -> None:
+        """Fail, as a stopped database does."""
         raise self.error
 
     def list_incidents(self) -> list[dict]:
+        """Fail, as a stopped database does."""
         raise self.error
 
 

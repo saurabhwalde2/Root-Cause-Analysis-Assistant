@@ -40,6 +40,7 @@ LONG_NUMBER = re.compile(r"(?<![\w.])\d(?:[ -]?\d){12,18}(?![\w.])")
 
 
 def _passes_luhn(digits: str) -> bool:
+    """The card checksum, written independently of the masking code."""
     total = 0
     for position, char in enumerate(reversed(digits)):
         value = int(char)
@@ -50,6 +51,8 @@ def _passes_luhn(digits: str) -> bool:
 
 
 class Answer(BaseModel):
+    """A one-field schema for the scripted client."""
+
     summary: str
 
 
@@ -72,9 +75,11 @@ class _SchemaFillingClient:
     """Stands in for Gemini: answers every request with the smallest valid JSON, calls no tools."""
 
     def __init__(self) -> None:
+        """Start with no requests counted."""
         self.calls = 0
 
     def generate(self, *, schema: dict | None, tools: Any = None, **_: Any) -> RawResponse:
+        """The smallest valid JSON for the requested schema."""
         self.calls += 1
         if tools:
             return RawResponse(text=None, tokens_in=100, tokens_out=10)
@@ -82,10 +87,12 @@ class _SchemaFillingClient:
 
 
 def _json_for(node: dict, root: dict) -> str:
+    """The smallest valid JSON text for a schema node."""
     return json.dumps(_value(node, root))
 
 
 def _value(node: dict, root: dict) -> Any:
+    """The smallest valid value for a schema node, following $refs."""
     if "$ref" in node:
         name = node["$ref"].rsplit("/", 1)[-1]
         return _value(root["$defs"][name], root)

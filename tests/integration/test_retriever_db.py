@@ -13,11 +13,13 @@ pytestmark = pytest.mark.integration
 
 @pytest.fixture(scope="module")
 def embedder(settings):
+    """The real embedder."""
     return make_embedder(settings)
 
 
 @pytest.fixture
 def kb_loaded(connect_as):
+    """A read-only connection; skips unless the knowledge base is ingested."""
     conn = connect_as("agent_ro")
     if conn.execute("SELECT count(*) FROM kb.chunks").fetchone()[0] == 0:
         pytest.skip("knowledge base not ingested (run rca-seed)")

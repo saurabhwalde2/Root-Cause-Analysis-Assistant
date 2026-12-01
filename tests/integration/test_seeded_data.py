@@ -17,6 +17,7 @@ PII_CHECKS = {
 
 @pytest.fixture
 def owner(connect_as):
+    """An owner connection; skips if no dataset is loaded."""
     conn = connect_as("owner")
     if conn.execute("SELECT count(*) FROM app.log_events").fetchone()[0] == 0:
         pytest.skip("no dataset loaded (run rca-seed)")
@@ -25,7 +26,7 @@ def owner(connect_as):
 
 @pytest.mark.parametrize("name", sorted(PII_CHECKS))
 def test_no_raw_pii_in_logs(owner, name: str) -> None:
-    sql = f"SELECT count(*) FROM app.log_events WHERE {PII_CHECKS[name]}"  # noqa: S608 (constant)
+    sql = f"SELECT count(*) FROM app.log_events WHERE {PII_CHECKS[name]}"  # noqa: S608 - constant
     assert owner.execute(sql).fetchone()[0] == 0
 
 

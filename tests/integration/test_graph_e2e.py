@@ -21,6 +21,7 @@ pytestmark = pytest.mark.integration
 
 
 def refs_from(call: dict) -> list[str]:
+    """The citable references listed in a solution prompt."""
     text = "\n".join(call["user_parts"])
     line = next(p for p in call["user_parts"] if p.startswith("Citable references:"))
     assert text  # the prompt was built
@@ -28,6 +29,7 @@ def refs_from(call: dict) -> list[str]:
 
 
 def draft(category: str, origin: str, cite: list[str]) -> RootCauseDraftLLM:
+    """A model draft naming `category` and `origin` that cites `cite`."""
     return RootCauseDraftLLM(
         root_cause_category=category,
         origin_service=origin,
@@ -36,7 +38,11 @@ def draft(category: str, origin: str, cite: list[str]) -> RootCauseDraftLLM:
         confidence=0.9,
         evidence_refs=cite,
         alternative_hypotheses=[],
-        recommended_fix=[FixStepLLM(action="restore the setting", risk="low")],
+        recommended_fix=[
+            FixStepLLM(
+                action="restore the setting", risk="low", where="", how="", check="", source_ref=""
+            )
+        ],
         verification_steps=["error rate returns to zero"],
         escalate_to="",
     )
@@ -44,6 +50,7 @@ def draft(category: str, origin: str, cite: list[str]) -> RootCauseDraftLLM:
 
 @pytest.fixture(scope="module")
 def truth(connect_as_module):
+    """Dev labels by incident ID; skips if no dataset is loaded."""
     ev = connect_as_module("eval")
     rows = ev.execute(
         "SELECT incident_id, scenario_type, root_cause_category, origin_service "
@@ -56,6 +63,7 @@ def truth(connect_as_module):
 
 @pytest.fixture(scope="module")
 def connect_as_module(settings, db_available):
+    """Open connections as any role for the whole module."""
     import psycopg
 
     if not db_available:
@@ -63,6 +71,7 @@ def connect_as_module(settings, db_available):
     opened = []
 
     def _open(role):
+        """A connection as `role`, closed at the end of the module."""
         c = psycopg.connect(settings.dsn(role), autocommit=True)
         opened.append(c)
         return c
@@ -76,15 +85,18 @@ class _Closer:
     """Closes the service, its checkpointer pool and its dependency pools together."""
 
     def __init__(self, svc: RCAService, checkpoint_pool) -> None:
+        """Keep the service and its checkpointer pool."""
         self.svc, self.checkpoint_pool = svc, checkpoint_pool
 
     def close(self) -> None:
+        """Stop the service and close every pool it uses."""
         self.svc.shutdown()
         self.checkpoint_pool.close()
         self.svc.deps.close()
 
 
 def service(settings, gateway) -> tuple[RCAService, _Closer]:
+    """A real service over the database with a fake gateway."""
     deps = build_deps(settings, use_llm=False)
     deps.gateway = gateway
     checkpoint_pool, saver = make_checkpointer(settings)
@@ -93,11 +105,13 @@ def service(settings, gateway) -> tuple[RCAService, _Closer]:
 
 
 def pick(truth: dict, scenario: str) -> tuple[str, str, str]:
+    """(incident ID, category, origin) of the first dev incident of `scenario`."""
     inc = next(r for r in truth.values() if r[1] == scenario)
     return inc[0], inc[2], inc[3]
 
 
 def common() -> dict:
+    """Scripted answers for every task except the solution."""
     return {
         "log_analysis.tool_round": [],
         "log_analysis.summary": LogObservationsLLM(

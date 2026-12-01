@@ -8,3 +8,17 @@ gatherUsageStats = false
 
 [client]
 toolbarMode = "minimal"
+
+# Cool slate paper, deep-blue ink, deep teal for actions (see src/rca/ui/style.py).
+# Keep in step with the theme options on the ui service in docker-compose.yml.
+[theme]
+base = "light"
+primaryColor = "#0F6973"
+backgroundColor = "#F6F7F9"
+secondaryBackgroundColor = "#EAEDF2"
+textColor = "#1C2433"
+borderColor = "#D9DEE6"
+font = "sans-serif"
+headingFont = "serif"
+codeFont = "monospace"
+baseRadius = "small"

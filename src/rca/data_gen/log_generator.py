@@ -29,7 +29,7 @@ from rca.data_gen.topology import (
 from rca.taxonomy import ServiceId
 
 MINUTE_MS = 60_000
-DEFAULT_ECHO = Echo(None, "downstream call to {child} failed", 502)
+DEFAULT_ECHO = Echo(None, "The call to {child} failed", 502)
 
 
 @dataclass
@@ -83,6 +83,7 @@ class Simulator:
         start: datetime,
         version_timelines: dict[ServiceId, list[tuple[int, str]]],
     ) -> None:
+        """Seeded random stream, start time and each service's version timeline."""
         self.rng = rng
         self.start = start
         self.events: list[dict] = []
@@ -93,9 +94,11 @@ class Simulator:
 
     # ------------------------------------------------------------------ small helpers
     def new_id(self, prefix: str, hex_digits: int) -> str:
+        """A random ID such as `c-8f3a1d0c2b7e`, from the seeded stream."""
         return f"{prefix}-{self.rng.getrandbits(hex_digits * 4):0{hex_digits}x}"
 
     def _version_at(self, service: ServiceId, at_ms: int) -> str | None:
+        """The service's deployed version at `at_ms`, or None if never set."""
         timeline = self._version_timelines.get(service)
         if not timeline:
             return None
@@ -103,6 +106,7 @@ class Simulator:
         return timeline[max(index, 0)][1]
 
     def _own_latency(self, service: ServiceId) -> int:
+        """Time a span spends in its own service, from that service's profile."""
         mean, spread = BASE_LATENCY_MS[service]
         return max(1, int(self.rng.gauss(mean, spread)))
 
@@ -175,7 +179,7 @@ class Simulator:
                 retry_at,
                 ServiceId.API_GATEWAY,
                 "ERROR",
-                "retry from client failed; upstream still failing",
+                "The client retried and the request failed again",
                 code=result.error_code,
                 trace_id=trace_id,
                 span_id=self.new_id("s", 8),
@@ -187,6 +191,7 @@ class Simulator:
     def _simulate_span(
         self, call: Call, start_ms: int, trace_id: str, active: ActiveFault | None
     ) -> SpanResult:
+        """Simulate one span and its children; return how and when it ended."""
         span_start = start_ms + self.rng.randint(1, 3)
         span_id = self.new_id("s", 8)
         fault = active.fault if active else None
@@ -333,6 +338,7 @@ class Simulator:
         )
 
     def _fill_template(self, template: str, active: ActiveFault, elapsed_ms: int) -> str:
+        """A fault message with its placeholders filled in."""
         return template.format(
             ms=elapsed_ms,
             pool=active.pool_size,
@@ -349,7 +355,7 @@ class Simulator:
             start + latency_ms,
             ServiceId.NOTIFICATION_SERVICE,
             "INFO",
-            "consumed orders.created; email queued",
+            "Read the order event from orders.created and queued the confirmation email",
             trace_id=trace_id,
             span_id=self.new_id("s", 8),
             status=200,
@@ -382,12 +388,13 @@ class Simulator:
                 self._benign_noise(minute_start + self.rng.randrange(MINUTE_MS))
 
     def _health_checks(self, minute_start: int) -> None:
+        """One health-check line per host for the minute."""
         for service in HOSTS:
             self.emit(
                 minute_start + self.rng.randrange(MINUTE_MS),
                 service,
                 "INFO",
-                "health check ok",
+                "Health check passed",
                 latency_ms=self.rng.randint(1, 5),
                 attrs={"endpoint": "/healthz"},
             )
@@ -400,7 +407,7 @@ class Simulator:
                 at_ms,
                 ServiceId.POSTGRES_PAYMENTS,
                 "WARN",
-                f"slow query: SELECT ... FROM charges ({self.rng.randint(250, 900)}ms)",  # noqa: S608 log text, not SQL
+                f"Slow query on table charges took {self.rng.randint(250, 900)} ms",
                 code="DB-2001",
                 latency_ms=self.rng.randint(250, 900),
             )
@@ -409,7 +416,7 @@ class Simulator:
                 at_ms,
                 ServiceId.API_GATEWAY,
                 "WARN",
-                "client exceeded request rate; responding 429",
+                "Client sent too many requests, sent HTTP 429",
                 code="GW-4290",
                 status=429,
                 trace_id=self.new_id("c", 12),
@@ -419,7 +426,7 @@ class Simulator:
                 at_ms,
                 ServiceId.AUTH_SERVICE,
                 "WARN",
-                "login failed: invalid credentials",
+                "Login failed: wrong username or password",
                 code="AUTH-4012",
                 status=401,
                 trace_id=self.new_id("c", 12),
@@ -430,7 +437,7 @@ class Simulator:
                 at_ms,
                 ServiceId.ORDER_SERVICE,
                 "WARN",
-                "order lookup returned no result",
+                "Order lookup found no matching order",
                 code="ORD-4040",
                 status=404,
                 trace_id=self.new_id("c", 12),
@@ -441,7 +448,7 @@ class Simulator:
                 at_ms,
                 ServiceId.ORDER_SERVICE,
                 "WARN",
-                f"retry succeeded calling inventory-service after {attempts} attempt(s)",
+                f"Request to inventory-service succeeded on retry after {attempts} attempt(s)",
                 trace_id=self.new_id("c", 12),
             )
 
@@ -461,7 +468,7 @@ def _memory_leak_signals(sim: Simulator, active: ActiveFault) -> None:
                 at,
                 inventory,
                 "WARN",
-                f"heap usage {heap_pct}% of 1Gi limit",
+                f"Memory use is at {heap_pct}% of the 1Gi limit",
                 host=host,
                 attrs={"heap_pct": heap_pct},
             )
@@ -472,12 +479,12 @@ def _memory_leak_signals(sim: Simulator, active: ActiveFault) -> None:
             at,
             inventory,
             "FATAL",
-            "container killed: OOMKilled (memory limit 1Gi)",
+            "Out of memory: the container was killed (OOMKilled, memory limit 1Gi)",
             host=host,
             code="SYS-1370",
         )
         restarted_at = at + sim.rng.randint(20_000, 45_000)
-        sim.emit(restarted_at, inventory, "INFO", "container restarted", host=host)
+        sim.emit(restarted_at, inventory, "INFO", "Container restarted", host=host)
         at += sim.rng.randint(3, 6) * MINUTE_MS
 
 
@@ -492,7 +499,7 @@ def _consumer_lag_signals(sim: Simulator, active: ActiveFault) -> None:
             at,
             ServiceId.NOTIFICATION_SERVICE,
             "WARN" if over_threshold else "INFO",
-            f"consumer lag {lag} messages on orders.created (threshold 5000)",
+            f"Consumer lag: {lag} messages waiting on orders.created (alert above 5000)",
             code="NOTIF-4301" if over_threshold else None,
             attrs={"lag": lag},
         )
@@ -507,7 +514,7 @@ def _disk_filling_signals(sim: Simulator, active: ActiveFault) -> None:
             active.onset_ms - (6 - step) * 2 * MINUTE_MS,
             ServiceId.KAFKA_BROKER,
             "WARN",
-            f"log dir /var/lib/kafka usage {disk_pct}%",
+            f"Disk usage of the Kafka log directory /var/lib/kafka is at {disk_pct}%",
             host="kafka-1",
             attrs={"disk_pct": disk_pct},
         )
@@ -522,6 +529,7 @@ SIDE_SIGNALS: dict[str, Callable[[Simulator, ActiveFault], None]] = {
 
 # --------------------------------------------------------------------------- utilities
 def _window_at(windows: list[Window], at_ms: int) -> Window | None:
+    """The incident window that contains `at_ms`, if any."""
     for window in windows:
         if window.start_ms <= at_ms <= window.end_ms:
             return window

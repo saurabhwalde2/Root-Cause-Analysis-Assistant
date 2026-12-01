@@ -27,6 +27,8 @@ from rca.tools.registry import ToolRunner
 
 @dataclass
 class Deps:
+    """What a process needs, built once: settings, repository, pools, embedder, gateway."""
+
     settings: Settings
     repo: Repository
     embedder: Embedder
@@ -41,9 +43,14 @@ class Deps:
             yield conn
 
     def context(
-        self, run_id: str | None, step_id: int | None, allowance: int, deadline: float | None
+        self,
+        run_id: str | None,
+        step_id: int | None,
+        allowance: int,
+        deadline: float | None,
+        tokens_left: int | None = None,
     ) -> AgentContext:
-        """Everything one agent step needs, with its share of the LLM budget."""
+        """Everything one agent step needs, with its share of the LLM call and token budget."""
         tools = ToolRunner(self.agent_ro, self.embedder, self.settings, self.repo)
         return AgentContext(
             settings=self.settings,
@@ -53,19 +60,24 @@ class Deps:
             step_id=step_id,
             deadline=deadline,
             llm_allowance=allowance,
+            token_allowance=tokens_left,
         )
 
     def new_deadline(self) -> float:
+        """The deadline for a run starting now (epoch seconds)."""
         return time.time() + self.settings.run_deadline_s
 
     def close(self) -> None:
+        """Close both connection pools."""
         self.app_pool.close()
         self.agent_pool.close()
 
     def __enter__(self) -> "Deps":
+        """Use as `with build_deps(settings) as deps:`."""
         return self
 
     def __exit__(self, *exc_info: object) -> None:
+        """Close the pools on leaving the block."""
         self.close()
 
 
@@ -81,6 +93,7 @@ def build_deps(settings: Settings, use_llm: bool = True) -> Deps:
     agent_pool = make_pool(settings, "agent_ro")
 
     def app_connection() -> AbstractContextManager[psycopg.Connection]:
+        """A pooled rca_app connection."""
         return app_pool.connection()
 
     repo = Repository(app_connection)

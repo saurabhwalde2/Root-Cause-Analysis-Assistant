@@ -6,15 +6,12 @@ from tests.agent_fakes import FakeTools, make_ctx
 
 from rca.agents import correlation
 from rca.schemas.findings import ErrorCluster, LogFindings
-from rca.schemas.incident import IncidentInput, TimeWindow
-from rca.taxonomy import ServiceId, Severity
+from rca.schemas.incident import TimeWindow
+from rca.taxonomy import ServiceId
 from rca.tools.log_tools import FailingSpan, FailingSpans
 
 T0 = datetime(2026, 11, 2, 10, 41, tzinfo=UTC)
 W = TimeWindow(start=T0 - timedelta(minutes=20), end=T0 + timedelta(minutes=20))
-INC = IncidentInput(
-    incident_id="INC-2041", title="t", symptom="s", severity=Severity.SEV2, reported_at=T0, window=W
-)
 FINDINGS = LogFindings(
     window_start=W.start, window_end=W.end, total_events=100, error_events=10, clusters=[]
 )
@@ -31,6 +28,7 @@ def span(
     p95: float | None = None,
     msg: str = "",
 ) -> FailingSpan:
+    """A failing span at `ms` milliseconds after T0."""
     return FailingSpan(
         log_id=next(_ids),
         ts=T0 + timedelta(milliseconds=ms),
@@ -45,13 +43,15 @@ def span(
 
 
 def run(spans: list[FailingSpan], untraced: dict | None = None, findings=FINDINGS):
+    """Correlate `spans` with fake tools and return the report."""
     data = FailingSpans(spans=spans, untraced_signals=untraced or {})
     return correlation.run(
-        INC, findings, make_ctx(FakeTools({"get_failing_spans": data, "get_deploy_events": []}))
+        findings, make_ctx(FakeTools({"get_failing_spans": data, "get_deploy_events": []}))
     )
 
 
 def db_pool_cascade(n: int = 10, skew_gateway_ms: int = 0) -> list[FailingSpan]:
+    """`n` traces where payment-service fails first and callers echo it."""
     out = []
     for i in range(n):
         c = f"c-{i:012x}"
@@ -59,7 +59,11 @@ def db_pool_cascade(n: int = 10, skew_gateway_ms: int = 0) -> list[FailingSpan]:
         out += [
             span(c, "payment-service", base + 5000, "PAY-4012"),
             span(
-                c, "order-service", base + 5012, "ORD-5003", msg="call to payment-service timed out"
+                c,
+                "order-service",
+                base + 5012,
+                "ORD-5003",
+                msg="The call to payment-service timed out after 5000 ms",
             ),
             span(c, "api-gateway", base + 5025 + skew_gateway_ms, "GW-5020"),
         ]
@@ -90,7 +94,11 @@ def test_hung_dependency_is_caught_by_latency_before_callers_time_out() -> None:
             # inventory finishes late (9 s) but should have finished at ~3 x 40 ms
             span(c, "inventory-service", b + 9000, None, level="WARN", latency=9000, p95=40),
             span(
-                c, "order-service", b + 3010, "ORD-5003", msg="call to inventory-service timed out"
+                c,
+                "order-service",
+                b + 3010,
+                "ORD-5003",
+                msg="The call to inventory-service timed out after 3000 ms",
             ),
             span(c, "api-gateway", b + 3030, "GW-5020"),
         ]
@@ -109,7 +117,7 @@ def test_blame_moves_to_a_dependency_that_cannot_log() -> None:
                 "order-service",
                 i * 1000,
                 "ORD-5003",
-                msg="call to inventory-service failed: connection refused",
+                msg="The call to inventory-service failed: connection refused",
             ),
             span(c, "api-gateway", i * 1000 + 20, "GW-5030"),
         ]
@@ -147,6 +155,51 @@ def test_no_failing_requests_falls_back_to_loudest_cluster() -> None:
     rep = run([], findings=f)
     assert rep.origin_service == ServiceId.NOTIFICATION_SERVICE
     assert rep.traces_examined == 0 and rep.pattern == "single"
+
+
+def _quiet(*clusters: tuple[str, str | None, int]) -> LogFindings:
+    """Findings with only these (service, code, count) clusters and no failing requests."""
+    return FINDINGS.model_copy(
+        update={
+            "clusters": [
+                ErrorCluster(
+                    service=ServiceId(service),
+                    error_code=code,
+                    count=count,
+                    first_seen=T0,
+                    last_seen=T0,
+                    sample_log_ids=[next(_ids)],
+                    sample_message="Request to inventory-service succeeded on retry",
+                )
+                for service, code, count in clusters
+            ]
+        }
+    )
+
+
+def test_a_quiet_window_with_only_uncoded_warnings_names_no_origin() -> None:
+    rep = run([], findings=_quiet(("order-service", None, 9), ("api-gateway", None, 2)))
+    assert rep.origin_service is None and rep.pattern == "unclear"
+    assert rep.failure_share() == "no request failed and no error code was logged in the window"
+
+
+def test_benign_codes_alone_name_no_origin() -> None:
+    rep = run(
+        [], findings=_quiet(("order-service", "ORD-4040", 30), ("auth-service", "AUTH-4012", 5))
+    )
+    assert rep.origin_service is None
+
+
+def test_a_coded_fault_wins_over_louder_uncoded_warnings() -> None:
+    rep = run(
+        [], findings=_quiet(("order-service", None, 40), ("notification-service", "NOTIF-4301", 3))
+    )
+    assert rep.origin_service == ServiceId.NOTIFICATION_SERVICE
+    assert "no user request failed" in rep.failure_share()
+
+
+def test_failure_share_with_failing_requests_states_the_share() -> None:
+    assert run(db_pool_cascade()).failure_share() == "fails first in 100% of 10 failing requests"
 
 
 def test_hypotheses_carry_no_category_yet() -> None:

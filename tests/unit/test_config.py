@@ -1,3 +1,5 @@
+"""Configuration rules: no secrets in config/rca.env, every tunable is a real setting."""
+
 import re
 from pathlib import Path
 
@@ -12,6 +14,7 @@ SECRET_KEY = re.compile(r"(PASSWORD|SECRET|API_KEY|_TOKEN$)", re.IGNORECASE)
 
 
 def _keys(path: Path) -> list[str]:
+    """The setting names in an env file, comments and blanks skipped."""
     keys = []
     for line in path.read_text(encoding="utf-8").splitlines():
         line = line.strip()

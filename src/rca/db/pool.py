@@ -19,6 +19,7 @@ Role = Literal["owner", "app", "agent_ro", "eval"]
 
 
 def _configure(conn: psycopg.Connection) -> None:
+    """Register the pgvector type on each new pooled connection."""
     register_vector(conn)
 
 
@@ -35,6 +36,7 @@ def make_pool(
         max_size=max_size,
         kwargs={"autocommit": autocommit},
         configure=_configure,
+        check=ConnectionPool.check_connection,  # drop connections that died with a DB restart
         timeout=settings.db_wait_s,
         open=False,
         name=f"rca-{role}",

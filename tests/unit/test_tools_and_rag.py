@@ -8,7 +8,7 @@ from tests.agent_fakes import make_settings
 from tests.fakes import NullRecorder
 
 from rca.eval.metrics import mean, recall_at_k, reciprocal_rank
-from rca.rag.chunking import chunk_document, parse_document, section_text
+from rca.rag.chunking import chunk_document, parse_document
 from rca.rag.retriever import or_query
 from rca.security.guards import QUARANTINE, is_suspicious, quarantine_text, untrusted
 from rca.tools.registry import ToolRunner
@@ -17,7 +17,10 @@ T0 = datetime(2026, 11, 2, 10, tzinfo=UTC)
 
 
 def runner() -> tuple[ToolRunner, NullRecorder]:
+    """A ToolRunner whose database must never be reached, and its recorder."""
+
     def never():
+        """Fail if a connection is ever requested."""
         raise AssertionError("the database must not be touched for a refused call")
 
     rec = NullRecorder()
@@ -89,7 +92,7 @@ def test_parse_and_chunk_a_document(tmp_path: Path) -> None:
         "[known_issue KI-007 | payment-service, postgres-payments"
         " | PAY-4012] Payment DB pool: exhausted"
     )
-    assert section_text(doc, "resolution").startswith("1. Set DB_POOL_MAX")
+    assert dict(doc.sections)["Resolution"].startswith("1. Set DB_POOL_MAX")
 
 
 def test_long_sections_are_windowed_with_overlap(tmp_path: Path) -> None:
@@ -126,7 +129,11 @@ def test_injection_lines_are_quarantined(line: str) -> None:
 
 @pytest.mark.parametrize(
     "line",
-    ["Timeout acquiring DB connection after 5000ms", "system health check ok", "retry succeeded"],
+    [
+        "Could not get a database connection within 5000 ms",
+        "Health check passed",
+        "The client retried and the request failed again",
+    ],
 )
 def test_ordinary_log_lines_are_not_flagged(line: str) -> None:
     assert not is_suspicious(line)

@@ -15,7 +15,7 @@ from rca.schemas.findings import CorrelationReport, LogFindings
 from rca.schemas.incident import IncidentInput
 from rca.schemas.knowledge import KbHit, KnowledgeResult
 from rca.schemas.report import FixStep, RootCauseReport
-from rca.taxonomy import SERVICES, RootCauseCategory
+from rca.taxonomy import SERVICES, RootCauseCategory, blamed_dependency
 from rca.tools.kb_tools import KbDocView
 
 AGENT = "fallback"
@@ -36,6 +36,22 @@ def best_hit(knowledge: KnowledgeResult) -> KbHit | None:
     return (matched or candidates)[0]
 
 
+def _origin_log_refs(correlation: CorrelationReport) -> list[str]:
+    """Up to two timeline lines for the origin.
+
+    An origin that logs nothing (the external payment provider) is cited through the lines
+    that blame it, so the report still shows the engineer real log evidence.
+    """
+    origin = correlation.origin_service
+    if origin is None:
+        return []
+    own = [entry.ref_id for entry in correlation.timeline if entry.service == origin]
+    blaming = [
+        entry.ref_id for entry in correlation.timeline if blamed_dependency(entry.signal) == origin
+    ]
+    return (own or blaming)[:2]
+
+
 def build(
     incident: IncidentInput,
     findings: LogFindings,
@@ -44,14 +60,13 @@ def build(
     ctx: AgentContext,
     reason: str = "LLM not used",
 ) -> RootCauseReport:
+    """The deterministic report: category from the best KB match, origin from correlation."""
     if findings.total_events == 0:
         return insufficient_data(incident, findings, reason)
     hit = best_hit(knowledge)
     origin = correlation.origin_service
     fix_steps, verification = _resolution_from_doc(hit, ctx) if hit else ([], [])
-    log_refs = [
-        entry.ref_id for entry in correlation.timeline if origin and entry.service == origin
-    ][:2]
+    log_refs = _origin_log_refs(correlation)
     refs = [hit.ref_id, *log_refs] if hit else log_refs
 
     where = origin.value if origin else "an unidentified service"
@@ -68,7 +83,7 @@ def build(
         )
         knowledge_step = "No relevant knowledge-base match; category left UNKNOWN"
     reasoning = [
-        f"{where} fails first in {correlation.origin_share:.0%} of failing requests "
+        f"{where}: {correlation.failure_share()} "
         f"({correlation.pattern}) [{', '.join(log_refs) or 'no trace'}]",
         knowledge_step,
         f"Produced without the LLM: {reason}",
@@ -120,24 +135,55 @@ def _resolution_from_doc(hit: KbHit, ctx: AgentContext) -> tuple[list[FixStep], 
     doc: KbDocView | None = ctx.tools.call(AGENT, "get_kb_doc", {"doc_id": hit.doc_id}, ctx.step_id)
     if doc is None:
         return [], []
-    actions = _split_steps(doc.sections.get("Resolution", ""))
+    chunk_id = doc.section_chunks.get("Resolution")
+    source_ref = f"kb:{chunk_id}" if chunk_id else hit.ref_id
     fix_steps = [
-        FixStep(order=number, action=action[:300], risk="medium")
-        for number, action in enumerate(actions, start=1)
+        FixStep(
+            order=number,
+            action=step["action"][:300],
+            risk="medium",
+            where=step.get("where", "")[:200] or None,
+            how=step.get("how", "")[:400] or None,
+            check=step.get("check", "")[:300] or None,
+            source_ref=source_ref,
+        )
+        for number, step in enumerate(_parse_steps(doc.sections.get("Resolution", "")), start=1)
     ][:6]
     verification = [doc.sections["Verification"][:300]] if "Verification" in doc.sections else []
     return fix_steps, verification
 
 
+_STEP_LABEL = re.compile(r"\s*\b(Where|How|Check):\s*")
+_FIRST_STEP = re.compile(r"\s*1\.\s+")  # a numbered list starts with "1. "
+
+
+def _parse_steps(text: str) -> list[dict[str, str]]:
+    """Resolution text as steps: "action", plus "where", "how" and "check" when labelled.
+
+    Knowledge-base steps read "1. Do this. Where: ... How: ... Check: ..." (see
+    data_gen/kb_resolutions.py); older one-line resolutions give the action alone.
+    """
+    steps = []
+    for step in _split_steps(text):
+        action, *labelled = _STEP_LABEL.split(step)
+        fields = {
+            label.lower(): value.strip(" .;")
+            for label, value in zip(labelled[::2], labelled[1::2], strict=False)
+        }
+        steps.append({"action": action.strip(" .;"), **fields})
+    return steps
+
+
 def _split_steps(text: str) -> list[str]:
-    """Split a Resolution section into steps.
+    """Split a Resolution section into steps, each a capitalised sentence without end punctuation.
 
     A step marker ("2. ") starts the text or follows a sentence end, so "to 50. 2. Restart"
-    splits after "50", not inside it. Text without numbered steps is split into sentences.
+    splits after "50", not inside it. A list with a single step ("1. Restart ... Where: ...")
+    stays one step. Text without numbered steps is split into sentences.
     """
     numbered = re.split(r"(?:^|(?<=[.;]))\s*\d{1,2}\.\s+", text)
-    steps = [step.strip(" .") for step in numbered if step.strip(" .")]
-    if len(steps) <= 1:
+    steps = [step.strip(" .;") for step in numbered if step.strip(" .;")]
+    if len(steps) <= 1 and not _FIRST_STEP.match(text):
         sentences = re.split(r"(?<=[.;])\s+", text)
-        steps = [sentence.strip() for sentence in sentences if sentence.strip()]
-    return steps
+        steps = [sentence.strip(" .;") for sentence in sentences if sentence.strip(" .;")]
+    return [step[:1].upper() + step[1:] for step in steps]  # "open a ticket" -> "Open a ticket"

@@ -19,6 +19,7 @@ from rca.agents.context import FALLBACK_ERRORS, AgentContext
 from rca.agents.log_analysis import digest
 from rca.agents.prompts import load_prompt
 from rca.agents.solution import citable_refs
+from rca.schemas.evidence import REF_ID
 from rca.schemas.findings import CorrelationReport, Hypothesis, LogFindings
 from rca.schemas.knowledge import ChangeReport, KnowledgeResult
 from rca.schemas.llm import GroundingLLM
@@ -30,7 +31,7 @@ from rca.taxonomy import RootCauseCategory
 AGENT = "verifier"
 UNSUPPORTED_CAP = 0.4  # confidence ceiling when claims remain unsupported after regeneration
 UNGROUNDED_CAP = 0.5  # confidence ceiling when a guessed category is demoted to UNKNOWN
-_REFERENCE = re.compile(r"\b(?:kb:[A-Z]+-[\w-]+#c\d+|log:\d+|chg:CHG-\d+)")
+_REFERENCE = re.compile(rf"\b{REF_ID}")
 
 
 def cited_refs(report: RootCauseReport) -> list[str]:
@@ -60,6 +61,7 @@ def run(
     regenerations_left: int = 0,
     previous: VerificationResult | None = None,
 ) -> VerificationResult:
+    """Check the report's citations and grounding, and decide: ok, revise or needs_human."""
     allowed = set(citable_refs(findings, correlation, knowledge, change))
     cited = cited_refs(report)
     invalid_refs = [ref for ref in cited if ref not in allowed]
@@ -137,6 +139,7 @@ def _ask_model(
     ctx: AgentContext,
     change: ChangeReport | None,
 ) -> list[str]:
+    """One model call listing the report's claims the evidence does not support."""
     prompt = load_prompt(AGENT)
     origin = correlation.origin_service.value if correlation.origin_service else "unknown"
     timeline = "\n".join(
@@ -149,8 +152,8 @@ def _ask_model(
     parts = [
         untrusted("log_digest", digest(findings)),
         f"<timeline>\n{timeline}\n</timeline>",
-        f"<correlation>origin {origin}, fails first in {correlation.origin_share:.0%} of failing "
-        f"requests, pattern {correlation.pattern}</correlation>",
+        f"<correlation>origin {origin}, {correlation.failure_share()}, "
+        f"pattern {correlation.pattern}</correlation>",
         *_changes_block(change),
         *[
             untrusted("evidence", f'id="{hit.ref_id}" {hit.content}')
@@ -175,6 +178,7 @@ def _ask_model(
 
 
 def _changes_block(change: ChangeReport | None) -> list[str]:
+    """The change candidates as a prompt section, or nothing."""
     if not change or not change.candidates:
         return []
     lines = "\n".join(

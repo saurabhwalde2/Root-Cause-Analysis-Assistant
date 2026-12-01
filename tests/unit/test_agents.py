@@ -7,6 +7,7 @@ from tests.agent_fakes import FakeTools, make_ctx
 from tests.fakes import FakeLLMGateway
 
 from rca.agents import fallback, knowledge_search, log_analysis, solution
+from rca.data_gen.kb_resolutions import RESOLUTIONS
 from rca.errors import LLMUnavailable
 from rca.schemas.findings import CorrelationReport, TimelineEntry
 from rca.schemas.incident import IncidentInput, TimeWindow
@@ -44,6 +45,7 @@ def cluster(
     benign: bool = False,
     offset: int = 0,
 ) -> ClusterRow:
+    """An error-summary row: `n` lines of `code` on `service`, `offset` seconds in."""
     return ClusterRow(
         service=service,
         level=level,
@@ -62,7 +64,7 @@ SUMMARY = ErrorSummary(
     error_events=120,
     clusters=[
         cluster("api-gateway", "GW-5020", 60, offset=20),
-        cluster("payment-service", "PAY-4012", 30, "Timeout acquiring DB connection"),
+        cluster("payment-service", "PAY-4012", 30, "Could not get a database connection"),
         cluster("order-service", "ORD-5003", 30, offset=10),
         cluster("auth-service", "AUTH-4012", 9, benign=True, level="WARN"),
         cluster(
@@ -156,6 +158,7 @@ CORR = CorrelationReport(
 
 
 def hit(doc: str, cat: str | None, match: bool, cos: float = 0.85, codes=("PAY-4012",)) -> KbHit:
+    """A KB hit with the given category, cosine and code match."""
     return KbHit(
         chunk_id=f"{doc}#c1",
         doc_id=doc,
@@ -181,7 +184,12 @@ def test_query_uses_the_message_behind_the_origin_code() -> None:
         update={
             "clusters": [
                 cluster(
-                    "payment-service", None, 4, "retry succeeded after 1 attempt", "WARN", offset=-5
+                    "payment-service",
+                    None,
+                    4,
+                    "Request succeeded on retry after 1 attempt(s)",
+                    "WARN",
+                    offset=-5,
                 ),
                 *SUMMARY.clusters,
             ]
@@ -189,7 +197,7 @@ def test_query_uses_the_message_behind_the_origin_code() -> None:
     )
     findings = log_analysis.run(INC, make_ctx(FakeTools({"get_error_summary": noisy})))
     text, _, _ = knowledge_search.build_query(INC, findings, CORR)
-    assert "Timeout acquiring DB connection" in text and "retry succeeded" not in text
+    assert "Could not get a database connection" in text and "succeeded on retry" not in text
 
 
 def test_the_best_documents_resolution_is_attached_and_citable() -> None:
@@ -278,6 +286,59 @@ def test_fallback_abstains_when_origin_code_is_undocumented() -> None:
     assert rep.root_cause_category == RootCauseCategory.UNKNOWN and rep.origin_service == PAY
 
 
+def test_fallback_cites_the_lines_that_blame_a_silent_origin() -> None:
+    provider = ServiceId.EXT_PAYMENT_PROVIDER
+    corr = CORR.model_copy(
+        update={
+            "origin_service": provider,
+            "timeline": [
+                TimelineEntry(ts=T0, service=PAY, signal="PAY-5041", ref_id="log:501"),
+                TimelineEntry(
+                    ts=T0, service=ServiceId.API_GATEWAY, signal="GW-5020", ref_id="log:502"
+                ),
+            ],
+        }
+    )
+    rep = fallback.build(INC, FINDINGS, corr, KNOW, make_ctx(FakeTools({"get_kb_doc": DOC})))
+    assert "log:501" in rep.evidence_refs and "log:502" not in rep.evidence_refs
+
+
+def test_resolution_sentences_become_clean_steps() -> None:
+    text = (
+        "Fail over to the backup provider route; open a ticket with the provider; "
+        "consider lowering the timeout during the incident."
+    )
+    assert fallback._split_steps(text) == [
+        "Fail over to the backup provider route",
+        "Open a ticket with the provider",
+        "Consider lowering the timeout during the incident",
+    ]
+
+
+def test_a_resolution_with_one_numbered_step_stays_one_step() -> None:
+    text = (
+        "1. Restart one pod at a time and wait for readiness between pods.\n"
+        "   Where: the service's pods.\n"
+        "   How: delete one pod and wait for its replacement to be ready before the next.\n"
+        "   Check: all pods ready and no error spike during the restart."
+    )
+    assert fallback._parse_steps(text) == [
+        {
+            "action": "Restart one pod at a time and wait for readiness between pods",
+            "where": "the service's pods",
+            "how": "delete one pod and wait for its replacement to be ready before the next",
+            "check": "all pods ready and no error spike during the restart",
+        }
+    ]
+
+
+def test_every_generated_resolution_parses_into_complete_steps() -> None:
+    for doc_id, text in RESOLUTIONS.items():
+        for step in fallback._parse_steps(text):
+            assert step["action"] and step["action"] != "1", doc_id
+            assert {"where", "how", "check"} <= step.keys(), doc_id
+
+
 DRAFT = RootCauseDraftLLM(
     root_cause_category="db_pool_exhaustion",
     origin_service="payment-service",
@@ -294,7 +355,19 @@ DRAFT = RootCauseDraftLLM(
             score=1.7,
         )
     ],
-    recommended_fix=[FixStepLLM(action="Restore DB_POOL_MAX=50", risk="low")],
+    recommended_fix=[
+        FixStepLLM(
+            action="Restore DB_POOL_MAX=50",
+            risk="low",
+            where="payment-service configuration",
+            how="set DB_POOL_MAX to 50 and redeploy",
+            check="PAY-4012 stops",
+            source_ref="kb:KI-007#c1",
+        ),
+        FixStepLLM(
+            action="Page the DBA", risk="low", where="", how="", check="", source_ref="kb:KI-999#c9"
+        ),
+    ],
     verification_steps=["PAY-4012 to zero"],
     escalate_to="",
 )
@@ -309,6 +382,38 @@ def test_solution_maps_draft_and_bounds_values() -> None:
     assert rep.escalate_to == "team-payments" and not rep.deterministic
     prompt = "\n".join(gw.calls[0]["user_parts"])
     assert "Citable references:" in prompt and "kb:KI-007#c1" in prompt
+
+
+def test_fix_steps_keep_where_how_check_and_only_a_shown_source() -> None:
+    gw = FakeLLMGateway({"solution.report": DRAFT})
+    rep = solution.run(INC, FINDINGS, CORR, KNOW, make_ctx(FakeTools({}), gw, allowance=1))
+    first, second = rep.recommended_fix
+    assert first.where == "payment-service configuration" and first.check == "PAY-4012 stops"
+    assert first.how == "set DB_POOL_MAX to 50 and redeploy"
+    assert first.source_ref == "kb:KI-007#c1"  # shown to the model
+    assert second.source_ref is None and second.how is None  # never shown; empty fields dropped
+
+
+def test_fallback_reads_where_how_and_check_from_a_labelled_resolution() -> None:
+    labelled = DOC.model_copy(
+        update={
+            "sections": {
+                "Resolution": "1. Set DB_POOL_MAX back to 50. "
+                "Where: payment-service configuration. "
+                "How: change it from 10 to 50 and redeploy. Check: PAY-4012 stops. "
+                "2. Restart payment pods. Where: payment-service pods. How: one at a time. "
+                "Check: no errors during the restart.",
+            },
+            "section_chunks": {"Resolution": "KI-007#c3"},
+        }
+    )
+    rep = fallback.build(INC, FINDINGS, CORR, KNOW, make_ctx(FakeTools({"get_kb_doc": labelled})))
+    first, second = rep.recommended_fix
+    assert first.action == "Set DB_POOL_MAX back to 50"
+    assert first.where == "payment-service configuration"
+    assert first.how == "change it from 10 to 50 and redeploy" and first.check == "PAY-4012 stops"
+    assert second.action == "Restart payment pods" and second.how == "one at a time"
+    assert first.source_ref == second.source_ref == "kb:KI-007#c3"
 
 
 def test_an_alternative_that_restates_the_answer_is_dropped() -> None:

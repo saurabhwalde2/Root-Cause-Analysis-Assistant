@@ -16,6 +16,8 @@ from rca.rag.embedder import Embedder, to_vector_literal
 
 @dataclass
 class IngestStats:
+    """What one ingestion did: documents seen, skipped, chunks written, removed."""
+
     documents: int = 0
     unchanged: int = 0
     chunks_written: int = 0

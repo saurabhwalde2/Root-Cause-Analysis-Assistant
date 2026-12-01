@@ -16,8 +16,8 @@ PLACEHOLDER = re.compile(r"<[A-Z]+_[0-9a-f]{6}>")
 
 # Spans that must survive masking unchanged.
 _PROTECTED = re.compile(
-    r"<[A-Z]+_[0-9a-f]{6}>"  # existing placeholders
-    r"|\b(?:log|kb|chg):[\w#.-]+"  # evidence refs
+    PLACEHOLDER.pattern  # existing placeholders
+    + r"|\b(?:log|kb|chg):[\w#.-]+"  # evidence refs
     r"|\bINC-\d{4,6}\b"
     r"|\b[cs]-[0-9a-f]{8,16}\b"  # correlation / span IDs
     r"|\buser_[0-9a-f]{8}\b"  # pseudonyms
@@ -55,6 +55,7 @@ _IP_KEY_BEFORE = re.compile(r"(?i)(ip|addr|address|client|host|from|peer|remote)
 
 
 def _ip_context_ok(text: str, start: int, value: str) -> bool:
+    """True if a dotted quad should be masked: private range, or after an IP key."""
     if _PRIVATE_V4.match(value):
         return True
     return bool(_IP_KEY_BEFORE.search(text[max(0, start - 12) : start]))
@@ -74,6 +75,7 @@ def _passes_luhn(digits: str) -> bool:
 
 
 def _looks_like_card(value: str) -> bool:
+    """True for a card-length digit run that passes the Luhn check."""
     digits = re.sub(r"\D", "", value)
     if digits == value:  # one unbroken run: must be a real card length (not epoch millis)
         right_length = len(digits) in (15, 16)
@@ -83,15 +85,18 @@ def _looks_like_card(value: str) -> bool:
 
 
 def _placeholder(label: str, value: str, secret: bytes) -> str:
+    """The keyed-hash placeholder for `value`, e.g. `<EMAIL_3fa2c1>`."""
     digest = hmac.new(secret, f"{label}:{value}".encode(), hashlib.sha256).hexdigest()
     return f"<{label}_{digest[:6]}>"
 
 
 def _protected_spans(text: str) -> list[tuple[int, int]]:
+    """Where our own IDs and existing placeholders sit in `text`."""
     return [match.span() for match in _PROTECTED.finditer(text)]
 
 
 def _overlaps(span: tuple[int, int], protected: list[tuple[int, int]]) -> bool:
+    """True if `span` touches any protected span."""
     start, end = span
     return any(start < p_end and p_start < end for p_start, p_end in protected)
 

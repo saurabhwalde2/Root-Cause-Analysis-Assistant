@@ -43,6 +43,7 @@ WHERE e.eval_run_id = %s AND t.tool_name = 'search_kb' AND t.error IS NULL
 
 
 def main() -> None:
+    """Entry point: `python -m rca.eval.perf --eval-run <id>` writes reports/perf_*.md."""
     parser = argparse.ArgumentParser(description="performance report for one eval run")
     parser.add_argument("--eval-run", required=True)
     eval_run_id = parser.parse_args().eval_run
@@ -59,6 +60,7 @@ def main() -> None:
 
 
 def render(eval_run_id: str, runs: list[dict], steps: list[dict], searches: list[int]) -> str:
+    """The performance report as Markdown."""
     groups = {
         "all runs": runs,
         "model calls from the cache": [
@@ -106,6 +108,7 @@ def render(eval_run_id: str, runs: list[dict], steps: list[dict], searches: list
 
 
 def _row(name: str, runs: list[dict]) -> str:
+    """One table row of timings, calls and tokens for a group of runs."""
     own = [(r["latency_ms"] - r["rate_limit_wait_ms"]) / 1000 for r in runs]
     model = [r["model_ms"] / 1000 for r in runs]
     wait = [r["rate_limit_wait_ms"] / 1000 for r in runs]

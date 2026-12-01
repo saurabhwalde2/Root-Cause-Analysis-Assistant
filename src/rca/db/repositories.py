@@ -41,7 +41,10 @@ class LLMCallRecord:
 
 
 class Repository:
+    """Reads and writes of the rca_app role: runs, steps, calls, cache, reviews."""
+
     def __init__(self, connect: Connect) -> None:
+        """Keep the connection factory (a pool's `connection`)."""
         self._connect = connect
 
     def _exec(self, sql: str, params: Any = None) -> list[tuple]:
@@ -55,8 +58,13 @@ class Repository:
         with self._connect() as conn, conn.cursor(row_factory=dict_row) as cursor:
             return cursor.execute(sql, params).fetchall()
 
+    def ping(self) -> None:
+        """Round-trip to the database; raises psycopg.Error or PoolTimeout if it is down."""
+        self._exec("SELECT 1")
+
     # ------------------------------------------------------------------ runs and steps
     def start_run(self, incident_id: str, run_mode: str = "demo", model: str | None = None) -> str:
+        """Insert a run in status `running` and return its new ID."""
         run_id = str(uuid.uuid4())
         self._exec(
             "INSERT INTO app.analysis_runs (run_id, incident_id, run_mode, status, model_name) "
@@ -66,6 +74,7 @@ class Repository:
         return run_id
 
     def start_step(self, run_id: str, agent_name: str, reason: str | None = None) -> int:
+        """Insert an agent step and return its ID."""
         return self._exec(
             "INSERT INTO app.agent_steps (run_id, agent_name, status, reason) "
             "VALUES (%s, %s, 'ok', %s) RETURNING step_id",
@@ -83,6 +92,7 @@ class Repository:
         duration_ms: int,
         error: str | None = None,
     ) -> None:
+        """Record a step's outcome, output and usage."""
         self._exec(
             "UPDATE app.agent_steps SET status = %s, output = %s, llm_calls = %s, tokens_in = %s, "
             "tokens_out = %s, duration_ms = %s, error = %s WHERE step_id = %s",
@@ -109,6 +119,7 @@ class Repository:
         duration_ms: int,
         error: str | None,
     ) -> None:
+        """Record one tool call; skipped for calls outside a step."""
         if step_id is None:
             return
         json_args = json.loads(json.dumps(args, default=str))  # datetimes become strings
@@ -119,6 +130,7 @@ class Repository:
         )
 
     def record_llm_call(self, record: LLMCallRecord) -> None:
+        """Record one model request or cache hit."""
         self._exec(
             "INSERT INTO app.llm_calls (run_id, agent_name, task, model, attempt, cached, "
             "valid_first_try, repaired, tokens_in, tokens_out, tokens_thinking, latency_ms, "
@@ -138,6 +150,7 @@ class Repository:
 
     # ------------------------------------------------------------------ response cache
     def cache_get(self, key: str) -> dict | None:
+        """A cached response for `key`, counting the hit; None on a miss."""
         rows = self._exec(
             "UPDATE app.llm_cache SET hits = hits + 1 WHERE cache_key = %s RETURNING response",
             (key,),
@@ -147,6 +160,7 @@ class Repository:
     def cache_put(
         self, key: str, model: str, response: dict, tokens_in: int, tokens_out: int
     ) -> None:
+        """Store a response under `key`; the first answer stored wins."""
         self._exec(
             "INSERT INTO app.llm_cache (cache_key, model, response, tokens_in, tokens_out) "
             "VALUES (%s, %s, %s, %s, %s) ON CONFLICT (cache_key) DO NOTHING",
@@ -154,13 +168,6 @@ class Repository:
         )
 
     # ------------------------------------------------------------------ run lifecycle
-    def set_status(self, run_id: str, status: str, error: str | None = None) -> None:
-        self._exec(
-            "UPDATE app.analysis_runs SET status = %s, error = COALESCE(%s, error) "
-            "WHERE run_id = %s",
-            (status, error, run_id),
-        )
-
     def finish_run(
         self,
         run_id: str,
@@ -169,10 +176,14 @@ class Repository:
         deterministic: bool,
         error: str | None = None,
     ) -> None:
-        """Close a run, or pause it for review: status, latency and totals from app.llm_calls.
+        """Close a run, or pause it for review: status, latency and totals.
 
-        Latency is set the first time only, so a reviewed run reports how long the analysis
-        took, not how long the reviewer took to answer.
+        A run already `failed` stays failed: a run closed as an orphan cannot be reopened by a
+        process that turns out to have been alive. Calls are the steps' logical calls, counted
+        the way the run budget counts them: a call that failed after reaching the model counts,
+        retries and the fallback model do not count again. Tokens and rate-limit wait come from
+        the recorded requests. Latency is set the first time only, so a reviewed run reports how
+        long the analysis took, not how long the reviewer took to answer.
         """
         self._exec(
             """
@@ -183,18 +194,19 @@ class Repository:
                 r.latency_ms, (extract(epoch FROM now() - r.started_at) * 1000)::int
               ),
               used_fallback = totals.used_fallback, deterministic = %(deterministic)s,
-              llm_calls = totals.calls, tokens_in = totals.tokens_in,
+              llm_calls = (SELECT COALESCE(sum(s.llm_calls), 0) FROM app.agent_steps s
+                           WHERE s.run_id = r.run_id),
+              tokens_in = totals.tokens_in,
               tokens_out = totals.tokens_out, tokens_thinking = totals.tokens_thinking,
               rate_limit_wait_ms = totals.wait_ms
-            FROM (SELECT count(*) FILTER (WHERE error IS NULL) AS calls,
-                         COALESCE(sum(tokens_in), 0) AS tokens_in,
+            FROM (SELECT COALESCE(sum(tokens_in), 0) AS tokens_in,
                          COALESCE(sum(tokens_out), 0) AS tokens_out,
                          COALESCE(sum(tokens_thinking), 0) AS tokens_thinking,
                          COALESCE(sum(wait_ms), 0) AS wait_ms,
                          COALESCE(bool_or(model = %(fallback_model)s AND error IS NULL
                                           AND NOT cached), false) AS used_fallback
                   FROM app.llm_calls WHERE run_id = %(run_id)s) totals
-            WHERE r.run_id = %(run_id)s
+            WHERE r.run_id = %(run_id)s AND r.status <> 'failed'
             """,
             {
                 "status": status,
@@ -206,6 +218,7 @@ class Repository:
         )
 
     def save_report(self, run_id: str, report: dict, needs_review: bool) -> None:
+        """Insert or replace a run's report."""
         solution = {
             "fix": report.get("recommended_fix", []),
             "verification": report.get("verification_steps", []),
@@ -242,6 +255,7 @@ class Repository:
         comments: str | None,
         reviewer: str,
     ) -> None:
+        """Record a human review of a run."""
         self._exec(
             "INSERT INTO app.human_reviews (run_id, decision, corrected_category, "
             "corrected_origin, comments, reviewer) VALUES (%s, %s, %s, %s, %s, %s)",
@@ -258,14 +272,26 @@ class Repository:
         )
         return len(rows)
 
+    def fail_orphan(self, run_id: str, older_than_s: int) -> bool:
+        """Fail one run if it is still 'running' after `older_than_s`; True if it was."""
+        rows = self._exec(
+            "UPDATE app.analysis_runs SET status = 'failed', finished_at = now(), "
+            "error = 'interrupted by restart' WHERE run_id = %s AND status = 'running' "
+            "AND started_at < now() - make_interval(secs => %s) RETURNING run_id",
+            (run_id, older_than_s),
+        )
+        return bool(rows)
+
     # ------------------------------------------------------------------ reads for the API
     def list_incidents(self) -> list[dict]:
+        """Every incident, oldest first."""
         return self._dicts(
             "SELECT incident_id, title, severity, reported_at, affected_services "
             "FROM app.incidents ORDER BY reported_at"
         )
 
     def get_incident(self, incident_id: str) -> dict | None:
+        """One incident row, or None."""
         rows = self._dicts(
             "SELECT incident_id, title, symptom, severity, reported_at, affected_services "
             "FROM app.incidents WHERE incident_id = %s",
@@ -274,6 +300,7 @@ class Repository:
         return rows[0] if rows else None
 
     def create_incident(self, incident: dict) -> None:
+        """Insert a (masked) incident."""
         self._exec(
             "INSERT INTO app.incidents (incident_id, title, reported_at, severity, symptom, "
             "affected_services) VALUES (%(incident_id)s, %(title)s, %(reported_at)s, "
@@ -282,6 +309,7 @@ class Repository:
         )
 
     def set_window(self, incident_id: str, start: Any, end: Any) -> None:
+        """Record the analysis window intake chose for an incident."""
         self._exec(
             "UPDATE app.incidents SET window_start = %s, window_end = %s WHERE incident_id = %s",
             (start, end, incident_id),

@@ -42,10 +42,12 @@ def _step(
     out_of_time = time.time() >= state.deadline_at
     calls = 0 if out_of_time or not deps.gateway else allowance(budget_key or name, state.budget)
     step_id = deps.repo.start_step(state.run_id, name, reason)
-    ctx = deps.context(state.run_id, step_id, calls, state.deadline_at)
+    tokens_left = max(0, state.budget.max_tokens - state.budget.tokens_used)
+    ctx = deps.context(state.run_id, step_id, calls, state.deadline_at, tokens_left)
     started = time.perf_counter()
 
     def finish(status: str, output: dict | None, error: str | None) -> None:
+        """Write the step's status, output and usage."""
         deps.repo.finish_step(
             step_id,
             status,
@@ -64,7 +66,10 @@ def _step(
         finish("error", None, message)
         if critical:
             raise NodeFailed(f"{name} failed: {message}") from exc
-        return {"errors": [StepError(agent=name, error=message)]}
+        failed: dict[str, Any] = {"errors": [StepError(agent=name, error=message)]}
+        if ctx.calls_used:  # what the failed step spent still counts against the run
+            failed["budget"] = spend(state.budget, ctx.calls_used, ctx.tokens_used)
+        return failed
 
     output = {
         key: value.model_dump(mode="json")
@@ -73,19 +78,24 @@ def _step(
     }
     finish("fallback" if ctx.notes else "ok", output or None, "; ".join(ctx.notes) or None)
     if ctx.calls_used:
-        tokens = ctx.tokens_in + ctx.tokens_out + ctx.tokens_thinking
-        update["budget"] = spend(update.get("budget", state.budget), ctx.calls_used, tokens)
+        update["budget"] = spend(
+            update.get("budget", state.budget), ctx.calls_used, ctx.tokens_used
+        )
     update.setdefault("activated_agents", [name if reason is None else f"{name}: {reason}"])
     return update
 
 
 def _next_search_attempt(state: RCAState) -> Budget:
+    """The budget with one more search attempt counted."""
     return state.budget.model_copy(update={"search_attempts": state.budget.search_attempts + 1})
 
 
 # ---------------------------------------------------------------------------- nodes
 def intake_guard(state: RCAState, deps: Deps) -> dict[str, Any]:
+    """Record the analysis window on the incident."""
+
     def body(ctx: AgentContext) -> dict[str, Any]:
+        """Store the window; the incident itself is already validated."""
         window = state.incident.window
         deps.repo.set_window(state.incident.incident_id, window.start, window.end)
         return {}
@@ -94,6 +104,7 @@ def intake_guard(state: RCAState, deps: Deps) -> dict[str, Any]:
 
 
 def log_analysis_node(state: RCAState, deps: Deps) -> dict[str, Any]:
+    """Run log analysis."""
     return _step(
         state,
         deps,
@@ -103,16 +114,18 @@ def log_analysis_node(state: RCAState, deps: Deps) -> dict[str, Any]:
 
 
 def error_correlation_node(state: RCAState, deps: Deps) -> dict[str, Any]:
+    """Run error correlation."""
     return _step(
         state,
         deps,
         "error_correlation",
-        lambda ctx: {"correlation": correlation.run(state.incident, state.log_findings, ctx)},
+        lambda ctx: {"correlation": correlation.run(state.log_findings, ctx)},
     )
 
 
 def cascade_node(state: RCAState, deps: Deps) -> dict[str, Any]:
-    reason = specialist_reasons(state).get("cascade_analyzer")
+    """Run the cascade analyser (non-critical)."""
+    reason = specialist_reasons(state, deps.settings.skew_tolerance_ms).get("cascade_analyzer")
     return _step(
         state,
         deps,
@@ -124,7 +137,8 @@ def cascade_node(state: RCAState, deps: Deps) -> dict[str, Any]:
 
 
 def change_node(state: RCAState, deps: Deps) -> dict[str, Any]:
-    reason = specialist_reasons(state).get("change_analyzer")
+    """Run the change analyser (non-critical)."""
+    reason = specialist_reasons(state, deps.settings.skew_tolerance_ms).get("change_analyzer")
     return _step(
         state,
         deps,
@@ -136,7 +150,10 @@ def change_node(state: RCAState, deps: Deps) -> dict[str, Any]:
 
 
 def knowledge_search_node(state: RCAState, deps: Deps) -> dict[str, Any]:
+    """Run the first knowledge search."""
+
     def body(ctx: AgentContext) -> dict[str, Any]:
+        """Search and count the attempt."""
         knowledge = knowledge_search.run(
             state.incident, state.log_findings, state.correlation, ctx, state.change
         )
@@ -146,7 +163,10 @@ def knowledge_search_node(state: RCAState, deps: Deps) -> dict[str, Any]:
 
 
 def expand_search_node(state: RCAState, deps: Deps) -> dict[str, Any]:
+    """Search again with an expanded query (non-critical)."""
+
     def body(ctx: AgentContext) -> dict[str, Any]:
+        """Expand the query, search and count the attempt."""
         knowledge = knowledge_search.expand(
             state.incident,
             state.log_findings,
@@ -168,11 +188,13 @@ def expand_search_node(state: RCAState, deps: Deps) -> dict[str, Any]:
 
 
 def solution_node(state: RCAState, deps: Deps) -> dict[str, Any]:
+    """Write the report, or rewrite it with the verifier's feedback."""
     regenerating = state.verification is not None and state.verification.verdict == "revise"
     invalid = state.verification.invalid_refs if regenerating else None
     unsupported = state.verification.unsupported_claims if regenerating else None
 
     def body(ctx: AgentContext) -> dict[str, Any]:
+        """Run the solution agent; count a regeneration."""
         report = solution.run(
             state.incident,
             state.log_findings,
@@ -201,9 +223,11 @@ def solution_node(state: RCAState, deps: Deps) -> dict[str, Any]:
 
 
 def verifier_node(state: RCAState, deps: Deps) -> dict[str, Any]:
+    """Check the report."""
     regenerations_left = state.budget.max_regenerations - state.budget.regenerations
 
     def body(ctx: AgentContext) -> dict[str, Any]:
+        """Run the verifier with the regenerations still allowed."""
         verification = verifier_agent.run(
             state.report,
             state.log_findings,
@@ -220,6 +244,7 @@ def verifier_node(state: RCAState, deps: Deps) -> dict[str, Any]:
 
 
 def human_review_node(state: RCAState, deps: Deps) -> dict[str, Any]:
+    """Pause for a human decision, then record it."""
     reasons = review_reasons(state, deps.settings.review_confidence)
     report = final_report(state)
     if report is not None:  # the reviewer needs to read it; the upsert is safe to repeat
@@ -254,6 +279,7 @@ def human_review_node(state: RCAState, deps: Deps) -> dict[str, Any]:
 
 
 def finalize_node(state: RCAState, deps: Deps) -> dict[str, Any]:
+    """Save the final report and close the run."""
     report = final_report(state)
     needs_review = bool(review_reasons(state, deps.settings.review_confidence))
     if report is not None:

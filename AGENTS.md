@@ -20,7 +20,7 @@ docker compose up -d api ui                          # API :8000, UI http://127.
 uv run rca-eval --split dev [--limit 3] [--no-llm]    # evaluation; the test split runs once
 uv run python -m rca.eval.perf --eval-run <id>       # latency and token report for an eval run
 uv run uvicorn rca.api.main:app --reload             # or: API on the host
-uv run streamlit run src/rca/ui/streamlit_app.py     # or: UI on the host
+uv run streamlit run src/rca/ui/streamlit_app.py     # or: UI on the host (modules in src/rca/ui/)
 ```
 
 Definition of done for any task: code and tests pass, Ruff is clean, and TASK.md is updated.
@@ -66,7 +66,8 @@ triggers fire] → knowledge_search (vector top-20 + OR'd FTS top-20 → RRF k=6
 relevance = exact code match or cosine ≥ τ = 0.80 (tuned on dev); known issues get a small
 tie-break bonus; expand_search once) → solution →
 verifier (cited IDs ⊆ retrieved IDs; regenerate once) → human_review via interrupt() if confidence < 0.6,
-UNKNOWN, needs_human or SEV1 → finalize.
+UNKNOWN, needs_human, SEV1 or competing evidence (a change on another failing service, or a fault outside
+the failure chain) → finalize.
 
 TAXONOMY: DB_POOL_EXHAUSTION, CACHE_TIMEOUT, TLS_CERT_EXPIRED, BAD_CONFIG_DEPLOY, THIRD_PARTY_TIMEOUT,
 MQ_CONSUMER_LAG, DISK_FULL, MEMORY_LEAK_OOM, DNS_FAILURE, UPSTREAM_RATE_LIMIT, AUTH_KEY_MISMATCH,
@@ -92,7 +93,7 @@ End each answer with: files changed, commands to run, how to verify, a TASK.md u
 | expand_search (node) | `knowledge` | search_kb | 0–1 (low) | not relevant, first attempt |
 | solution | `report` | — | 1 (medium), +1 on regeneration | always |
 | verifier | `verification` | — | 0–1 (low) | always; LLM part only if not UNKNOWN and budget left |
-| human_review (node) | `review` | — | 0 | confidence < 0.6, UNKNOWN, needs_human, SEV1 |
+| human_review (node) | `review` | — | 0 | confidence < 0.6, UNKNOWN, needs_human, SEV1, competing evidence |
 
 Budget reservation: an optional call (log-analysis tool round, expand rewrite) runs only if 2 calls remain for solution and verifier afterwards.
 
@@ -109,8 +110,8 @@ Every agent in the catalogue is built. Each module's docstring says what the age
 - **Tests:** `tests/unit/test_agents.py`.
 
 #### error_correlation (`agents/correlation.py`)
-- **Purpose:** find the origin. For each failing request, the earliest failing span: an error at its timestamp, or a slow span (≥ 3× its service's baseline p95, ≥ 100 ms) at `start + 3 × p95`. Spans within the 50 ms skew tolerance tie, and the deeper dependency wins. The most common first failure is the origin. Blame then moves to a dependency that can't log for itself (external provider via `taxonomy.blamed_dependency`, the error catalogue's `points_to`; a pod whose own signals have no trace, e.g. OOM kills).
-- **Reads:** `incident`, `log_findings`. **Writes:** `CorrelationReport` (origin, share, pattern, timeline with `log:` refs, ≤ 3 hypotheses).
+- **Purpose:** find the origin. For each failing request, the earliest failing span: an error at its timestamp, or a slow span (≥ 3× its service's baseline p95, ≥ 100 ms) at `start + 3 × p95`. Spans within the 50 ms skew tolerance tie, and the deeper dependency wins. The most common first failure is the origin. With no failing request at all, the loudest coded, non-benign error names the origin (consumer lag); uncoded warnings never do, so a quiet window has no origin. Blame then moves to a dependency that can't log for itself (external provider via `taxonomy.blamed_dependency`, the error catalogue's `points_to`; a pod whose own signals have no trace, e.g. OOM kills, when most callers name it in their message as "call to X" or "upstream X").
+- **Reads:** `log_findings` (its window). **Writes:** `CorrelationReport` (origin, share, pattern, timeline with `log:` refs, ≤ 3 hypotheses).
 - **Tools:** `get_failing_spans`, `get_trace`, `get_service_graph`. **LLM:** none.
 - **Deliberately does not assign categories:** hypotheses carry `UNKNOWN`. Category knowledge comes only from the knowledge base.
 - **Tests:** `tests/unit/test_correlation.py` (TC-02, skew, latency, blame, external, multiple, untraced).
@@ -124,7 +125,7 @@ Every agent in the catalogue is built. Each module's docstring says what the age
 
 #### solution (`agents/solution.py`)
 - **Purpose:** the root-cause report. One call (medium thinking) fills `RootCauseDraftLLM`. Code maps it onto `RootCauseReport`: unknown categories become UNKNOWN, unknown services fall back to the correlation origin, values are clamped, escalation defaults to the origin's owning team. Then the confidence caps apply.
-- **Prompt:** `llm/prompts/solution.md` v1. Lists the categories, the services and owners, and the exact **citable references**.
+- **Prompt:** `llm/prompts/solution.md` v3. Lists the categories, the services and owners, and the exact **citable references**. Each fix step has an action, where, how, check, risk and the `kb:` reference it came from; when a document's Resolution is shown, its steps and their Where/How/Check text come first. A fix step's source must be a chunk the model was shown, or it is dropped.
 - **Without the LLM, or on any LLM failure:** the deterministic report.
 
 #### cascade_analyzer (`agents/cascade.py`)
@@ -141,7 +142,7 @@ Every agent in the catalogue is built. Each module's docstring says what the age
 - **Verdict:** `revise` (one regeneration with feedback), `needs_human` or `ok`. `apply_verification` removes invalid refs, demotes an ungrounded category to UNKNOWN (keeping it as an alternative) and caps confidence.
 
 #### fallback (`agents/fallback.py`): the deterministic report and the `--no-llm` baseline
-- Category from the best relevant KB document (preferring an exact code match); UNKNOWN if none is relevant or the origin's main code is in no document. Origin from correlation. Fix steps from that document's Resolution section. Cites the KB chunk and the origin's first log line. Confidence 0.4 (0.2 when UNKNOWN). Always needs review.
+- Category from the best relevant KB document (preferring an exact code match); UNKNOWN if none is relevant or the origin's main code is in no document. Origin from correlation. Fix steps from that document's Resolution section, with the Where/How/Check of each step and the Resolution chunk as their source. Cites the KB chunk and the origin's first log line, or, for an origin that logs nothing, the line that blames it. Confidence 0.4 (0.2 when UNKNOWN). Always needs review.
 - **Tools:** `get_kb_doc`.
 
 #### Running them

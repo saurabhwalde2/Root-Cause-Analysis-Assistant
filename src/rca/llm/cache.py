@@ -15,6 +15,7 @@ def cache_key(
     tools: list[dict[str, Any]] | None,
     thinking: str,
 ) -> str:
+    """SHA-256 over everything that changes the answer to a request."""
     payload = {
         "model": model,
         "prompt_version": prompt_version,

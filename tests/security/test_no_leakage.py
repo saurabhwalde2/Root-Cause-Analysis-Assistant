@@ -10,11 +10,13 @@ from rca.taxonomy import RootCauseCategory
 
 
 def _jsonl(path: Path) -> list[dict]:
+    """The records of a JSONL file."""
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line]
 
 
 @pytest.fixture(scope="module")
 def kb_text(small_dataset: Path) -> str:
+    """Every KB document of the small dataset, as one text."""
     return "\n".join(
         p.read_text(encoding="utf-8") for p in sorted((small_dataset / "kb").rglob("*.md"))
     )
@@ -40,6 +42,7 @@ def test_kb_has_no_eval_incident_or_trace_ids(small_dataset: Path, kb_text: str)
 
 
 def _ngrams(text: str, n: int = 8) -> set[tuple[str, ...]]:
+    """The set of word 8-grams in a text."""
     words = re.findall(r"[a-z0-9_-]+", text.lower())
     return {tuple(words[i : i + n]) for i in range(len(words) - n + 1)}
 

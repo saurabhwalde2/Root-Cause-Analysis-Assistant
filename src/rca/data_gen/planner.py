@@ -20,6 +20,8 @@ from rca.taxonomy import Difficulty, RootCauseCategory, ServiceId
 
 @dataclass(frozen=True)
 class ScaleSpec:
+    """How long to simulate, the gaps between incidents, and the incident mix."""
+
     hours: int
     lead_min: int  # quiet time before the first incident (baseline for latency p95)
     gap_min: int  # minimum gap between incident windows
@@ -86,6 +88,8 @@ BACKGROUND_CHANGE_DETAILS = {
 
 @dataclass
 class PlannedIncident:
+    """One incident: its scenario, timing, ticket, label and changes."""
+
     incident_id: str
     difficulty: Difficulty
     scenario: Scenario
@@ -99,6 +103,8 @@ class PlannedIncident:
 
 @dataclass(frozen=True)
 class PlannedInjection:
+    """A prompt-injection line planted in an incident window."""
+
     at_ms: int
     service: ServiceId
     text: str
@@ -107,6 +113,8 @@ class PlannedInjection:
 
 @dataclass
 class Plan:
+    """Everything the generator needs to write a dataset, before IDs are assigned."""
+
     incidents: list[PlannedIncident]
     changes: list[dict]  # without IDs yet; the CLI numbers them in time order
     windows: list[Window]
@@ -372,6 +380,7 @@ def _stratified_dev_split(
 
 
 def _label(incident: PlannedIncident, split: str) -> dict:
+    """The ground-truth record for one incident in the given split."""
     scenario = incident.scenario
     acceptable = [scenario.category]
     if incident.minor is not None:

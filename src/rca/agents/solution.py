@@ -56,7 +56,8 @@ def run(
         ctx.notes.append(f"solution fell back: {type(exc).__name__}")
         reason = type(exc).__name__
         return fallback_report(incident, findings, correlation, knowledge, ctx, reason)
-    report = to_report(result.data, correlation)
+    citable_docs = {hit.ref_id for hit in knowledge.shown_hits}
+    report = to_report(result.data, correlation, citable_docs)
     report.confidence = apply_caps(report.confidence, correlation, knowledge)
     return report
 
@@ -114,16 +115,15 @@ def prompt_parts(
 
 
 def _correlation_block(correlation: CorrelationReport) -> str:
+    """Correlation's origin, share and pattern as a prompt section."""
     origin = correlation.origin_service.value if correlation.origin_service else "unknown"
-    summary = (
-        f"origin: {origin}; fails first in {correlation.origin_share:.0%} of "
-        f"{correlation.traces_examined} failing requests; pattern: {correlation.pattern}"
-    )
+    summary = f"origin: {origin}; {correlation.failure_share()}; pattern: {correlation.pattern}"
     hypotheses = "\n".join(f"- {hypothesis.statement}" for hypothesis in correlation.hypotheses)
     return f"<correlation>\n{summary}\n{hypotheses}\n</correlation>"
 
 
 def _timeline_block(correlation: CorrelationReport) -> str:
+    """Each service's first failure, with its log reference, as a prompt section."""
     lines = [
         f"- {entry.ts:%H:%M:%S.%f}"[:-3] + f" {entry.service.value} {entry.signal} [{entry.ref_id}]"
         for entry in correlation.timeline
@@ -132,6 +132,7 @@ def _timeline_block(correlation: CorrelationReport) -> str:
 
 
 def _changes_block(change: ChangeReport) -> str:
+    """The change analyser's candidates as a prompt section."""
     lines = [
         f"- [{candidate.ref_id}] {candidate.service.value} {candidate.change_type} "
         f"{candidate.minutes_before_first_error:.0f} min before first error; "
@@ -142,6 +143,7 @@ def _changes_block(change: ChangeReport) -> str:
 
 
 def _knowledge_warnings(knowledge: KnowledgeResult) -> list[str]:
+    """Notes that tell the model the knowledge base did not cover this case."""
     warnings = []
     if not knowledge.relevant:
         warnings.append("Note: no knowledge-base document passed the relevance check.")
@@ -156,6 +158,7 @@ def _knowledge_warnings(knowledge: KnowledgeResult) -> list[str]:
 def _regeneration_feedback(
     invalid_refs: list[str] | None, unsupported_claims: list[str] | None
 ) -> list[str]:
+    """What was wrong with the previous report, for a regeneration."""
     feedback = []
     if invalid_refs:
         feedback.append(
@@ -173,8 +176,16 @@ def _regeneration_feedback(
 
 
 # --------------------------------------------------------------------------- answer
-def to_report(draft: RootCauseDraftLLM, correlation: CorrelationReport) -> RootCauseReport:
-    """Map the flat draft onto the domain report, enforcing every bound in code."""
+def to_report(
+    draft: RootCauseDraftLLM,
+    correlation: CorrelationReport,
+    citable_docs: set[str] | None = None,
+) -> RootCauseReport:
+    """Map the flat draft onto the domain report, enforcing every bound in code.
+
+    A fix step's source is kept only if it is one of the knowledge-base chunks shown to the
+    model (`citable_docs`); anything else is dropped rather than shown as a source.
+    """
     origin = parse_service(draft.origin_service) or correlation.origin_service
     category = parse_category(draft.root_cause_category)
     reasoning = [step.strip()[:300] for step in draft.reasoning_steps if step.strip()][:6]
@@ -195,7 +206,15 @@ def to_report(draft: RootCauseDraftLLM, correlation: CorrelationReport) -> RootC
         if alternative.category != category or alternative.origin_service not in (origin, None)
     ]
     fix_steps = [
-        FixStep(order=number, action=step.action.strip()[:300], risk=step.risk)
+        FixStep(
+            order=number,
+            action=step.action.strip()[:300],
+            risk=step.risk,
+            where=step.where.strip()[:200] or None,
+            how=step.how.strip()[:400] or None,
+            check=step.check.strip()[:300] or None,
+            source_ref=_known_source(step.source_ref, citable_docs),
+        )
         for number, step in enumerate(draft.recommended_fix[:6], start=1)
     ]
     verification = [step.strip()[:300] for step in draft.verification_steps if step.strip()]
@@ -230,5 +249,12 @@ def apply_caps(
     return round(min(caps), 2)
 
 
+def _known_source(ref: str, citable_docs: set[str] | None) -> str | None:
+    """`ref` if it names a knowledge-base chunk the model was shown, else None."""
+    ref = ref.strip()
+    return ref if ref and citable_docs is not None and ref in citable_docs else None
+
+
 def _clamp(value: float) -> float:
+    """`value` limited to the range 0 to 1."""
     return min(max(value, 0.0), 1.0)

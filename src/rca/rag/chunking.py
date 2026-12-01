@@ -16,6 +16,8 @@ _FRONT_MATTER = re.compile(r"\A---\n(.*?)\n---\n", re.DOTALL)
 
 @dataclass(frozen=True)
 class KbDocument:
+    """A parsed knowledge-base file: front-matter fields and its sections."""
+
     doc_id: str
     doc_type: str
     title: str
@@ -29,6 +31,8 @@ class KbDocument:
 
 @dataclass(frozen=True)
 class Chunk:
+    """One indexed piece of a document, with its stable `doc#cN` ID."""
+
     chunk_id: str  # "{doc_id}#c{n}"
     doc_id: str
     index: int
@@ -45,8 +49,8 @@ def parse_document(path: Path, root: Path | None = None) -> KbDocument:
     meta = yaml.safe_load(front_matter.group(1)) or {}
     body = raw[front_matter.end() :]
     sections: list[tuple[str, str]] = []
-    for block in re.split(r"(?m)^## ", body):
-        block = block.strip()
+    for raw_block in re.split(r"(?m)^## ", body):
+        block = raw_block.strip()
         if not block:
             continue
         heading, _, text = block.partition("\n")
@@ -66,6 +70,7 @@ def parse_document(path: Path, root: Path | None = None) -> KbDocument:
 
 
 def _header(doc: KbDocument) -> str:
+    """The context line every chunk starts with: type, ID, services, codes, title."""
     parts = [f"{doc.doc_type} {doc.doc_id}"]
     if doc.services:
         parts.append(", ".join(doc.services))
@@ -102,11 +107,3 @@ def chunk_document(doc: KbDocument, max_chars: int = 1200, overlap: int = 150) -
             chunk_id = f"{doc.doc_id}#c{number}"
             chunks.append(Chunk(chunk_id, doc.doc_id, number, f"{header}\n{piece}", (heading,)))
     return chunks
-
-
-def section_text(doc: KbDocument, heading: str) -> str:
-    """Return the body of section `heading` (case-insensitive), or ''."""
-    for h, text in doc.sections:
-        if h.lower() == heading.lower():
-            return text
-    return ""

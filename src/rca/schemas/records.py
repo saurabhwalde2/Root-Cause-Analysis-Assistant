@@ -11,10 +11,14 @@ INCIDENT_ID_PATTERN = r"^INC-\d{4,6}$"
 
 
 class _Record(BaseModel):
+    """Generator records are immutable and reject unknown fields."""
+
     model_config = ConfigDict(extra="forbid", frozen=True)
 
 
 class LogEvent(_Record):
+    """One generated log line (unmasked; rca-seed masks it on load)."""
+
     ts: datetime
     service: ServiceId
     host: str
@@ -30,6 +34,8 @@ class LogEvent(_Record):
 
 
 class ChangeEvent(_Record):
+    """One deploy, config change, flag, key rotation or migration."""
+
     change_id: str
     ts: datetime
     service: ServiceId
@@ -39,6 +45,8 @@ class ChangeEvent(_Record):
 
 
 class Incident(_Record):
+    """A ticket as a user filed it (no labels)."""
+
     incident_id: str = Field(pattern=INCIDENT_ID_PATTERN)
     title: str = Field(max_length=200)
     severity: Severity
@@ -48,6 +56,8 @@ class Incident(_Record):
 
 
 class GroundTruth(_Record):
+    """The label of one incident; loaded only into the eval schema."""
+
     incident_id: str = Field(pattern=INCIDENT_ID_PATTERN)
     split: Literal["dev", "test"]
     scenario_type: str

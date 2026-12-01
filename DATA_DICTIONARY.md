@@ -23,7 +23,7 @@ The meaning of every table, column, code and label. The DDL is in [db/init/02_sc
 | host | text | emitting host | `payment-7c9f-2` | no | generator |
 | level | text | `DEBUG` `INFO` `WARN` `ERROR` `FATAL` | `ERROR` | no | generator |
 | error_code | text | code from the catalogue below, or null | `PAY-4012` | no | generator |
-| message | text | log text, masked | `Timeout acquiring DB connection after 5021ms …` | **yes** | generator → masking |
+| message | text | log text, masked | `Could not get a database connection within 5000 ms: …` | **yes** | generator → masking |
 | correlation_id | text | trace ID shared by all spans of a request; ~3 % missing | `c-8f3a1d0c2b7e` | no | generator |
 | span_id | text | span ID | `s-91ab02ce` | no | generator |
 | http_status | int | response status, if any | `503` | no | generator |
@@ -61,7 +61,7 @@ About 70 % of changes are unrelated to any incident.
 | agent_steps | one node execution | `agent_name`, `status` (`ok`/`fallback`/`skipped`/`error`), `output` (jsonb), `reason` (why a specialist ran), `llm_calls`, tokens, `duration_ms` |
 | tool_calls | one tool call | `tool_name`, `args`, `rows_returned`, `allowed`, `duration_ms`, `error` |
 | llm_calls | one request sent to Gemini (cache hits flagged) | `task`, `model`, `attempt`, `cached`, `valid_first_try`, `repaired`, tokens, `latency_ms`, `wait_ms`, `usage_date_pt` (Pacific date: the quota day) |
-| rca_reports | the final report of a run | `root_cause_category`, `origin_service`, `confidence`, `needs_review`, `evidence`, `solution`, `report` (full JSON) |
+| rca_reports | the final report of a run | `root_cause_category`, `origin_service`, `confidence`, `needs_review`, `evidence`, `solution`, `report` (full JSON; each `recommended_fix` step has `order`, `action`, `risk`, and optional `where`, `how`, `check`, `source_ref`) |
 | human_reviews | one review | `decision` (`approved`/`corrected`/`rejected`), `corrected_category`, `corrected_origin`, `comments`, `reviewer` (`eval-auto` for harness approvals) |
 | llm_cache | one cached response | `cache_key` (sha256 of model, prompt version, inputs, schema, tools, thinking level), `response`, `hits` |
 
@@ -79,6 +79,17 @@ About 70 % of changes are unrelated to any incident.
 | | embedding | `vector(384)`, bge-small-en-v1.5, normalised |
 | | embed_model | model that produced the embedding |
 | | tsv | generated `to_tsvector('english', content)` |
+
+Known issues and runbooks write their Resolution section as numbered steps, each followed by `Where:`, `How:` and `Check:` lines, for example:
+
+```
+1. Restore the previous key to the key set.
+   Where: auth-service, the jwt-signing key set.
+   How: publish the previous public key again next to the new one; do not remove the new key, so tokens signed with either key verify.
+   Check: AUTH-4010 errors stop within five minutes and the gateway's 401 rate falls back to normal.
+```
+
+Postmortems keep a one-line "what we did". The steps live in `src/rca/data_gen/kb_resolutions.py`.
 
 ## eval (read only by `rca_eval`)
 
@@ -118,33 +129,41 @@ One row per (eval run, incident): `top1_correct`, `top3_correct`, `origin_correc
 
 ## Error-code catalogue
 
-| Code | Service | Meaning | Points to |
-|---|---|---|---|
-| GW-5020 | api-gateway | upstream returned an error (502) | |
-| GW-5030 | api-gateway | upstream unavailable (503) | |
-| GW-4011 | api-gateway | request rejected as unauthorised (401) | |
-| GW-4290 | api-gateway | client rate limited (benign) | |
-| AUTH-4010 | auth-service | token signature verification failed | |
-| AUTH-4011 | auth-service | token not yet valid | |
-| AUTH-4012 | auth-service | invalid credentials (benign) | |
-| NET-5300 | auth-service | hostname resolution failed | |
-| ORD-5001 | order-service | null reference while building order | |
-| ORD-5003 | order-service | upstream call timed out | |
-| ORD-5110 | order-service | failed to publish order event | |
-| ORD-4040 | order-service | order not found (benign) | |
-| CFG-4001 | order-service | required configuration key missing | |
-| PAY-4012 | payment-service | timed out acquiring a DB connection | |
-| PAY-4290 | payment-service | provider returned 429 | |
-| PAY-5004 | payment-service | database query timed out | postgres-payments |
-| PAY-5041 | payment-service | provider call timed out | ext-payment-provider |
-| TLS-4950 | payment-service | TLS handshake failed | |
-| INV-5031 | inventory-service | cache read timed out | |
-| SYS-1370 | inventory-service | container OOMKilled | |
-| NOTIF-4301 | notification-service | consumer lag above threshold | |
-| KAFKA-1001 | kafka-broker | no space left on log directory | |
-| REDIS-2001 | redis-cache | slow command (warning) | |
-| DB-5301 | postgres-payments | lock wait timeout | |
-| DB-2001 | postgres-payments | slow query (benign warning) | |
+Meanings match `taxonomy.py`. The example is a real line from the seed-42 dataset; numbers vary.
+
+| Code | Service | Meaning | Example log message | Points to |
+|---|---|---|---|---|
+| GW-5020 | api-gateway | a service behind the gateway returned an error (HTTP 502) | Request failed: upstream order-service returned an error, sent HTTP 502 | |
+| GW-5030 | api-gateway | a service behind the gateway is not available (HTTP 503) | Request failed: upstream order-service is not available, sent HTTP 503 | |
+| GW-4011 | api-gateway | request refused because the login was not accepted (HTTP 401) | Request refused: auth-service did not accept the login, sent HTTP 401 | |
+| GW-4290 | api-gateway | a client sent too many requests (HTTP 429; benign) | Client sent too many requests, sent HTTP 429 | |
+| AUTH-4010 | auth-service | login token signature could not be verified | Could not verify the login token: it was signed with key k-2026-11, which is not in the current key set | |
+| AUTH-4011 | auth-service | login token is not valid yet | Login token rejected: it is not valid yet (its start time is 122 s in the future) | |
+| AUTH-4012 | auth-service | wrong username or password (benign) | Login failed: wrong username or password | |
+| NET-5300 | auth-service | DNS lookup of a host name failed | Could not look up the address of redis-sessions.internal: DNS lookup failed (temporary failure in name resolution) | |
+| ORD-5001 | order-service | order could not be built because a value was empty | named inside the CFG-4001 message, never logged as a code of its own | |
+| ORD-5003 | order-service | a call to another service timed out | The call to payment-service timed out after 5012 ms | |
+| ORD-5110 | order-service | order event could not be published | Could not publish the order event to kafka-broker | |
+| ORD-4040 | order-service | order not found (benign) | Order lookup found no matching order | |
+| CFG-4001 | order-service | a required configuration key is missing | Required configuration key ORDER_TAX_REGION is missing, so the order could not be built (ORD-5001 null reference) | |
+| PAY-4012 | payment-service | no free database connection in time | Could not get a database connection within 5000 ms: the connection pool is full (10 of 10 in use) and 13 requests are waiting | |
+| PAY-4290 | payment-service | payment provider refused the request (HTTP 429) | The payment provider refused the request with 429 Too Many Requests and asked us to retry after 30 s | |
+| PAY-5004 | payment-service | database query timed out | The database query timed out after 3359 ms | postgres-payments |
+| PAY-5041 | payment-service | payment provider did not respond in time | The payment provider did not respond within 5014 ms | ext-payment-provider |
+| TLS-4950 | payment-service | secure (TLS) connection could not be set up | Secure connection to the payment provider failed: the TLS client certificate has expired | |
+| INV-5031 | inventory-service | reading from the cache timed out | Reading from the cache timed out after 509 ms | |
+| SYS-1370 | inventory-service | container killed because it ran out of memory | Out of memory: the container was killed (OOMKilled, memory limit 1Gi) | |
+| NOTIF-4301 | notification-service | message consumer has fallen too far behind | Consumer lag: 5736 messages waiting on orders.created (alert above 5000) | |
+| KAFKA-1001 | kafka-broker | broker disk is full | Could not write to orders.created-3: the disk is full (no space left on /var/lib/kafka) | |
+| REDIS-2001 | redis-cache | cache command was slow (warning) | Slow cache command: GET stock:* took 2445 ms to answer | |
+| DB-5301 | postgres-payments | query gave up waiting for a table lock | Gave up waiting for a lock on table charges: another session holds an ACCESS EXCLUSIVE lock | |
+| DB-2001 | postgres-payments | database query was slow (benign warning) | Slow query on table charges took 458 ms | |
+
+Lines without a code read the same way: `Health check passed`, `Memory use is at 70% of the 1Gi limit`,
+`Disk usage of the Kafka log directory /var/lib/kafka is at 94%`, `Container restarted`,
+`Request to inventory-service succeeded on retry after 1 attempt(s)`. Caller messages always name the
+failing service as "call to X" or "upstream X": the correlation agent reads that phrase to follow the
+blame downstream, and `tests/unit/test_log_wording.py` keeps it that way.
 
 "Points to" marks codes that blame a dependency. Correlation uses it to name an external origin that has no logs of its own.
 
@@ -174,7 +193,7 @@ One row per (eval run, incident): `top1_correct`, `top3_correct`, `origin_correc
 
 | Scale | Hours | Incidents | Log lines (seed 42) | Changes | Min gap between windows |
 |---|---|---|---|---|---|
-| small | 10 | 5 | ~15.4 k | 7 | 45 min |
+| small | 10 | 5 | ~15.1 k | 8 | 45 min |
 | medium | 72 | 40 | ~154 k | 67 | 60 min |
 
-About 2 % of lines carry fake PII (example.com emails, test card numbers, +91 phones, JWTs, private IPs, user IDs). Five lines in five different incidents carry prompt-injection attempts.
+About 2 % of lines carry fake PII (example.com emails, test card numbers, +91 phones, JWTs, private IPs, user IDs). Five lines in five different incidents carry prompt-injection attempts (three at small scale).

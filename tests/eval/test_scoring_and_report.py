@@ -7,6 +7,7 @@ from rca.eval.scoring import score_run
 from rca.schemas.findings import CorrelationReport, LogFindings, TimelineEntry
 from rca.schemas.knowledge import KbHit, KnowledgeResult
 from rca.schemas.report import FixStep, RootCauseReport
+from rca.schemas.state import VerificationResult
 from rca.taxonomy import RootCauseCategory, ServiceId
 
 NOW = datetime(2026, 11, 2, 10, 41, tzinfo=UTC)
@@ -23,6 +24,7 @@ LABEL = {
 
 
 def _hit(doc_id: str) -> KbHit:
+    """A DB-pool known-issue hit for `doc_id`."""
     return KbHit(
         chunk_id=f"{doc_id}#c1",
         doc_id=doc_id,
@@ -38,6 +40,7 @@ def _hit(doc_id: str) -> KbHit:
 
 
 def _run(model_refs: list[str]) -> dict:
+    """A finished run as get_run returns it, citing `model_refs`."""
     findings = LogFindings(
         window_start=NOW, window_end=NOW, total_events=10, error_events=5, clusters=[]
     )
@@ -66,6 +69,7 @@ def _run(model_refs: list[str]) -> dict:
     )
 
     def output(**models: object) -> dict:
+        """Step outputs as the repository stores them (JSON-ready dicts)."""
         return {key: model.model_dump(mode="json") for key, model in models.items()}
 
     shown = report.model_copy(update={"evidence_refs": ["kb:KI-007#c1", "log:7"]})
@@ -117,12 +121,31 @@ def test_the_report_has_every_section_and_lists_failures() -> None:
         commit="abc123",
         models="m",
         settings={"tau": 0.8},
-        llm_calls_sent=8,
-        valid_first_try=8,
+        llm_calls_sent=9,
+        llm_requests=8,
+        valid_first_try=7,
+        repaired=1,
     )
     text = render_markdown([good, bad], meta)
     for heading in ("## Overall", "## By difficulty", "## Failures", "## Every incident"):
         assert heading in text
     assert "| Top-1 (strict) | 1/2 = 50%" in text
+    assert "| Schema valid, first try | 7/8 = 88%" in text  # per logical request, not per row
+    assert "| Schema valid after one repair | 8/8 = 100%" in text
+    assert "requests sent to the model: 9 (for 8 answered logical requests)" in text
+    assert "| 0.9–1.0 | 1 | 1/1 | 0.90 | 0/1 |" in text  # calibration; failed runs left out
+    assert "| Unsupported claims per report | n/a |" in text
     assert "**INC-2253** (known, run `r-2`)" in text and "error: boom" in text
     assert "| INC-2253 | restore DB_POOL_MAX |" in text
+
+
+def test_unsupported_claims_count_only_when_the_verifier_llm_checked() -> None:
+    checked = _run(["kb:KI-007#c1"])
+    verdict = VerificationResult(verdict="ok", unsupported_claims=["a", "b"], llm_checked=True)
+    checked["steps"].append({"output": {"verification": verdict.model_dump(mode="json")}})
+    assert score_run(checked, LABEL).unsupported_claims == 2
+    unchecked = _run(["kb:KI-007#c1"])
+    plain = VerificationResult(verdict="ok", unsupported_claims=[], llm_checked=False)
+    unchecked["steps"].append({"output": {"verification": plain.model_dump(mode="json")}})
+    assert score_run(unchecked, LABEL).unsupported_claims is None
+    assert score_run(_run(["kb:KI-007#c1"]), LABEL).unsupported_claims is None

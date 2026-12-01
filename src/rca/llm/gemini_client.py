@@ -31,6 +31,8 @@ _THINKING = {
 
 @dataclass
 class RawResponse:
+    """What came back: text or function calls, token counts, latency."""
+
     text: str | None
     function_calls: list[tuple[str, dict[str, Any]]] = field(default_factory=list)
     tokens_in: int = 0
@@ -41,7 +43,10 @@ class RawResponse:
 
 
 class GeminiClient:
+    """The google-genai client behind the LLMClient port."""
+
     def __init__(self, api_key: str, timeout_s: int) -> None:
+        """Create the SDK client with a per-request timeout."""
         self._client = genai.Client(
             api_key=api_key, http_options=types.HttpOptions(timeout=timeout_s * 1000)
         )
@@ -117,6 +122,7 @@ def _text(resp: types.GenerateContentResponse) -> str | None:
 
 
 def _retry_after(exc: genai_errors.APIError) -> float | None:
+    """The Retry-After header of a 429, in seconds, if there is one."""
     resp = getattr(exc, "response", None)
     headers = getattr(resp, "headers", None) or {}
     value = headers.get("retry-after") if hasattr(headers, "get") else None

@@ -12,6 +12,8 @@ from rca.schemas.tools import KbDocArgs, SearchKbArgs
 
 
 class KbDocView(BaseModel):
+    """A knowledge-base document rebuilt from its chunks, section by section."""
+
     doc_id: str
     doc_type: str
     title: str

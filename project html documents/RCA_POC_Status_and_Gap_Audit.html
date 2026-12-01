@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RCA Assistant POC | Status and gap audit</title>
+<style>
+  :root { color-scheme: light; font-family: system-ui, sans-serif; color: #17283a; background: #eef3f6; }
+  * { box-sizing: border-box; }
+  body { margin: 0; line-height: 1.6; }
+  main { max-width: 1060px; margin: auto; padding: 36px 24px 64px; }
+  header { background: #12364d; color: #fff; border-radius: 16px; padding: 36px; }
+  h1 { margin: 0 0 12px; font-size: clamp(2rem, 5vw, 3rem); line-height: 1.1; }
+  h2 { margin: 0 0 14px; font-size: 1.55rem; line-height: 1.25; }
+  h3 { margin: 22px 0 8px; }
+  p { margin: 0 0 12px; }
+  header p:last-child, section p:last-child { margin-bottom: 0; }
+  section { background: white; margin-top: 20px; padding: 26px; border: 1px solid #dce5eb; border-radius: 14px; }
+  nav { display: flex; flex-wrap: wrap; gap: 8px 18px; margin: 16px 0 4px; }
+  a { color: #075c77; text-underline-offset: 3px; }
+  .scroll { overflow-x: auto; }
+  table { border-collapse: collapse; width: 100%; font-size: .94rem; }
+  th, td { text-align: left; vertical-align: top; padding: 10px 12px; border-bottom: 1px solid #dee7ec; }
+  th { background: #e9f2f5; }
+  tbody tr:last-child td { border-bottom: none; }
+  code { overflow-wrap: anywhere; font-size: .91em; }
+  .status { font-weight: 700; color: #135c4b; }
+  .gap { font-weight: 700; color: #8a381c; }
+  .note { color: #4a6171; font-size: .92rem; }
+  li { margin-bottom: 9px; }
+  @media (max-width: 630px) { main { padding: 16px 12px 36px; } header, section { padding: 20px; } th, td { padding: 8px; } }
+  @media print { body { background: white; } main { padding: 0; } header { background: white; color: #17283a; border: 1px solid #dce5eb; } nav { display: none; } tr { break-inside: avoid; } }
+</style>
+</head>
+<body>
+<main>
+<header>
+  <h1>RCA Assistant POC status and gap audit</h1>
+  <p>29 November 2026 · Repository HEAD <code>54ae864</code> · Local synthetic-data POC</p>
+  <p><strong>Core application implemented. POC acceptance remains open.</strong> D1 foundations, D2 intelligence, D3 integration and much of D4 evidence exist. The remaining work centers on fix quality, runtime safeguards, final verification, and the demo handoff.</p>
+</header>
+<nav aria-label="Report sections">
+  <a href="#built">What’s built</a><a href="#results">Measured results</a><a href="#issues">What’s wrong</a><a href="#remaining">Remaining work</a><a href="#scope">Scope and evidence</a>
+</nav>
+
+<section id="built">
+  <h2>1. What’s built</h2>
+  <div class="scroll"><table>
+    <thead><tr><th>Phase</th><th>Built or recorded</th><th>Outstanding</th></tr></thead>
+    <tbody>
+      <tr><td><strong>D1 · Foundations</strong></td><td>Requirements, architecture and design docs. Python 3.12 and uv, Docker PostgreSQL/pgvector, role grants, synthetic generator, masking and seed loader. Current dataset contains 40 labelled incidents, 153,854 log events and 52 knowledge documents.</td><td>Record the actual Gemini project billing, key restriction and model RPM/RPD settings. The checklist is still open.</td></tr>
+      <tr><td><strong>D2 · Intelligence</strong></td><td>Hybrid retrieval, local FastEmbed embeddings, typed read-only tools, structured Gemini gateway, four core agents, and rule-based fallback. Development retrieval and gateway behavior are documented and tested.</td><td>Close the gateway repair and limit-enforcement findings below. Improve recommended fixes and verify the scoring method.</td></tr>
+      <tr><td><strong>D3 · Integration</strong></td><td>Streamlit, FastAPI, LangGraph, specialist routing, verifier, PostgreSQL checkpoints, evidence views and human review. Prior Docker and browser smoke results are recorded.</td><td>Reconfirm current Docker integration and the cold-start path. Resolve or document the ambiguity and specialist-routing differences.</td></tr>
+      <tr><td><strong>D4 · Proof</strong></td><td>Evaluation harness, development and held-out LLM/baseline runs, security tests and checklist, performance report, and demo script all exist.</td><td>Resolve acceptance shortfalls, close scenario and metric coverage gaps, finalize summary docs, rehearse and record the demo, and produce the manager summary.</td></tr>
+    </tbody>
+  </table></div>
+  <p class="note">Evidence in the workspace includes <code>TASK.md</code>, <code>docs/PROGRESS.md</code>, the dataset manifest, the saved evaluation artifacts, and the D4 commits.</p>
+</section>
+
+<section id="results">
+  <h2>2. Held-out results against the POC targets</h2>
+  <div class="scroll"><table>
+    <thead><tr><th>Metric</th><th>Target</th><th>Gemini</th><th>Rule-based baseline</th></tr></thead>
+    <tbody>
+      <tr><td>Strict Top-1 category</td><td>≥70% and improve on baseline</td><td>17/17</td><td>17/17</td></tr>
+      <tr><td>Top-3 category</td><td>≥85%</td><td>21/21</td><td>21/21</td></tr>
+      <tr><td>Origin accuracy on cascades</td><td>≥80%</td><td>6/6</td><td>6/6</td></tr>
+      <tr><td>Unknown selected and sent for review</td><td>≥60% abstention, 100% reviewed</td><td>4/4 on both</td><td>4/4 on both</td></tr>
+      <tr><td>False abstention</td><td>≤15%</td><td>0/17</td><td>0/17</td></tr>
+      <tr><td>Recall@5 / MRR</td><td>≥0.80 / ≥0.60</td><td>0.89 / 1.00</td><td>0.89 / 1.00</td></tr>
+      <tr><td>Citation validity</td><td>100%</td><td>100%</td><td>100%</td></tr>
+      <tr><td>Fix-action coverage</td><td>≥70% and improve on baseline</td><td class="gap">57%</td><td>83%</td></tr>
+      <tr><td>Run success</td><td>≥95%</td><td>25/25</td><td>25/25</td></tr>
+      <tr><td>p50 / p95, excluding rate-limit wait</td><td>≤25 s / ≤60 s</td><td>6.7 s / 36.5 s</td><td>0.5 s / 0.6 s</td></tr>
+      <tr><td>Logical model calls mean / max</td><td>≤4 / ≤5</td><td>3.9 / 5</td><td>0 / 0</td></tr>
+      <tr><td>Maximum tokens observed</td><td>≤25,000</td><td>8,176</td><td>0</td></tr>
+    </tbody>
+  </table></div>
+  <p><strong>The diagnosis targets passed on this dataset. The required improvement over the baseline did not.</strong> The Gemini run tied strict Top-1 and trailed the baseline by 26 percentage points on fix-action coverage. The low coverage was concentrated in cascading cases (42%) and ambiguous cases (25%). The optional judge scored 10 Gemini reports at 4.40/5 for correctness and 4.80/5 for groundedness. A separate five-report human spot-check has no evidence in the workspace.</p>
+  <p class="note">Recorded LLM run <code>test-20261128T182957Z-llm</code> used <code>18de195</code>. Baseline <code>test-20261128T184056Z-nollm</code> used <code>54ae864</code>. The application parts of their commit diff add performance reporting and tests, but the commit difference should be disclosed. Both reports used the same displayed retrieval and review settings. These are synthetic results with small per-difficulty counts. The latency rows are observed results, with the separate cache-off acceptance procedure still open.</p>
+</section>
+
+<section id="issues">
+  <h2>3. What’s wrong or unproven</h2>
+  <div class="scroll"><table>
+    <thead><tr><th>Priority</th><th>Finding and evidence</th><th>Closure criterion</th></tr></thead>
+    <tbody>
+      <tr><td><strong>P1 · Quality</strong></td><td><strong>Fix recommendations miss required actions.</strong> Saved examples include omitting off-peak rescheduling after a blocked migration and omitting an explicit rollback. The automatic matcher uses word prefixes across combined fix steps, so it can miss paraphrases or count scattered words as a match. The 57% result is the current measured coverage.</td><td>Manually adjudicate missed actions, record which are wording versus real omissions, and improve how retrieved Resolution steps inform the draft. Develop on the dev split and preserve the original holdout result.</td></tr>
+      <tr><td><strong>P1 · Gateway</strong></td><td><strong>JSON repair bypasses part of the gateway boundary.</strong> The initial request gets masked, quarantined, and checked for input size. <code>_repair()</code> appends the previous model text and validation error, then calls <code>_send()</code> directly. That repair path skips a fresh sanitization, input-size check, and daily quota check. This is a source finding. No sensitive disclosure was observed.</td><td>Apply the same pre-send rules to repair requests and cover masking, oversized repair inputs, and the case where the first request uses the last available quota slot.</td></tr>
+      <tr><td><strong>P1 · Runtime limits</strong></td><td><strong>The documented token and deadline limits are weaker in code.</strong> The graph checks recorded token usage before the next node, with no reservation for that node’s input and output. <code>AgentContext</code> charges calls on successful gateway return; a failed schema repair can leave calls uncharged in graph state. The deadline is checked before waiting for the rate limiter, and deterministic database work can continue past it. Normal held-out runs stayed within the measured limits.</td><td>Decide whether the limits are strict ceilings or operational targets. Enforce and test the chosen behavior for failed repair, near-budget prompts and a rate-limit wait near deadline. Keep logical calls and physical requests distinct.</td></tr>
+      <tr><td><strong>P1 · Evaluation</strong></td><td><strong>Ambiguity handling is overconfident on the saved cases.</strong> All four ambiguous held-out reports completed at 0.95 confidence. Each recorded an alternative. The planned TC-06 requires review for its overlapping-fault case, and the reports contain no confidence calibration table.</td><td>Cover the exact TC-06 fixture. Decide how competing evidence should affect confidence and review. Report calibration by confidence bucket with counts.</td></tr>
+      <tr><td><strong>P1 · Verification</strong></td><td><strong>Performance and scenario sign-off are incomplete.</strong> TC-25 requires ten cache-disabled dev runs. The saved report has cache enabled, six fully cached runs, and nine without cache hits. TC-03 through TC-07 are marked planned, and TC-10 through TC-12 link to paths that do not exist. The real ingestion and tool tests are in <code>test_retriever_db.py</code> and <code>test_tools_and_rag.py</code>.</td><td>Run ten cache-disabled dev cases, record p50/p95 and call counts, and attach exact test or manual evidence for TC-03 through TC-07. Repair the stale test references.</td></tr>
+      <tr><td><strong>P2 · Evaluation reporting</strong></td><td><strong>Some documented metrics have no matching report output.</strong> The report shows citation validity and judge scores, while the verifier’s unsupported-claim rate and calibration tables are absent. The “valid after one repair” aggregate uses valid response rows and also counts failed and repaired rows separately, so it cannot establish per-logical-request recovery rate in runs with repairs. This held-out run recorded first-try validity on all reported responses.</td><td>Track outcomes per logical request and report first-pass, after-repair, and physical-request counts separately. Add unsupported-claim rate and calibration, or explicitly mark them unavailable.</td></tr>
+      <tr><td><strong>P2 · Routing contract</strong></td><td><strong>Specialist triggers differ from the written design.</strong> <code>specialist_reasons()</code> can route on a Log Analysis model hint plus minimal available work, even without the documented cascade or recent-change trigger. The cascade fallback checks count and origin depth, rather than the documented temporal ordering along dependency edges.</td><td>Agree on the intended trigger policy and align the implementation, routing tests, and agent catalogue.</td></tr>
+      <tr><td><strong>P2 · Docs and demo</strong></td><td><strong>Handoff material trails the implementation.</strong> <code>README.md</code>, <code>TASK.md</code> and <code>docs/PROGRESS.md</code> still describe D4 largely as future work. <code>EVALUATION.md</code> is missing saved held-out results and analysis. <code>ANALYTICS.md</code> names <code>scripts/perf_report.py</code>, whereas the real command uses <code>rca.eval.perf</code>. The demo labels <code>INC-2253</code> cascading, although the dataset labels it known. The original demo checklist suggests test cases, and the executable walkthrough uses dev cases.</td><td>Publish the saved results with caveats and an acceptance decision. Use verified dev cases for the demo, for example the cascading <code>INC-2058</code>. Correct the command and status pages and align the checklist.</td></tr>
+      <tr><td><strong>P2 · Diagram</strong></td><td><strong>Three diagram details diverge from Docker and the graph.</strong> Verifier is always on the successful core path after Solution. The one-off Docker seed generates its files in the container and loads PostgreSQL with local embeddings. The 127.0.0.1 addresses are published host ports, while Streamlit uses <code>http://api:8000</code> inside Compose.</td><td>Make Verifier a core step, draw the seed job into PostgreSQL, and distinguish host and container addresses in the presentation diagram.</td></tr>
+    </tbody>
+  </table></div>
+</section>
+
+<section id="remaining">
+  <h2>4. Remaining work in order</h2>
+  <ol>
+    <li><strong>Record the existing evaluation.</strong> Use the saved Markdown and CSVs to update <code>EVALUATION.md</code> and account for the missed baseline and fix-coverage targets. Preserve the frozen holdout run. Assess improvements on dev and predefine a fresh evaluation if a new independent holdout is needed.</li>
+    <li><strong>Review and improve fix quality.</strong> Manually review missed action examples and five judge cases, establish consistent scoring, and test whether including complete cited resolution steps improves coverage on dev.</li>
+    <li><strong>Resolve the gateway and routing findings.</strong> Cover JSON repair, budget and deadline boundaries, verified ambiguity, and specialist routing in focused tests.</li>
+    <li><strong>Close local verification.</strong> Record confirmation of model availability, API key restriction, actual RPM/RPD and billing from the project owner. Run the current Docker database integration, verify recovery, check startup on a separate fresh volume, and record the missing cache-off performance run and remaining scenario results.</li>
+    <li><strong>Complete the handoff.</strong> Update <code>README.md</code>, <code>TEST_PLAN.md</code>, <code>ANALYTICS.md</code>, <code>docs/PROGRESS.md</code> and <code>TASK.md</code>. Prepare <code>docs/manager_summary.md</code>, rehearse twice, and record <code>docs/demo_recording.mp4</code>. Neither file exists in the inspected checkout.</li>
+  </ol>
+  <p><strong>Acceptance decision.</strong> The handbook allows a documented explanation and concrete fix plan for a metric shortfall. A POC handoff can acknowledge the missed targets and state the action plan. Claiming that every success criterion passed would conflict with the saved results.</p>
+</section>
+
+<section id="scope">
+  <h2>5. Scope, evidence and verification</h2>
+  <p><strong>In scope.</strong> Local Docker, synthetic data, hybrid RAG, Gemini, LangGraph, human review, the defined acceptance criteria, and the D4 documents and demo. The handbook treats Google ADK as a future integration path. If the original assignment still mandates ADK, confirm that LangGraph is an approved substitution. Live ingestion, authentication, automatic remediation, and production deployment are outside the repository’s POC scope.</p>
+  <p><strong>Sources.</strong> Root project documents, the 12 handbook chapters in <code>docs/source/</code>, review and progress notes, demo script, configuration and Compose, implementation and test files, dataset manifest and label metadata, and the saved Markdown and CSV evaluation results. Historical Docker and live-model results are distinguished from this audit’s verification.</p>
+  <p><strong>Traceable code references.</strong> Repair and request deadline checks are in <code>src/rca/llm/gateway.py</code>. Call charging and token controls are in <code>agents/context.py</code>, <code>orchestration/nodes.py</code>, and <code>schemas/state.py</code>. Specialist and review triggers are in <code>orchestration/routing.py</code>. Evaluation treatment is in <code>eval/metrics.py</code>, <code>eval/report.py</code>, and <code>eval/run_eval.py</code>, under <code>src/rca/</code>.</p>
+  <p id="verification"><strong>Current verification.</strong> 412 targeted unit, evaluation, and static security tests passed. Ruff lint and format checks passed. Docker Desktop’s Linux engine denied access from this session, so fresh container and database integration evidence was unavailable. The held-out metrics come from saved artifacts. Private Gemini account settings remain unverified.</p>
+</section>
+</main>
+</body>
+</html>

@@ -2,7 +2,7 @@
 
 Operational numbers for the assistant: how fast it is, what it costs in quota, how often it falls back, and how often people agree with it. Accuracy lives in [EVALUATION.md](EVALUATION.md); this file is about behaviour in use.
 
-Status: metric definitions (Day 1). Figures are filled in from `reports/perf_*.md` and the database on Day 3–4.
+Status: final for the POC (updated 2026-11-29). Figures below come from the recorded evaluation runs; no demo traffic has been measured yet.
 
 ## Sources
 
@@ -23,7 +23,7 @@ Demo, eval and test runs are separated by `analysis_runs.run_mode`. Unless state
 | Latency p50 / p95 | `latency_ms` (analysis time, set when the run completes or pauses for review), minus `rate_limit_wait_ms` | ≤ 25 s / ≤ 60 s |
 | Rate-limit wait | `rate_limit_wait_ms` per run | reported separately; it's the main source of latency in eval batches |
 | Time per agent | mean `duration_ms` by `agent_name` | find the slowest node |
-| LLM calls per run | logical calls, including cache hits | mean ≤ 4, max ≤ 5 |
+| LLM calls per run | logical calls, including cache hits and calls that failed after reaching the model; the sum of the steps' calls, as the run budget counts them (until 2026-11-30 failed calls were left out) | mean ≤ 4, max ≤ 5 |
 | API requests per day | non-cached `llm_calls` rows by Pacific date | stop at 90 % of RPD |
 | Tokens per run | input + output + thinking | ≤ 25 k |
 | Cache hit rate | cached ÷ all `llm_calls` | high during development and repeated evals |
@@ -36,4 +36,31 @@ Demo, eval and test runs are separated by `analysis_runs.run_mode`. Unless state
 | Approval / correction / rejection | share of `human_reviews.decision` | how often people agree |
 | Estimated time to diagnose | assistant p50 latency vs. the manual first-hour baseline from the spec | for the manager summary; an estimate, stated as such |
 
-Reports: `scripts/perf_report.py` writes `reports/perf_<date>.md`. The SQL for each metric will live in `src/rca/eval/report.py` so the numbers can be regenerated.
+Reports: `uv run python -m rca.eval.perf --eval-run <eval run id>` writes `reports/perf_<eval run id>.md`; `rca-eval` writes the accuracy report next to it. The SQL lives in `src/rca/eval/perf.py` and `src/rca/eval/report.py`, so the numbers can be regenerated for any run still in the database.
+
+## Figures (evaluation runs)
+
+| Metric | Test, frozen (`test-20261128T182957Z-llm`, 25 runs) | Dev, cache off, after the fixes (`dev-20261129T121711Z-llm`, 15 runs) | Target |
+|---|---|---|---|
+| Latency p50 / p95, excl. rate-limit wait | 6.7 s / 36.5 s | 8.4 s / 10.2 s | ≤ 25 s / ≤ 60 s |
+| Rate-limit wait, mean per run | 10.4 s | 11.4 s | reported separately |
+| Time in Gemini, p50 per run | 6.2 s | 7.8 s | — |
+| LLM calls per run, mean / max | 3.9 / 5 | 4.1 / 5 | ≤ 4 / ≤ 5 |
+| Tokens per run, in / out / thinking (mean) | 5 243 / 874 / 381 | 5 515 / 839 / 804 | ≤ 25 k in total |
+| Cache hits | 0 | 0 (cache off) | — |
+| Fallback-model runs | 0 / 25 | 0 / 15 | watch |
+| Deterministic reports | 0 / 25 | 0 / 15 | near 0 |
+| Schema valid first try | 98/98 logical requests, no repairs | 61/61, no repairs | ≥ 90 % |
+| Retrieval (`search_kb`) p50 / p95 | 149 ms / 215 ms | 250 ms / 354 ms | ≤ 300 ms p95 |
+| Runs sent to review | 8 / 25 | 6 / 15 | — |
+
+Slowest steps on the test run (mean, including rate-limit waits inside the step): log analysis 9.7 s,
+solution 8.1 s, verifier 3.1 s. Knowledge search, correlation and the specialists each take well
+under a second.
+
+Not measured yet: approval, correction and rejection rates (no real reviews have been recorded; the
+`human_reviews` rows in the database come from tests) and the time-to-diagnose comparison, which
+needs a demo run timed against the spec's manual baseline. The runs behind these figures were
+cleared from the database by later re-seeds; the numbers survive in the `reports/` files named
+above.
+

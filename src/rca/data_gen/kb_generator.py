@@ -10,11 +10,14 @@ import random
 from dataclasses import dataclass
 from pathlib import Path
 
+from rca.data_gen.kb_resolutions import RESOLUTIONS
 from rca.taxonomy import RootCauseCategory
 
 
 @dataclass(frozen=True)
 class Doc:
+    """One knowledge-base document before it is rendered to Markdown."""
+
     doc_id: str
     doc_type: str  # known_issue | postmortem | runbook | other
     title: str
@@ -33,11 +36,15 @@ FOLDERS = {
 
 
 def _pick(rng: random.Random, *options: str) -> str:
+    """One of `options`, drawn from the KB generator's own random stream."""
     return rng.choice(options)
 
 
 def _known_issues(rng: random.Random) -> list[Doc]:
+    """The known-issue documents (KI-*), wording varied by the seeded stream."""
+
     def pick(*options: str) -> str:
+        """Shorthand for _pick with this function's random stream."""
         return _pick(rng, *options)
 
     return [
@@ -51,8 +58,8 @@ def _known_issues(rng: random.Random) -> list[Doc]:
             (
                 (
                     "Symptoms",
-                    f'{pick("Spike", "Sudden rise")} of PAY-4012 "Timeout acquiring DB '
-                    'connection" on payment-service; upstream ORD-5003 timeouts in '
+                    f'{pick("Spike", "Sudden rise")} of PAY-4012 "Could not get a database '
+                    'connection" on payment-service; ORD-5003 call timeouts in '
                     "order-service and 502s at the gateway. Pool metrics show every "
                     "connection busy and a growing queue.",
                 ),
@@ -62,12 +69,7 @@ def _known_issues(rng: random.Random) -> list[Doc]:
                     "(10). Normal peak load needs 40-50 connections, so the pool saturates within "
                     "minutes of the release.",
                 ),
-                (
-                    "Resolution",
-                    "1. Set DB_POOL_MAX back to 50, or roll back the release. "
-                    "2. Restart payment pods so the new pool size applies. "
-                    "3. Check postgres max_connections still has headroom.",
-                ),
+                ("Resolution", RESOLUTIONS["KI-007"]),
                 (
                     "Verification",
                     "PAY-4012 rate returns to zero within five minutes; p95 latency of "
@@ -93,7 +95,7 @@ def _known_issues(rng: random.Random) -> list[Doc]:
                     "The reconciliation report runs on the primary and keeps connections "
                     "open for minutes, starving checkout traffic of pool slots.",
                 ),
-                ("Resolution", "Move the report to the read replica; cap report concurrency at 2."),
+                ("Resolution", RESOLUTIONS["KI-010"]),
                 (
                     "Verification",
                     "No DB-2001 bursts during the window; pool wait time under 50 ms.",
@@ -121,11 +123,7 @@ def _known_issues(rng: random.Random) -> list[Doc]:
                     "the 500 ms "
                     "client timeout.",
                 ),
-                (
-                    "Resolution",
-                    "Rebalance or split the hot keys; add a short local cache in "
-                    "inventory-service for stock reads; add capacity to the cache cluster.",
-                ),
+                ("Resolution", RESOLUTIONS["KI-003"]),
                 (
                     "Verification",
                     "REDIS-2001 warnings stop; INV-5031 back to zero; cart p95 normal.",
@@ -146,7 +144,7 @@ def _known_issues(rng: random.Random) -> list[Doc]:
                     "maxmemory reached with an allkeys-lru policy; eviction work blocks "
                     "command processing.",
                 ),
-                ("Resolution", "Raise maxmemory or shard the dataset; shorten TTLs of bulky keys."),
+                ("Resolution", RESOLUTIONS["KI-014"]),
                 ("Verification", "Evicted-keys rate flat; INV-5031 absent."),
             ),
         ),
@@ -168,11 +166,7 @@ def _known_issues(rng: random.Random) -> list[Doc]:
                     "The mutual-TLS client certificate used to call the payment provider "
                     "expired; renewal automation had been disabled.",
                 ),
-                (
-                    "Resolution",
-                    "Install the renewed client certificate from the secrets store and "
-                    "restart payment-service; re-enable renewal automation.",
-                ),
+                ("Resolution", RESOLUTIONS["KI-005"]),
                 ("Verification", "TLS-4950 stops immediately after restart; charges succeed."),
             ),
         ),
@@ -186,8 +180,8 @@ def _known_issues(rng: random.Random) -> list[Doc]:
             (
                 (
                     "Symptoms",
-                    'Right after an order-service release, CFG-4001 "required configuration '
-                    'key missing" followed by ORD-5001 null reference errors; checkout '
+                    'Right after an order-service release, CFG-4001 "Required configuration '
+                    'key is missing" with ORD-5001 null reference errors; checkout '
                     "returns 502.",
                 ),
                 (
@@ -195,11 +189,7 @@ def _known_issues(rng: random.Random) -> list[Doc]:
                     "A config template change removed a key that the order builder reads "
                     "without a default.",
                 ),
-                (
-                    "Resolution",
-                    "Roll back the release, or restore the missing key in the config map "
-                    "and restart; add a startup check for required keys.",
-                ),
+                ("Resolution", RESOLUTIONS["KI-002"]),
                 ("Verification", "CFG-4001 and ORD-5001 disappear; order creation rate normal."),
             ),
         ),
@@ -216,7 +206,7 @@ def _known_issues(rng: random.Random) -> list[Doc]:
                     "order-service pods restart repeatedly after a flag cleanup; CFG-4001.",
                 ),
                 ("Root cause", "Flag deleted from the flag service while code still required it."),
-                ("Resolution", "Re-create the flag with its previous value; ship a code default."),
+                ("Resolution", RESOLUTIONS["KI-011"]),
                 ("Verification", "Pods stay up; no CFG-4001 for 15 minutes."),
             ),
         ),
@@ -230,7 +220,7 @@ def _known_issues(rng: random.Random) -> list[Doc]:
             (
                 (
                     "Symptoms",
-                    'PAY-5041 "payment provider did not respond" after about five seconds; '
+                    'PAY-5041 "The payment provider did not respond" after about five seconds; '
                     "no errors inside our own database or cache.",
                 ),
                 (
@@ -238,11 +228,7 @@ def _known_issues(rng: random.Random) -> list[Doc]:
                     "Degradation on the external payment provider side; our calls wait "
                     "for the full timeout.",
                 ),
-                (
-                    "Resolution",
-                    "Fail over to the backup provider route; open a ticket with the "
-                    "provider; consider lowering the timeout during the incident.",
-                ),
+                ("Resolution", RESOLUTIONS["KI-008"]),
                 (
                     "Verification",
                     "PAY-5041 rate falls after fail-over; provider status page green.",
@@ -267,11 +253,7 @@ def _known_issues(rng: random.Random) -> list[Doc]:
                     "Consumers fall behind when a slow email template render or a poison "
                     "message blocks a partition.",
                 ),
-                (
-                    "Resolution",
-                    "Scale out notification consumers; skip or dead-letter the poison "
-                    "message; check the email provider latency.",
-                ),
+                ("Resolution", RESOLUTIONS["KI-004"]),
                 ("Verification", "Lag trends to zero; NOTIF-4301 clears."),
             ),
         ),
@@ -285,7 +267,7 @@ def _known_issues(rng: random.Random) -> list[Doc]:
             (
                 (
                     "Symptoms",
-                    "Heap usage warnings climbing for 10-20 minutes, then SYS-1370 OOMKilled "
+                    "Memory use warnings climbing for 10-20 minutes, then SYS-1370 OOMKilled "
                     "and restarts; the gateway returns intermittent 503s.",
                 ),
                 (
@@ -293,11 +275,7 @@ def _known_issues(rng: random.Random) -> list[Doc]:
                     "An unbounded in-process cache grows with each distinct product "
                     "queried until the container limit is hit.",
                 ),
-                (
-                    "Resolution",
-                    "Restart inventory-service to buy time; roll back the release that "
-                    "introduced the cache; bound the cache size.",
-                ),
+                ("Resolution", RESOLUTIONS["KI-006"]),
                 ("Verification", "Heap flat over an hour; no SYS-1370."),
             ),
         ),
@@ -311,7 +289,7 @@ def _known_issues(rng: random.Random) -> list[Doc]:
             (
                 ("Symptoms", "New inventory pods are OOMKilled within a minute of starting."),
                 ("Root cause", "Warm-up loads the full catalogue into memory at once."),
-                ("Resolution", "Warm up lazily or in batches; raise the memory limit temporarily."),
+                ("Resolution", RESOLUTIONS["KI-012"]),
                 ("Verification", "New pods reach ready without restarts."),
             ),
         ),
@@ -333,11 +311,7 @@ def _known_issues(rng: random.Random) -> list[Doc]:
                     "Our request rate exceeds the provider's per-merchant limit, often "
                     "made worse by retries without backoff.",
                 ),
-                (
-                    "Resolution",
-                    "Throttle provider calls client-side; enable retry backoff with jitter; "
-                    "ask the provider for a higher limit.",
-                ),
+                ("Resolution", RESOLUTIONS["KI-009"]),
                 ("Verification", "PAY-4290 under 0.1 % of calls."),
             ),
         ),
@@ -359,10 +333,7 @@ def _known_issues(rng: random.Random) -> list[Doc]:
                     "The new signing key was published while tokens signed with the old "
                     "key were still live, and the old key was removed from the key set at once.",
                 ),
-                (
-                    "Resolution",
-                    "Restore the previous key to the key set; rotate again with an overlap period.",
-                ),
+                ("Resolution", RESOLUTIONS["KI-001"]),
                 ("Verification", "AUTH-4010 returns to baseline; 401 rate normal."),
             ),
         ),
@@ -376,14 +347,15 @@ def _known_issues(rng: random.Random) -> list[Doc]:
             (
                 ("Symptoms", "401s only on some gateway nodes after a key change."),
                 ("Root cause", "Key set cached for 24 h on gateway nodes."),
-                ("Resolution", "Flush the key set cache; reduce its TTL."),
+                ("Resolution", RESOLUTIONS["KI-013"]),
                 ("Verification", "401 rate equal across gateway nodes."),
             ),
         ),
     ]
 
 
-def _runbooks(rng: random.Random) -> list[Doc]:
+def _runbooks() -> list[Doc]:
+    """The runbooks: fixed text, no random choices."""
     return [
         Doc(
             "RB-DB-02",
@@ -399,11 +371,7 @@ def _runbooks(rng: random.Random) -> list[Doc]:
                     "Check the effective DB_POOL_MAX on running pods and compare with the "
                     "intended value; look for recent releases or config changes.",
                 ),
-                (
-                    "Resolution",
-                    "Correct the pool size or roll back; restart pods one at a time; watch "
-                    "active connections on postgres-payments.",
-                ),
+                ("Resolution", RESOLUTIONS["RB-DB-02"]),
                 ("Verification", "Pool utilisation below 70 %; no PAY-4012 for 10 minutes."),
             ),
         ),
@@ -421,11 +389,7 @@ def _runbooks(rng: random.Random) -> list[Doc]:
                     "migration starts.",
                 ),
                 ("Root cause", "A migration took an ACCESS EXCLUSIVE lock on a hot table."),
-                (
-                    "Resolution",
-                    "Find the blocking session in pg_stat_activity and cancel the "
-                    "migration; reschedule it off-peak using a non-blocking pattern.",
-                ),
+                ("Resolution", RESOLUTIONS["RB-DB-03"]),
                 ("Verification", "No sessions waiting on locks; DB-5301 cleared."),
             ),
         ),
@@ -442,7 +406,7 @@ def _runbooks(rng: random.Random) -> list[Doc]:
                     "Root cause",
                     "Use the slow log and key statistics to find hot keys or large values.",
                 ),
-                ("Resolution", "Split hot keys, add a local cache, or scale the cluster."),
+                ("Resolution", RESOLUTIONS["RB-CACHE-01"]),
                 ("Verification", "Command latency p99 under 10 ms."),
             ),
         ),
@@ -456,11 +420,7 @@ def _runbooks(rng: random.Random) -> list[Doc]:
             (
                 ("Symptoms", "Handshake failures to an external partner."),
                 ("Root cause", "Check certificate expiry dates in the secrets store."),
-                (
-                    "Resolution",
-                    "Issue the renewed certificate, update the secret, restart the "
-                    "service, confirm renewal automation is enabled.",
-                ),
+                ("Resolution", RESOLUTIONS["RB-TLS-01"]),
                 ("Verification", "Handshakes succeed; expiry date more than 30 days away."),
             ),
         ),
@@ -474,10 +434,7 @@ def _runbooks(rng: random.Random) -> list[Doc]:
             (
                 ("Symptoms", "Lag warnings and delayed downstream effects such as emails."),
                 ("Root cause", "Check consumer group state, per-partition lag and stuck offsets."),
-                (
-                    "Resolution",
-                    "Scale consumers; dead-letter poison messages; restart stuck members.",
-                ),
+                ("Resolution", RESOLUTIONS["RB-MQ-01"]),
                 ("Verification", "Lag decreasing on every partition."),
             ),
         ),
@@ -498,11 +455,7 @@ def _runbooks(rng: random.Random) -> list[Doc]:
                     "Root cause",
                     "Retention set too long for current traffic, or a stuck log cleaner.",
                 ),
-                (
-                    "Resolution",
-                    "Lower retention on large topics, delete old segments safely, then "
-                    "extend the volume.",
-                ),
+                ("Resolution", RESOLUTIONS["RB-KAFKA-01"]),
                 ("Verification", "Disk below 75 %; producers publishing without errors."),
             ),
         ),
@@ -523,11 +476,7 @@ def _runbooks(rng: random.Random) -> list[Doc]:
                     "Check the cluster DNS pods, upstream resolvers and recent network "
                     "policy changes.",
                 ),
-                (
-                    "Resolution",
-                    "Restart DNS pods, restore the resolver config, flush caches on "
-                    "affected services.",
-                ),
+                ("Resolution", RESOLUTIONS["RB-NET-01"]),
                 ("Verification", "Lookups succeed from an affected pod; NET-5300 stops."),
             ),
         ),
@@ -541,7 +490,7 @@ def _runbooks(rng: random.Random) -> list[Doc]:
             (
                 ("Symptoms", "Errors that start within minutes of a release."),
                 ("Root cause", "Compare the release diff with the first errors."),
-                ("Resolution", "Roll back with the deployment tool; keep one pod for debugging."),
+                ("Resolution", RESOLUTIONS["RB-DEPLOY-01"]),
                 ("Verification", "Error rate back to the pre-release baseline."),
             ),
         ),
@@ -555,7 +504,7 @@ def _runbooks(rng: random.Random) -> list[Doc]:
             (
                 ("Symptoms", "Pods unhealthy or holding bad state."),
                 ("Root cause", "Confirm the restart will not drop in-flight payments."),
-                ("Resolution", "Restart one pod at a time and wait for readiness between pods."),
+                ("Resolution", RESOLUTIONS["RB-K8S-01"]),
                 ("Verification", "All pods ready; no error spike during the restart."),
             ),
         ),
@@ -569,11 +518,7 @@ def _runbooks(rng: random.Random) -> list[Doc]:
             (
                 ("Symptoms", "Planned rotation of the JWT signing key."),
                 ("Root cause", "Tokens signed with the old key stay valid until they expire."),
-                (
-                    "Resolution",
-                    "Publish the new key, keep the old key in the set for at least one "
-                    "token lifetime, then remove it.",
-                ),
+                ("Resolution", RESOLUTIONS["RB-SEC-01"]),
                 ("Verification", "AUTH-4010 flat during and after the rotation."),
             ),
         ),
@@ -587,10 +532,7 @@ def _runbooks(rng: random.Random) -> list[Doc]:
             (
                 ("Symptoms", "Provider 429 responses."),
                 ("Root cause", "Check the provider limit and our current call rate."),
-                (
-                    "Resolution",
-                    "Lower the client-side rate limit; enable backoff; queue non-urgent calls.",
-                ),
+                ("Resolution", RESOLUTIONS["RB-PAY-02"]),
                 ("Verification", "429 responses under 0.1 %."),
             ),
         ),
@@ -609,7 +551,7 @@ def _runbooks(rng: random.Random) -> list[Doc]:
                     "span with it, oldest first. The first failing span is usually the cause; the "
                     "loudest service usually is not.",
                 ),
-                ("Resolution", "Escalate to the owner of the first failing service."),
+                ("Resolution", RESOLUTIONS["RB-OBS-01"]),
                 ("Verification", "The owner confirms the failure in their service."),
             ),
         ),
@@ -696,6 +638,7 @@ _PM_SPECS = (
 
 
 def _postmortems(rng: random.Random) -> list[Doc]:
+    """Postmortems (PM-2025-*): one or more per category, each with its own cause."""
     docs: list[Doc] = []
     used = {spec[1] for spec in _PM_SPECS}
     for category, primary, services, codes, title, causes in _PM_SPECS:
@@ -746,7 +689,10 @@ def _postmortems(rng: random.Random) -> list[Doc]:
 
 
 def _distractors() -> list[Doc]:
+    """General documents that match no failure, so search has something to skip."""
+
     def doc(n: int, title: str, body: str) -> Doc:
+        """A distractor document with a single Overview section."""
         return Doc(f"DOC-{n:03d}", "other", title, (), (), None, (("Overview", body),))
 
     return [
@@ -793,6 +739,7 @@ def render(doc: Doc) -> str:
     """Return the Markdown text (YAML front-matter + sections) for a document."""
 
     def yaml_list(items: tuple[str, ...]) -> str:
+        """A tuple as an inline YAML list."""
         return "[" + ", ".join(items) + "]"
 
     lines = [
@@ -812,7 +759,7 @@ def render(doc: Doc) -> str:
 
 def build_kb(rng: random.Random) -> list[Doc]:
     """Return all 52 documents in a stable order."""
-    return _known_issues(rng) + _postmortems(rng) + _runbooks(rng) + _distractors()
+    return _known_issues(rng) + _postmortems(rng) + _runbooks() + _distractors()
 
 
 def write_kb(rng: random.Random, out: Path) -> list[Path]:

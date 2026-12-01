@@ -59,7 +59,7 @@ Code is organised in layers. A module may import from its own layer or any layer
 | 2 · Application | `services/rca_service.py`, `orchestration/` | 3–5, 0 |
 | 3 · Domain | `agents/`, `llm/prompts/*.md` | 4–5, 0 |
 | 4 · Capabilities | `tools/`, `rag/retriever.py`, `rag/ingest.py`, `llm/gateway.py`, `privacy/`, `security/` | 5, 0 |
-| 5 · Infrastructure | `db/`, `llm/gemini_client.py`, `llm/cache.py`, `llm/rate_limiter.py`, `rag/embedder.py`, `config.py` | 0 |
+| 5 · Infrastructure | `db/`, `llm/gemini_client.py`, `llm/cache.py`, `llm/rate_limiter.py`, `rag/embedder.py`, `config.py`, `log_format.py` | 0 |
 | 0 · Contracts | `schemas/`, `taxonomy.py` | Pydantic and the standard library only |
 
 Contracts sit at the bottom so that tools, repositories and agents can all return the same Pydantic types without importing upward. Two further import rules are enforced by tests: `google.genai` appears only in `llm/gemini_client.py`, and `langgraph` appears only in `orchestration/`.
@@ -93,7 +93,7 @@ flowchart TB
     SO --> VE[verifier<br/>citations + 0–1 LLM call]
     VE -->|unsupported claims,<br/>first time| SO
     VE --> NR{needs review?}
-    NR -->|conf < 0.6 · UNKNOWN ·<br/>ungrounded · SEV1| HR[human_review<br/>interrupt]
+    NR -->|conf < 0.6 · UNKNOWN ·<br/>ungrounded · SEV1 ·<br/>competing evidence| HR[human_review<br/>interrupt]
     NR -->|no| FI[finalize]
     HR --> FI
     FI --> T((end))
@@ -101,7 +101,7 @@ flowchart TB
 
 The graph is fixed. The model never chooses the procedure. It only fills in the steps that need language understanding: summarising log clusters, writing the root-cause report, and checking that the report's claims are supported. Everything that can be computed is computed: error clustering is SQL; the timeline, earliest failing span, dependency walk and change matching are Python; the retrieval query is built from codes and services.
 
-**On-demand agents** come from a registry in `orchestration/routing.py`. Each entry has a trigger (a pure function of the state) and an LLM cost. Adding a specialist means one agent file, one registry entry and one routing test. The model can *suggest* a specialist through an enum field, but the router still checks the trigger.
+**On-demand agents** come from a registry in `orchestration/routing.py`. Each entry has a trigger (a pure function of the state) and an LLM cost. Adding a specialist means one agent file, one registry entry and one routing test. The model can *suggest* a specialist through an enum field; the suggestion is noted in the trace, but only the trigger starts a specialist.
 
 **Agents share one state object and never call each other.** Each agent reads the fields it needs from `RCAState` and writes one output field. LLM-calling nodes also update the shared `budget`, and any node may append to `activated_agents` and `errors`. Every hand-off can be inspected in the run trace.
 

@@ -34,11 +34,13 @@ LAYER_BY_PREFIX: list[tuple[str, int]] = [
     ("rca.llm.rate_limiter", 5),
     ("rca.rag.embedder", 5),
     ("rca.config", 5),
+    ("rca.log_format", 5),
 ]
 _STDLIB = set(sys.stdlib_module_names)
 
 
 def layer_of(module: str) -> int | None:
+    """The layer of a module, or None if it has none."""
     for prefix, layer in LAYER_BY_PREFIX:
         if module == prefix or module.startswith(prefix + "."):
             return layer
@@ -46,6 +48,7 @@ def layer_of(module: str) -> int | None:
 
 
 def module_name(path: Path) -> str:
+    """The dotted module name of a file under src/rca."""
     rel = path.relative_to(SRC.parent).with_suffix("")
     parts = list(rel.parts)
     if parts[-1] == "__init__":
@@ -54,6 +57,7 @@ def module_name(path: Path) -> str:
 
 
 def imported_modules(path: Path) -> list[str]:
+    """Every rca module a file imports."""
     tree = ast.parse(path.read_text(encoding="utf-8"))
     names: list[str] = []
     for node in ast.walk(tree):

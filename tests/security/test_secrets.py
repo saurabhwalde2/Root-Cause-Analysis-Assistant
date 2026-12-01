@@ -2,7 +2,7 @@
 
 import re
 import shutil
-import subprocess  # noqa: S404 - read-only git queries
+import subprocess  # read-only git queries
 from pathlib import Path
 
 import pytest
@@ -18,16 +18,18 @@ PLACEHOLDERS = ("replace-me", "change-me")
 
 
 def _tracked_files() -> list[Path]:
+    """Files git tracks; skips outside a git checkout."""
     git = shutil.which("git")
     if git is None or not (ROOT / ".git").exists():
         pytest.skip("needs a git checkout (not available inside the Docker image)")
-    listing = subprocess.run(  # noqa: S603 - fixed arguments
+    listing = subprocess.run(  # fixed arguments
         [git, "ls-files", "-z"], cwd=ROOT, capture_output=True, check=True
     ).stdout.decode()
     return [ROOT / name for name in listing.split("\0") if name]
 
 
 def _text(path: Path) -> str:
+    """A file's text, or '' for binary or deleted files."""
     try:
         return path.read_text(encoding="utf-8")
     except (UnicodeDecodeError, FileNotFoundError):

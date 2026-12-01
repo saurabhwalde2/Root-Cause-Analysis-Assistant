@@ -6,6 +6,7 @@ already finished is simply recorded, so "Approve" works on every report.
 """
 
 import logging
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
@@ -18,6 +19,7 @@ from rca.orchestration.nodes import NodeFailed
 from rca.privacy.masking import mask_text
 from rca.schemas.state import Budget, HumanReview, RCAState
 from rca.services.deps import Deps
+from rca.services.references import describe
 
 log = logging.getLogger(__name__)
 PACIFIC = ZoneInfo("America/Los_Angeles")
@@ -33,16 +35,22 @@ class Conflict(RuntimeError):
 
 
 class RCAService:
+    """Use-cases behind the API, running analyses on a small thread pool."""
+
     def __init__(
         self, deps: Deps, checkpointer: Any, workers: int = 2, default_run_mode: str = "demo"
     ) -> None:
+        """Compile the graph and start `workers` threads for runs."""
         self.deps = deps
         self.default_run_mode = default_run_mode
         self.graph = build_graph(deps, checkpointer)
         self._pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="rca-run")
+        self._live: set[str] = set()  # runs this process has queued or is running
+        self._live_lock = threading.Lock()
 
     # ------------------------------------------------------------------ incidents
     def list_incidents(self) -> list[dict]:
+        """Every stored incident, oldest first."""
         return self.deps.repo.list_incidents()
 
     def create_incident(self, incident: dict) -> dict:
@@ -77,6 +85,9 @@ class RCAService:
                 max_tokens=settings.llm_max_tokens_per_run,
             ),
         )
+        log.info("run started for %s (%s)", incident_id, run_mode, extra={"run_id": run_id})
+        with self._live_lock:
+            self._live.add(run_id)
         if wait:
             self._execute(initial)
         else:
@@ -84,6 +95,15 @@ class RCAService:
         return run_id
 
     def _execute(self, initial: RCAState) -> None:
+        """Run the graph to completion or to the review pause; never raises."""
+        try:
+            self._run_graph(initial)
+        finally:
+            with self._live_lock:
+                self._live.discard(initial.run_id)
+
+    def _run_graph(self, initial: RCAState) -> None:
+        """Invoke the graph and record how the run ended."""
         run_id = initial.run_id
         try:
             result = self.graph.invoke(initial, run_config(run_id))
@@ -91,7 +111,7 @@ class RCAService:
             self._fail(run_id, str(exc))
             return
         except Exception as exc:  # anything else: never leave a run hanging
-            log.exception("run %s crashed", run_id)
+            log.exception("run crashed", extra={"run_id": run_id})
             self._fail(run_id, f"unexpected error: {type(exc).__name__}")
             return
         if "__interrupt__" in result:  # paused for review: record the analysis totals now
@@ -102,8 +122,13 @@ class RCAService:
                 self.deps.settings.llm_model_fallback,
                 deterministic=bool(report and report.deterministic),
             )
+            log.info("run paused for review", extra={"run_id": run_id})
+        else:
+            log.info("run completed", extra={"run_id": run_id})
 
     def _fail(self, run_id: str, reason: str) -> None:
+        """Mark the run failed with a readable reason (the API shows it as is)."""
+        log.warning("run failed: %s", reason[:200], extra={"run_id": run_id})
         self.deps.repo.finish_run(
             run_id,
             "failed",
@@ -113,16 +138,41 @@ class RCAService:
         )
 
     def get_run(self, run_id: str) -> dict:
-        """The stored run; a paused run also carries why it needs a human review."""
+        """The stored run, with what its references mean; a paused run also says why it waits."""
         run = self.deps.repo.get_run(run_id)
         if run is None:
             raise NotFound(f"run {run_id} not found")
+        if run["status"] == "running" and self._abandoned(run_id, run["started_at"]):
+            self.deps.repo.fail_orphan(run_id, self._orphan_age_s())
+            run = self.deps.repo.get_run(run_id) or run
         run["review_reasons"] = []
+        # What each cited ID means, once the run has stopped (it is polled while running).
+        run["references"] = (
+            {} if run["status"] == "running" else describe(run, self.deps.repo.log_lines)
+        )
         if run["status"] == "awaiting_review":
             snapshot = self.graph.get_state(run_config(run_id))
             for pending in snapshot.interrupts:
                 run["review_reasons"] += pending.value.get("reasons", [])
         return run
+
+    def _orphan_age_s(self) -> int:
+        """Age after which a 'running' run cannot still be alive: the deadline plus a grace."""
+        settings = self.deps.settings
+        return settings.run_deadline_s + settings.run_orphan_grace_s
+
+    def _abandoned(self, run_id: str, started_at: datetime) -> bool:
+        """True if a 'running' run has no live process behind it.
+
+        A restart only sweeps runs already past their deadline, so a run cut off half-way
+        stays 'running' until something looks again; reading it is that moment. A run this
+        process has queued or is running is alive however old it is (it may have waited for a
+        worker); any other run is dead once it is past its deadline plus the grace period.
+        """
+        with self._live_lock:
+            if run_id in self._live:
+                return False
+        return datetime.now(UTC) - started_at > timedelta(seconds=self._orphan_age_s())
 
     def review(self, run_id: str, review: HumanReview) -> dict:
         """Resume a paused run with the review, or just record it if the run has finished."""
@@ -146,6 +196,7 @@ class RCAService:
         return self.get_run(run_id)
 
     def sweep_orphans(self) -> int:
+        """Fail runs a previous process left running; return how many."""
         failed = self.deps.repo.sweep_orphans(self.deps.settings.run_deadline_s)
         if failed:
             log.warning("marked %d interrupted run(s) as failed", failed)
@@ -176,4 +227,5 @@ class RCAService:
         return self.deps.repo.log_lines(log_ids) if log_ids else []
 
     def shutdown(self) -> None:
+        """Stop taking runs; runs in progress are abandoned."""
         self._pool.shutdown(wait=False, cancel_futures=True)

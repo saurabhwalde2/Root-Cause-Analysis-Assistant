@@ -8,6 +8,8 @@ from enum import StrEnum
 
 
 class RootCauseCategory(StrEnum):
+    """The root-cause categories a report may name (UNKNOWN when none fits)."""
+
     DB_POOL_EXHAUSTION = "DB_POOL_EXHAUSTION"
     CACHE_TIMEOUT = "CACHE_TIMEOUT"
     TLS_CERT_EXPIRED = "TLS_CERT_EXPIRED"
@@ -23,6 +25,8 @@ class RootCauseCategory(StrEnum):
     UNKNOWN = "UNKNOWN"
 
 
+# The services of the simulated system, external provider included. A comment, not a docstring:
+# the enum's docstring would go into the query_logs tool schema the model is shown.
 class ServiceId(StrEnum):
     API_GATEWAY = "api-gateway"
     AUTH_SERVICE = "auth-service"
@@ -37,6 +41,8 @@ class ServiceId(StrEnum):
 
 
 class Severity(StrEnum):
+    """Incident severity, SEV1 the worst."""
+
     SEV1 = "SEV1"
     SEV2 = "SEV2"
     SEV3 = "SEV3"
@@ -44,6 +50,8 @@ class Severity(StrEnum):
 
 
 class Difficulty(StrEnum):
+    """How an evaluation incident was built."""
+
     KNOWN = "known"
     NOISY = "noisy"
     CASCADING = "cascading"
@@ -72,6 +80,8 @@ def parse_category(value: str | None) -> RootCauseCategory:
 # --------------------------------------------------------------------------- services
 @dataclass(frozen=True)
 class ServiceInfo:
+    """A service's tier, owning team and direct dependencies."""
+
     service_id: ServiceId
     tier: str  # edge | core | data | external
     owner_team: str
@@ -139,9 +149,36 @@ def dependency_depth(service: ServiceId) -> int:
     return _DEPTHS[service]
 
 
+def dependencies_of(service: ServiceId) -> set[ServiceId]:
+    """Every service `service` depends on, directly or through others."""
+    found: set[ServiceId] = set()
+    to_visit = list(SERVICES[service].depends_on)
+    while to_visit:
+        dependency = to_visit.pop()
+        if dependency not in found:
+            found.add(dependency)
+            to_visit.extend(SERVICES[dependency].depends_on)
+    return found
+
+
+def callers_of(service: ServiceId) -> set[ServiceId]:
+    """Every service that depends on `service`, directly or through others (its blast radius)."""
+    callers: set[ServiceId] = set()
+    frontier = [service]
+    while frontier:
+        target = frontier.pop()
+        for info in _SERVICE_LIST:
+            if target in info.depends_on and info.service_id not in callers:
+                callers.add(info.service_id)
+                frontier.append(info.service_id)
+    return callers
+
+
 # --------------------------------------------------------------------------- error codes
 @dataclass(frozen=True)
 class ErrorCode:
+    """An error code: who logs it, what it means, and what it blames."""
+
     code: str
     service: ServiceId
     meaning: str
@@ -151,24 +188,40 @@ class ErrorCode:
 
 _ERROR_CODE_LIST = (
     # api-gateway
-    ErrorCode("GW-5020", ServiceId.API_GATEWAY, "upstream returned an error (HTTP 502)"),
-    ErrorCode("GW-5030", ServiceId.API_GATEWAY, "upstream unavailable (HTTP 503)"),
-    ErrorCode("GW-4011", ServiceId.API_GATEWAY, "request rejected as unauthorised (HTTP 401)"),
-    ErrorCode("GW-4290", ServiceId.API_GATEWAY, "client rate limited (HTTP 429)", benign=True),
+    ErrorCode(
+        "GW-5020",
+        ServiceId.API_GATEWAY,
+        "a service behind the gateway returned an error (HTTP 502)",
+    ),
+    ErrorCode(
+        "GW-5030", ServiceId.API_GATEWAY, "a service behind the gateway is not available (HTTP 503)"
+    ),
+    ErrorCode(
+        "GW-4011",
+        ServiceId.API_GATEWAY,
+        "request refused because the login was not accepted (HTTP 401)",
+    ),
+    ErrorCode(
+        "GW-4290", ServiceId.API_GATEWAY, "a client sent too many requests (HTTP 429)", benign=True
+    ),
     # auth-service
-    ErrorCode("AUTH-4010", ServiceId.AUTH_SERVICE, "token signature verification failed"),
-    ErrorCode("AUTH-4011", ServiceId.AUTH_SERVICE, "token not yet valid"),
-    ErrorCode("AUTH-4012", ServiceId.AUTH_SERVICE, "invalid credentials", benign=True),
-    ErrorCode("NET-5300", ServiceId.AUTH_SERVICE, "hostname resolution failed"),
+    ErrorCode("AUTH-4010", ServiceId.AUTH_SERVICE, "login token signature could not be verified"),
+    ErrorCode("AUTH-4011", ServiceId.AUTH_SERVICE, "login token is not valid yet"),
+    ErrorCode("AUTH-4012", ServiceId.AUTH_SERVICE, "wrong username or password", benign=True),
+    ErrorCode("NET-5300", ServiceId.AUTH_SERVICE, "DNS lookup of a host name failed"),
     # order-service
-    ErrorCode("ORD-5001", ServiceId.ORDER_SERVICE, "unhandled null reference building an order"),
-    ErrorCode("ORD-5003", ServiceId.ORDER_SERVICE, "upstream call timed out"),
-    ErrorCode("ORD-5110", ServiceId.ORDER_SERVICE, "failed to publish order event"),
+    ErrorCode(
+        "ORD-5001", ServiceId.ORDER_SERVICE, "order could not be built because a value was empty"
+    ),
+    ErrorCode("ORD-5003", ServiceId.ORDER_SERVICE, "a call to another service timed out"),
+    ErrorCode("ORD-5110", ServiceId.ORDER_SERVICE, "order event could not be published"),
     ErrorCode("ORD-4040", ServiceId.ORDER_SERVICE, "order not found", benign=True),
-    ErrorCode("CFG-4001", ServiceId.ORDER_SERVICE, "required configuration key missing"),
+    ErrorCode("CFG-4001", ServiceId.ORDER_SERVICE, "a required configuration key is missing"),
     # payment-service
-    ErrorCode("PAY-4012", ServiceId.PAYMENT_SERVICE, "timed out acquiring a DB connection"),
-    ErrorCode("PAY-4290", ServiceId.PAYMENT_SERVICE, "payment provider returned HTTP 429"),
+    ErrorCode("PAY-4012", ServiceId.PAYMENT_SERVICE, "no free database connection in time"),
+    ErrorCode(
+        "PAY-4290", ServiceId.PAYMENT_SERVICE, "payment provider refused the request (HTTP 429)"
+    ),
     ErrorCode(
         "PAY-5004",
         ServiceId.PAYMENT_SERVICE,
@@ -178,18 +231,24 @@ _ERROR_CODE_LIST = (
     ErrorCode(
         "PAY-5041",
         ServiceId.PAYMENT_SERVICE,
-        "payment provider call timed out",
+        "payment provider did not respond in time",
         points_to=ServiceId.EXT_PAYMENT_PROVIDER,
     ),
-    ErrorCode("TLS-4950", ServiceId.PAYMENT_SERVICE, "TLS handshake with peer failed"),
+    ErrorCode("TLS-4950", ServiceId.PAYMENT_SERVICE, "secure (TLS) connection could not be set up"),
     # inventory, notifications and data services
-    ErrorCode("INV-5031", ServiceId.INVENTORY_SERVICE, "cache read timed out"),
-    ErrorCode("SYS-1370", ServiceId.INVENTORY_SERVICE, "container killed: out of memory"),
-    ErrorCode("NOTIF-4301", ServiceId.NOTIFICATION_SERVICE, "consumer lag above threshold"),
-    ErrorCode("KAFKA-1001", ServiceId.KAFKA_BROKER, "no space left on log directory"),
-    ErrorCode("REDIS-2001", ServiceId.REDIS_CACHE, "slow command (warning)"),
-    ErrorCode("DB-5301", ServiceId.POSTGRES_PAYMENTS, "lock wait timeout exceeded"),
-    ErrorCode("DB-2001", ServiceId.POSTGRES_PAYMENTS, "slow query (warning)", benign=True),
+    ErrorCode("INV-5031", ServiceId.INVENTORY_SERVICE, "reading from the cache timed out"),
+    ErrorCode(
+        "SYS-1370", ServiceId.INVENTORY_SERVICE, "container killed because it ran out of memory"
+    ),
+    ErrorCode(
+        "NOTIF-4301", ServiceId.NOTIFICATION_SERVICE, "message consumer has fallen too far behind"
+    ),
+    ErrorCode("KAFKA-1001", ServiceId.KAFKA_BROKER, "broker disk is full"),
+    ErrorCode("REDIS-2001", ServiceId.REDIS_CACHE, "cache command was slow (warning)"),
+    ErrorCode("DB-5301", ServiceId.POSTGRES_PAYMENTS, "query gave up waiting for a table lock"),
+    ErrorCode(
+        "DB-2001", ServiceId.POSTGRES_PAYMENTS, "database query was slow (warning)", benign=True
+    ),
 )
 
 ERROR_CODES: dict[str, ErrorCode] = {entry.code: entry for entry in _ERROR_CODE_LIST}

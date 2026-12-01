@@ -1,6 +1,6 @@
 # Evaluation
 
-Status: final (Day 4). The test split ran once, at commit `18de195`, with the configuration frozen after dev tuning.
+Status: final (Day 4), updated 2026-11-30. The test split ran once, at commit `18de195`, with the configuration frozen after dev tuning. Later changes (the Resolution fix, the review triggers, the plain-English log wording) were checked on dev only and are reported below the test results.
 
 ## Dataset and split
 
@@ -42,7 +42,10 @@ uv run rca-eval --split dev --limit 3      # smoke
 uv run rca-eval --split dev                # tuning (before 13:30 IST)
 uv run rca-eval --split test               # once, after freezing (after 13:30 IST)
 uv run rca-eval --split test --no-llm      # baseline
+uv run python -m rca.eval.retrieval_check --split dev   # search + baseline, no model calls
 ```
+
+Reports go to `reports/`, which git ignores. The runs behind them stay in the database only until the next re-seed.
 
 ## Results
 
@@ -122,10 +125,75 @@ The averages land close (judge 4.0, hand 4.4 on these five) but single scores ar
 
 ### What the numbers say
 
-- Every target is met except automatic fix coverage, which a hand check puts at 0.74 (met).
+- **Every metric target is met except automatic fix coverage** (0.57; a hand check puts it at 0.74).
+- **One success criterion is not met: the full system does not beat the no-LLM baseline.** REQUIREMENTS.md (spec §8.2) asks for it to be better on top-1 and on fix coverage. Top-1 ties at 17/17, and automatic fix coverage is lower (0.57 against the baseline's 0.83). What is being done: the fix-coverage gap had one cause (the model never saw the Resolution section the baseline copies), fixed after this run and checked on dev (see the error analysis). It has not been re-measured on test: that needs a second test run, which hasn't been done. Top-1 cannot rise above 17/17 here, so showing a gain over the baseline on it needs incidents where exact error codes and the knowledge base are not enough: real logs, in the pilot.
 - **On this data the model does not improve the category or the origin.** The deterministic baseline also scores 17/17 and 25/25: exact error codes, trace-based correlation and the knowledge base do that work. What the model adds is calibration and explanation: it sent 8 of 25 reports to review where the baseline (confidence capped at 0.4) sends all 25, and its reports carry reasoning and alternatives. Synthetic logs are cleaner than real ones, so this split between baseline and model will look different on real incidents.
-- **Calibration is too confident on ambiguous cases:** 0.95 on all four, none reviewed (see the error analysis).
 - **Where the model was worse:** fix steps. The baseline copies the matched document's Resolution section; the model never saw that section (see the error analysis) and wrote fixes from fragments and general knowledge.
+- **Calibration is too confident on ambiguous cases:** 0.95 on all four, none reviewed (see the error analysis). Every answer in the run was right, so the calibration table below cannot show over-confidence directly; it shows that confidence sits at two levels, 0.50 for abstentions and 0.95 for named causes.
+
+Calibration, test split (final confidence after the caps; recomputed on 2026-11-29 from the recorded run):
+
+| Confidence | n | Right (top-1) | Mean confidence | Sent to review |
+|---|---|---|---|---|
+| 0.0–0.4 | 0 | – | – | – |
+| 0.4–0.6 | 4 | 4/4 | 0.50 | 4/4 |
+| 0.6–0.9 | 0 | – | – | – |
+| 0.9–1.0 | 21 | 21/21 | 0.95 | 4/21 |
+
+The verifier's LLM check ran on 22 reports and flagged no unsupported claims (rate 0.00, target ≤ 0.2). Schema validity was 98/98 logical requests on the first try, with no repairs, from 100 physical requests (two server errors were retried). Reports written after 2026-11-29 include both tables; the earlier report counted schema validity per row, which only differs when a repair happens.
+
+### After the fixes: dev split, live, cache off (2026-11-29)
+
+`LLM_CACHE_ENABLED=false uv run rca-eval --split dev` on the working tree after the limit, routing and review fixes (eval run `dev-20261129T121711Z-llm`, commit `9b1abf1` plus uncommitted changes, so not a frozen result). It doubles as TC-25: 15 runs, none served from the cache.
+
+| Metric | Result | Target |
+|---|---|---|
+| Top-1 / top-3 / origin | 11/11 · 13/13 · 15/15 | ≥ 70 % · ≥ 85 % · ≥ 80 % |
+| Abstention / review on unknowns | 2/2 · 2/2 | ≥ 60 % · 100 % |
+| Ambiguous incidents sent to review | **2/2** (INC-2324: competing evidence, a gateway change; INC-2672: SEV1 and competing evidence) | TC-06 |
+| Fix-action coverage, automatic | 0.69 | ≥ 0.70 |
+| Citation validity · unsupported claims | 1.00 · 0.00 over 12 checked reports | 1.00 · ≤ 0.2 |
+| Schema valid first try | 61/61 logical requests, 61 physical requests, no repairs | ≥ 90 % |
+| Latency p50 / p95, excl. rate-limit wait | **8.4 s / 10.2 s** | ≤ 25 s / ≤ 60 s |
+| LLM calls per run, mean / max | 4.1 / 5 | ≤ 4 / ≤ 5 |
+| Tokens per run, mean / max | 7 158 / 9 645 | ≤ 25 000 |
+| Retrieval (`search_kb`) p50 / p95 | 250 ms / 354 ms | ≤ 300 ms |
+
+- **The review trigger works live.** INC-2324, which finished unreviewed at 0.99 in the previous dev run, now waits for review because of the second change; no other incident changed status. Categories and origins are the same as before.
+- **TC-25 passes as written:** cache off, p95 10.2 s.
+- **Two numbers just over target, both also over in earlier dev runs:** mean LLM calls 4.1 (one regeneration and two query expansions in 15 runs) and retrieval p95 354 ms (215 ms on the test run; this run started right after Docker Desktop was restarted). Neither breaks a hard limit.
+- Automatic fix coverage is unchanged at 0.69; the hand check is the deciding number (see the error analysis).
+
+### Plain-English log wording (2026-11-29)
+
+The generator's log and error messages were rewritten so a person can read them without knowing the stack, for example `Timeout acquiring DB connection after 5000ms (pool active=10/10, waiting=37)` became `Could not get a database connection within 5000 ms: the connection pool is full (10 of 10 in use) and 37 requests are waiting`. Codes, timestamps, trace IDs, labels and the incident split are unchanged: the regenerated `raw/logs.jsonl` differs from the old one only in the `message` field, and four knowledge-base documents changed only where they quote a message (KI-002, KI-006, KI-007, KI-008).
+
+Checked without the model (no quota spent):
+
+| Check | Before | After |
+|---|---|---|
+| Retrieval check, dev: Recall@5 / MRR / origin / baseline category | 0.94 / 1.00 / 15/15 / 15/15 | 0.94 / 1.00 / 15/15 / 15/15 |
+| Top cosine: known min / unknown max | 0.726 / 0.742 | 0.740 / 0.722 |
+| No-LLM baseline, dev (`dev-20261129T174928Z-nollm`) | same categories, origins, confidence and fix steps | INC-2253 recall 0.33 → 0.67, nothing else changed |
+
+- The first draft of the wording lost one relevant document in two places: `Container was killed because it ran out of memory` pushed PM-2025-008 out of INC-2842's top 5, and dropping the word "pool" from the PAY-4012 line lost the pool runbook RB-DB-02. Both lines were reworded, and every scenario's origin message was then searched with the old and the new wording under each ticket title: no title finds fewer relevant documents than before.
+- Unknown incidents now sit further below τ = 0.80 (top cosine 0.722, was 0.742), so the gap between known and unknown cases widened.
+- **The frozen test run (`18de195`) and the live dev runs above used the old wording.** Their numbers stand as recorded; a live run on the new wording needs model quota and has not been done.
+
+### Detailed fix steps in the knowledge base (2026-11-30)
+
+The 14 known issues and 12 runbooks now write their Resolution as numbered steps with Where, How and Check; postmortems and the other documents are byte-identical. The action wording of each step is the old one-line resolution's, so the keyword fix-coverage score compares like with like. Checked without the model:
+
+| Check | Before | After |
+|---|---|---|
+| Retrieval check, dev: Recall@5 / MRR / origin / baseline category | 0.94 / 1.00 / 15/15 / 15/15 | 0.92 / 1.00 / 15/15 / 15/15 |
+| No-LLM pass over all 40: category, origin, status | — | unchanged on every incident |
+| No-LLM baseline, dev: fix coverage, category, origin, confidence | — | unchanged on every incident |
+| Recall@5 through the graph, dev / test | 0.936 / 0.889 | 0.897 / 0.881 |
+
+Recall moves only at the fifth place, among postmortems that share an error code with longer Resolution chunks: three incidents gained a relevant document (INC-2235, INC-2323, INC-2864) and four lost one (INC-2217, INC-2599, INC-2795, INC-2842). MRR stays 1.00 and recall stays above the 0.80 target.
+
+**Live check of solution prompt v3** (`dev-20261129T201829Z-llm`, the first 5 dev incidents, cache cold for v3): 5/5 categories and origins right; every one of the 15 fix steps has where, how and check filled in, copied from the matched document's Resolution, and every `source_ref` is that document's Resolution chunk. 21 requests, all 21 answers schema-valid on the first try, no repairs, no fallback model; 4.2 calls per run (max 5); p50 / p95 7.6 s / 8.0 s excluding rate-limit wait. Not a frozen result: 5 dev incidents, uncommitted code.
 
 ## Error analysis
 
@@ -150,7 +218,9 @@ No incident got a wrong category or origin, on dev or test, so the analysis cove
 
 The automatic number went down while real coverage went up: the model now copies the knowledge base's wording ("Open a ticket with the provider", "Ask the provider for a higher limit", "Set DB_POOL_MAX back to 50"), which the keyword match does not equate with the labels' wording (*contact payment provider*, *request higher provider quota*, *restore DB_POOL_MAX*). A semantic matcher would remove this noise, but a cosine threshold was measured and rejected (non-matches scored above matches), so the hand check stays the deciding number.
 
-**Ambiguous incidents are not flagged (TC-06 fails).** All four ambiguous test incidents got the primary category right, with an alternative listed, but at confidence 0.95 and without a review. Correlation found a single origin in each, so no confidence cap applied, and nothing else in the pipeline detects that two causes are plausible. A fix needs an ambiguity signal (for example a second relevant KB document with a different category and a close score) feeding the caps; it is in the pilot backlog, not built.
+**Ambiguous incidents are not flagged (TC-06 fails on the frozen run).** All four ambiguous test incidents got the primary category right, with an alternative listed, but at confidence 0.95 and without a review. Correlation found a single origin in each, so no confidence cap applied, and nothing else in the pipeline detected that two causes were plausible.
+
+*Fix (2026-11-29, after the test run):* a **competing-evidence** review trigger. A named category goes to review when the change analyser lists a second, low-relevance change on a failing service, or when a service outside the origin's failure chain logs a non-benign error code. It follows the dataset's definition of an ambiguous incident (a fault plus an unrelated deploy, or two concurrent faults), not test outcomes, but the test runs were looked at while building it, so the replay below is a consistency check, not a held-out result. Replayed on the recorded runs of all 40 incidents, it flags 4 of the 6 ambiguous ones (INC-2324, INC-2672 dev; INC-2864, INC-2787 test) and none of the other 34. INC-2470 and INC-2825 show no second change or fault in anything the assistant reads, so they still finish without review. It adds review requests only; categories, origins and confidence are unchanged (the dev no-LLM baseline gives identical answers).
 
 **Alternatives that restate the answer.** INC-2787 and INC-2763 listed their own category and origin again as an "alternative". The mapping now drops an alternative that repeats the answer's category and origin (commit after `1f06a49`; a unit test covers it). This changes no metric: top-3 already counts the answer itself.
 

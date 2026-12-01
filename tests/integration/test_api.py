@@ -6,6 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from rca.api.main import create_app
+from rca.db.pool import connect
 from rca.orchestration.graph import make_checkpointer
 from rca.services.deps import build_deps
 from rca.services.rca_service import RCAService
@@ -15,10 +16,12 @@ pytestmark = pytest.mark.integration
 
 @pytest.fixture(scope="module")
 def client(settings, db_available):
+    """A TestClient over the real database, with the LLM switched off."""
     if not db_available:
         pytest.skip("database not reachable")
 
     def factory():
+        """Build the service and a function that closes it and its pools."""
         deps = build_deps(settings, use_llm=False)
         pool, saver = make_checkpointer(settings)
         svc = RCAService(deps, saver, default_run_mode="test")
@@ -31,6 +34,7 @@ def client(settings, db_available):
 
 
 def wait_for(client: TestClient, run_id: str, timeout: float = 60) -> dict:
+    """Poll a run until it leaves `running`; fail after `timeout` seconds."""
     end = time.time() + timeout
     while time.time() < end:
         run = client.get(f"/runs/{run_id}").json()
@@ -127,3 +131,43 @@ def test_free_text_with_quotes_round_trips(client) -> None:
 def test_quota_endpoint(client) -> None:
     q = client.get("/quota").json()
     assert q["llm_enabled"] is False and "IST" in q["resets_at_ist"]
+
+
+def test_a_run_cut_off_by_a_restart_is_closed_when_it_is_read(client, settings) -> None:
+    incident_id = client.get("/incidents").json()[0]["incident_id"]
+    recent = client.app.state.service.deps.repo.start_run(incident_id, "test")
+    stuck = client.app.state.service.deps.repo.start_run(incident_id, "test")
+    too_old = settings.run_deadline_s + settings.run_orphan_grace_s + 30
+    with connect(settings, "owner", autocommit=True) as conn:  # as if its process died
+        conn.execute(
+            "UPDATE app.analysis_runs SET started_at = now() - make_interval(secs => %s) "
+            "WHERE run_id = %s",
+            (too_old, stuck),
+        )
+    swept = client.get(f"/runs/{stuck}").json()
+    assert swept["status"] == "failed" and swept["error"] == "interrupted by restart"
+    assert client.get(f"/runs/{recent}").json()["status"] == "running"  # may still be alive
+    client.app.state.service.deps.repo.finish_run(
+        recent, "failed", settings.llm_model_fallback, False, "test cleanup"
+    )
+
+
+def test_reading_an_old_run_this_process_still_holds_leaves_it_running(client, settings) -> None:
+    service = client.app.state.service
+    incident_id = client.get("/incidents").json()[0]["incident_id"]
+    queued = service.deps.repo.start_run(incident_id, "test")
+    too_old = settings.run_deadline_s + settings.run_orphan_grace_s + 30
+    with connect(settings, "owner", autocommit=True) as conn:  # waited long for a worker
+        conn.execute(
+            "UPDATE app.analysis_runs SET started_at = now() - make_interval(secs => %s) "
+            "WHERE run_id = %s",
+            (too_old, queued),
+        )
+    service._live.add(queued)  # as start_run does before handing the run to a worker
+    try:
+        assert client.get(f"/runs/{queued}").json()["status"] == "running"
+    finally:
+        service._live.discard(queued)
+        service.deps.repo.finish_run(
+            queued, "failed", settings.llm_model_fallback, False, "test cleanup"
+        )

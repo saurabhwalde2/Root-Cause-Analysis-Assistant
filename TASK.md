@@ -1,10 +1,10 @@
 # TASK.md
 
-Current phase: **POC done** · Status: D4 done; test split run once (all accuracy targets met); one fix made after it, checked on dev · Last updated: 2026-11-29
+Current phase: **POC done** · Status: D4 done; test split run once: every metric target met except automatic fix coverage, and the full system does not beat the no-LLM baseline (spec §8.2); fixes made after it, checked on dev; synthetic log wording made plain English, checked without the model; nothing after `9b1abf1` committed · Last updated: 2026-11-30
 
 ## D1: Foundations
 
-- [ ] D1.1 Verify facts. **Owner action:** create the Gemini key in AI Studio (restricted to the Generative Language API), put it in `.env`, record RPM/RPD for the three models, confirm no billing account is linked. Then run `scripts/smoke_gemini.py`.
+- [ ] D1.1 Verify facts. **Owner action:** create the Gemini key in AI Studio (restricted to the Generative Language API), put it in `.env`, record RPM/RPD for the two models, confirm no billing account is linked. Then run `scripts/smoke_gemini.py`.
 - [x] D1.2 Docs v1: README, REQUIREMENTS, ARCHITECTURE, DESIGN, RULES, AGENTS, CLAUDE, TASK, DATA_DICTIONARY; outlines of SECURITY, TEST_PLAN, EVALUATION, ANALYTICS
 - [x] D1.3 uv project, Ruff, pytest, config (`config/rca.env` + `.env`), taxonomy, contracts, layer tests. *(FakeLLMGateway moves to D2 with the gateway port.)*
 - [x] D1.4 Compose db service, init SQL, roles, grants, pools, role tests (12 passing against Postgres 18.7 + pgvector 0.8.7)
@@ -20,10 +20,10 @@ Current phase: **POC done** · Status: D4 done; test split run once (all accurac
 | RPM / RPD per model | owner | | AI Studio rate-limit page |
 | Billing account linked? (must be none) | owner | | Cloud console |
 | Tools + response_schema in one call on Flash-Lite | smoke script | accepted (we still send them separately) | `scripts/smoke_gemini.py` (check 3) |
-| Which Pydantic features `response_schema` accepts | Claude | | SDK docs + installed source |
+| Which Pydantic features `response_schema` accepts | Claude | Sent as `response_json_schema` from `model_json_schema()`. The flat schemas in `schemas/llm.py` (strings, numbers, lists, nested objects, `Literal` enums) are accepted; 98/98 and 61/61 answers were valid first try. Length limits and the full domain models are checked in code after the answer comes back | `gemini_client.py`, live runs |
 | `thinking_level`, usage field names, error types in google-genai | Claude | google-genai 3.6.1: `ThinkingConfig.thinking_level` takes the `ThinkingLevel` enum (MINIMAL/LOW/MEDIUM/HIGH/XHIGH); usage has `prompt_token_count`, `candidates_token_count`, `thoughts_token_count`; `HttpOptions.timeout` is in ms; errors are `ClientError` (4xx incl. 429) and `ServerError` (5xx) under `APIError` with `.code` | installed SDK |
 | FastEmbed cache env var / `cache_dir`, `query_embed` vs `passage_embed` | Claude | fastembed 0.9.1 reads `FASTEMBED_CACHE_PATH` (not `FASTEMBED_CACHE` as in the appendix); we pass `cache_dir` explicitly. `query_embed` / `passage_embed` both exist; bge-small = 384-d, 67 MB | installed FastEmbed |
-| LangGraph: Pydantic state, list-returning conditional edges, `interrupt()` with PostgresSaver, `setup()` schema | Claude | | installed LangGraph |
+| LangGraph: Pydantic state, list-returning conditional edges, `interrupt()` with PostgresSaver, `setup()` schema | Claude | LangGraph 1.2.24: all four work. State is the Pydantic `RCAState`; `select_specialists` returns a list of next nodes; `interrupt()` pauses for review and resumes from the Postgres checkpoint; `PostgresSaver.setup()` creates its tables in the `orchestration` schema | `orchestration/graph.py`, integration tests |
 | pgvector image tag `0.8.7-pg18` exists | Claude | yes; runs Postgres 18.7 with pgvector 0.8.7 | `docker compose up` |
 
 ## D2: Intelligence
@@ -46,7 +46,7 @@ Current phase: **POC done** · Status: D4 done; test split run once (all accurac
 
 ## D4: Proof
 - [x] D4.1 Evaluation harness `rca-eval` (scoring, report, eval.results, quota stop, test-run guard) and metric tests with hand-computed values
-- [x] D4.2 Dev run: every accuracy target met, nothing to tune (dev saturated). Configuration frozen at `18de195`; test split run once
+- [x] D4.2 Dev run: every metric target met, nothing to tune (dev saturated); top-1 tied the baseline there too. Configuration frozen at `18de195`; test split run once
 - [x] D4.3 LLM judge on 10 test incidents; 5 checked by hand (EVALUATION.md)
 - [x] D4.4 Security suite: injection, masking audit, API fuzz, secrets scan (roles and allow-list already covered); SECURITY.md final, checklist ticked
 - [x] D4.5 Performance report from recorded runs (`python -m rca.eval.perf`)
@@ -54,11 +54,29 @@ Current phase: **POC done** · Status: D4 done; test split run once (all accurac
 - [x] D4.7 Docs final: README, EVALUATION, SECURITY, TEST_PLAN, TASK, PROGRESS
 - [x] D4.8 Demo script and manager summary (`docs/`)
 - [ ] Demo rehearsal (twice) and a backup screen recording: **owner**
-- [ ] Cold start from `docker compose down -v` timed under 10 minutes: not run, it would wipe the recorded eval runs; do it after archiving `reports/`
+- [ ] Cold start from `docker compose down -v` timed under 10 minutes: not run yet. It no longer costs anything: the database holds no run worth keeping (re-seeds cleared them) and `reports/` is a host folder that `down -v` does not touch
+
+Handoff, 2026-11-29: Traced the architecture from the Streamlit UI through the API, agent graph, evidence retrieval, and human review. `INC-2058` is a documented example of a third-party timeout cascading through the service chain.
 
 Handoff, 2026-11-29: Mapped the repository files and traced the runtime, seeding, and evaluation paths. Local `reports/` contains Day 4 evaluation and performance artifacts that have yet to be reflected in `EVALUATION.md` and the phase checklist.
 
 Status audit, 2026-11-29: D4 evaluation, baseline, security suite, and performance/demo script exist. Held-out LLM strict Top-1 ties the baseline (17/17), and fix-action coverage misses the 0.70 target (0.57 LLM vs 0.83 baseline). Acceptance remains open for fix quality, gateway repair and budget handling, scenario and cache-off verification, and the final demo handoff. See `reports/RCA_POC_Status_and_Gap_Audit.html`.
+
+Workflow walkthrough, 2026-11-29: Illustrated the current agent graph, including specialist routing, retry loops and human review. The walkthrough uses synthetic incident INC-2058 to show how a provider timeout reaches checkout.
+
+Configuration check, 2026-11-29: Confirmed local settings load a configured Gemini key and Compose has all four database role passwords. Gemini and the local API were unreachable from the verification session, so live key validity and use remain unverified.
+
+Demo walkthrough, 2026-11-29: Confirmed the Streamlit incident form, its creation and analysis flow, and the database bootstrap path. To demo a newly submitted ticket with evidence, use the reported time of a seeded dev incident.
+
+Code review, 2026-11-30: Reviewed the current working tree and recorded remediation priorities. Require human review when verifier revisions cannot run, bind diagnoses and fixes to their evidence, validate masked incidents before creating run rows, make run recovery and review writes idempotent, enforce body and queue limits, enforce provider request and token budgets, mask review comments and KB metadata, preserve long runbook sections, make seed activation atomic, and keep deterministic runs out of LLM evaluation results. Ninety focused tests passed. A static SQL test misclassified an HTTP audit message and Ruff reported five lint violations in the working copy of `scripts/edge_case_audit.py`. Database coverage could not run in the review session. Findings are open. Application code is untouched.
+
+Requirements check, 2026-11-30: The current code implements the four core agents, conditional cascade and change specialists, both RCA outputs, manual tool calling, hybrid RAG, and an evidence-linked report and agent trace. Compose validates, and the repository records a prior Docker demo. A fresh Docker run could not be verified from this session because access to the engine and local health endpoints was denied. Formal acceptance remains open: the frozen test run scored 0.57 against the 0.70 fix-action coverage target and tied the no-LLM baseline on strict Top-1 (17/17). The later retrieval change was checked on dev. Ruff passes for `src/` and `tests/`; the repository-wide lint and format checks flag `scripts/edge_case_audit.py`.
+
+Verification for the requirements check: 61 focused tests passed across the agents, correlation, routing, tools, and RAG. The full suite did not finish in this session, and the database-dependent tests skipped when the database was unreachable.
+
+Synthetic data walkthrough, 2026-11-30: Traced generation from `data_gen/cli.py` through the incident planner, request simulator, and KB writer, and confirmed that seed 42 at small scale generates 15,131 logs, 5 incidents, 8 changes, and 52 KB documents. Verification generated files in a temporary directory. No database load was run.
+
+Seed walkthrough, 2026-11-30: Use `docker compose --profile seed run --rm -e SEED=43 -e SCALE=small seed` to generate and load a fresh five-incident dataset. Verified the Compose configuration; the seed job was not run against the existing database.
 
 ## Decisions log
 
@@ -123,26 +141,58 @@ Each entry names the review finding in [docs/REVIEW.md](docs/REVIEW.md) it comes
 - 2026-11-29: The no-LLM baseline scores the same category and origin accuracy as the full system on this data; the reports say so. The model's measured value here is calibration (8 of 25 reviews against 25 of 25) and explanation.
 - 2026-11-29: After the test run, knowledge search attaches the best document's Resolution chunk (search ranked it out of the hits in 10 of 11 missed fix actions). Checked on dev only, so the reported test numbers stay those of `18de195`.
 - 2026-11-29: The performance report is `rca.eval.perf` reading recorded eval runs instead of `scripts/perf_report.py` making 10 new runs: the eval runs already include cached and uncached runs, and it costs no quota. It lives in `eval/` because it reads the eval schema (RULES 13).
+- 2026-11-29: The run limits are hard ceilings, not targets. A call that fails after reaching the model (a failed repair, retries used up) is still charged to the step; the gateway reports what it used on the exception. Retries and the fallback model resend the same request and count once. (R36, R96)
+- 2026-11-29: The token budget is checked before each uncached request: input estimate + `LLM_OUTPUT_ALLOWANCE_TOKENS` must fit in what is left of the run's 25 k; otherwise the step takes its deterministic path. Before this, tokens were only checked between nodes, after they were spent. (R60, R96)
+- 2026-11-29: The rate limiter gives up rather than wait past the point where a full request still fits before the run deadline. Deterministic steps still run after the deadline, so a run always ends with a report. (R58)
+- 2026-11-29: The repair prompt goes through the same checks as the first prompt: the echoed answer is masked and quarantined, and size, token budget and daily quota are checked (it skipped all four). Found in the status audit; no leak was observed. (RULES 4, 9, 10)
+- 2026-11-29: Specialists start only on their trigger. A model suggestion is noted in the reason; on its own it had started the cascade analyser in 9 recorded runs, all single two-service failures. The cascade fallback rule now checks that 3+ services fail in dependency order (within the skew tolerance), as DESIGN §2 says, instead of counting services. No report changes: the cascade report does not feed the solution.
+- 2026-11-29: Competing evidence is a review trigger (TC-06): a second, low-relevance change on a failing service, or a non-benign error code outside the origin's failure chain. It only adds reviews. Built after the test run, with the test runs in view, so its replay on recorded runs (flags 4 of 6 ambiguous incidents, none of the other 34) is a consistency check rather than a held-out result.
+- 2026-11-29: The eval report counts schema validity per logical request (a repair row no longer counts as a valid first try), and adds the unsupported-claim rate and a calibration table. The frozen test run had no repairs, so its numbers are unchanged.
+- 2026-11-30: Fix steps are written for the person doing them: `FixStep` gains `where`, `how`, `check` and `source_ref`; known issues and runbooks write numbered Resolution steps with Where/How/Check lines (`data_gen/kb_resolutions.py`), keeping the old action wording so fix-coverage scoring is comparable; solution prompt v3; a source the model was not shown is dropped. `GET /runs/{id}` returns `references`, what each cited ID is, built from the run's own step outputs plus the log table. The UI is split into modules with the verdict in plain words, one panel per agent, and four tabs. Postmortems keep their one-line history. Dev retrieval 0.94 → 0.92 (boundary shifts among same-code postmortems); every category, origin and baseline fix score unchanged.
+- 2026-11-30: Edge-case audit of the running system (docs/EDGE_CASE_AUDIT.md, `scripts/edge_case_audit.py`). Decisions from it: a run's `llm_calls` is the sum of its steps' logical calls, as the budget counts them; NUL characters are dropped from free text (PostgreSQL can't store them); a correction must name a category or origin; with no failing request, only a coded, non-benign error names an origin; the deterministic report cites the lines that blame a silent origin; a `running` run more than `RUN_DEADLINE_S + RUN_ORPHAN_GRACE_S` old is closed when read; every pool checks a connection before handing it out; the UI stops at the health check when the database is down. The 40 labelled incidents and the dev baseline give the same answers as before.
+- 2026-11-30: Review fixes. (1) Reading a run closes only that run as an orphan, and never one this API process has queued or is running (a run waiting for one of the 2 workers could pass 240 s and be failed while alive); `finish_run` no longer changes a `failed` run, so a late finish cannot flip it back to `completed` with the old error. (2) A Resolution with a single numbered step stays one step (RB-K8S-01 and RB-OBS-01 came out as five, three with an empty action). (3) `references` describes only IDs the run showed the model; a made-up `log:` ID is no longer looked up and an unseen chunk is no longer described as its document. (4) Review reasons and error text in Streamlit warning and error boxes are escaped (RULES 14). (5) A correction sends only the fields the reviewer changed; an unchanged correction is refused in the form. (6) A low-relevance change counts as competing evidence only on a service that itself failed (timeline entry or non-benign code), not on one the model only pointed at. Checked on the generated data: the three ambiguous incidents flagged by a change (INC-2324, INC-2672, INC-2864) put their deploy on a failing api-gateway, so they stay flagged; the rule is narrower, so it adds no review.
+- 2026-11-30: README rewritten as the full guide (what it does, input and output, run flow, high- and low-level design, stack, set-up, run, test, deploy, every environment variable). Deploy is documented as what the POC supports, Compose on one machine, with the production gaps from SECURITY.md listed rather than a deployment that does not exist. The previous README is the pre-edit copy kept outside the repo.
+- 2026-11-29: Log and error messages in the synthetic data are written in plain English (`Could not get a database connection within 5000 ms: the connection pool is full …` instead of `Timeout acquiring DB connection after 5000ms (pool active=10/10 …)`), and the error-code meanings in `taxonomy.py` match. Codes, timings and labels are unchanged. Caller messages keep the "call to X" / "upstream X" phrase because error correlation follows it; a unit test holds that. The example lines in the source spec (docs/source/06) keep the old style; the repo's DATA_DICTIONARY.md is the reference now. The frozen test run predates this change.
+- 2026-11-29: The sequential runner closes its runs like the graph does: `completed`, or `failed` with the reason (and the failing step marked `error`). Its rows used to stay `running` until the API's startup sweep failed them, which counted test and retrieval-check runs as failures in analytics (NFR-5: every run ends completed, awaiting_review or failed).
+- 2026-11-29: Code audit. Removed what nothing used: settings `CORRELATION_NARRATIVE` (the narrative call was never built), `QUERY_LOGS_MAX_ROWS` (the cap lives in the tool's argument model), `TRACE_RETENTION_DAYS` (no purge job exists; retention stays in the production backlog) and `API_BASE_URL` (the UI reads it from its own environment); `CascadeReport.first_failing_dependency` (always equal to the origin); `Repository.set_status`, `DailyQuota.remaining` and `chunking.section_text` (used only by tests).
+- 2026-11-29: Tool failures raise domain exceptions (RULES 22): `ToolNotAllowed` is a `ToolError`, and invalid arguments or a database error raise `ToolError`, not a bare `RuntimeError`.
+- 2026-11-29: `BASELINE_LOOKBACK_MIN` is read from config; the log tools had their own hard-coded 120 minutes (RULES 18). Same value, so no result changes.
+- 2026-11-29: JSON log lines with the run ID (RULES 23), configured at API startup with `LOG_LEVEL`; until now nothing set logging up.
+- 2026-11-29: `/health` pings the database instead of counting today's model requests.
+- 2026-11-29: Every module, class and function in `src/` and `scripts/`, and every test helper, has a docstring. The exceptions are the Pydantic models sent to Gemini as schemas (`schemas/llm.py`, `JudgeLLM`) and the `ServiceId` enum: Pydantic copies a docstring into the JSON schema, which would change the prompt and every cache key, so they carry a comment instead.
 - 2026-11-28: The test image is a `test` stage of the app image (dev tools added); tests, scripts and config are mounted read-only, and it gets DB passwords but no Gemini key.
 
 ## Known issues / risks
 
+- Success criterion not met: the full system ties the no-LLM baseline on top-1 (17/17) and trails it on automatic fix coverage (0.57 vs 0.83) on the frozen test run. The fix-coverage cause is fixed and checked on dev; a second test run would re-measure it on test (not done). Top-1 needs harder (real) incidents to separate them.
 - RPM/RPD and the billing state (D1.1) are the owner's to confirm on AI Studio.
 - Docker Desktop must be running for the DB steps and integration tests (they skip otherwise).
 - Reseeding wipes runs and reviews; fine for the POC, noted for the demo.
-- Ambiguous incidents can come back with high confidence (INC-2324 at 0.95 on dev); check calibration on the test split.
+- Ambiguous incidents come back at 0.95 confidence. The competing-evidence trigger now sends 4 of the 6 to review (confirmed live on the 2 dev ones); INC-2470 and INC-2825 show no second signal and still finish unreviewed.
+- Mean LLM calls per run is 4.1 on dev (target ≤ 4) and retrieval p95 was 354 ms in the last dev run (target ≤ 300 ms, 215 ms on the test run). Both within the hard limits; watch them in the pilot.
 - Back-to-back runs spend about half their time waiting on the rate limiter (12 requests a minute); an eval batch of 25 incidents takes roughly 8–10 minutes.
-- On clean synthetic data the no-LLM baseline already gets 15/15 dev categories; the LLM's measurable value must show on harder test cases. The Day 4 report will say so either way. (R98)
+- On clean synthetic data the no-LLM baseline already gets 15/15 dev categories and tied on test; EVALUATION.md and the manager summary say so. (R98)
+- The frozen test run and the live dev runs used the old log wording; the model has not run on the plain-English messages yet. Dev retrieval and the no-LLM baseline are unchanged.
+- `reports/` is git-ignored, and the runs behind the reported numbers are gone from the database (re-seeding clears runs). The report files are the only record.
+- Test incidents clutter the incident picker: the audit, the integration tests and the custom-incident form all write into the shared database, and nothing can delete a custom incident short of a re-seed.
+- Two reviews of one paused run at the same moment (a double click) are both stored.
+- The integration tests assume the database holds the medium seed-42 dataset in `data/`, and `test_retriever_db` re-ingests `data/kb` into the shared database. On 2026-11-30 the database held a small dataset, so 4 failed; re-seeded the same day (40 incidents, 153,854 lines, 52 documents, all runs cleared) and they pass.
+- Review comments are still stored unmasked (RULES 9); open from the 2026-11-30 code review.
+- Re-seeding empties `app.llm_calls` (TRUNCATE ... CASCADE), so the local daily quota counter restarts at 0 even though Google already counted that day's earlier requests.
 
 ## Prompt changes
 
 | Date | Prompt | Version | Change |
 |---|---|---|---|
 | 2026-11-29 | judge | v1 | new: correctness and groundedness rubric for the LLM-judged sample |
+| 2026-11-30 | solution | v3 | each fix step gets where, how, check and the kb: reference it came from, copied from a document's Resolution when shown; checked live on 5 dev incidents: all 15 steps filled and sourced, 21/21 schema-valid |
 | 2026-11-29 | solution | v2 | build the fix from a document's "Resolution:" text when it is shown, keeping each step that applies (after the test run; checked on dev) |
 
 ## Next steps
 
 - Owner: confirm RPM/RPD and that no billing account is linked (D1.1).
 - Owner: rehearse the demo twice, record the backup capture, decide on the pilot (docs/manager_summary.md).
-- Optional: a second test run (`rca-eval --split test --allow-rerun`, about 100 requests) to confirm the Resolution fix on test; report it next to the first.
+- Owner: decide when to commit the working tree, and whether the reports EVALUATION.md cites go in with it.
+- Optional: a second test run (`rca-eval --split test --allow-rerun`, about 100 requests) to confirm the Resolution fix and the new log wording on test; report it next to the first. It needs the current changes committed first (the harness refuses a dirty tree).
+- No quota needed: time a cold start; decide whether custom incidents need a delete or hide action.
+- Pilot: an ambiguity signal for concurrent faults that leave no second change and no error code outside the failure chain (INC-2470, INC-2825 still finish unreviewed). Candidates: a second relevant KB document with a different category and a close score, or a latency shift on a service outside the chain. Tune it on real incidents, not on this test split, which has now been looked at.

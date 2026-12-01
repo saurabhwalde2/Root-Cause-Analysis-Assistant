@@ -10,6 +10,8 @@ from importlib import resources
 
 @dataclass(frozen=True)
 class Prompt:
+    """A system prompt and the version that goes into the cache key."""
+
     name: str
     version: str
     system: str
@@ -17,6 +19,7 @@ class Prompt:
 
 @cache
 def load_prompt(name: str) -> Prompt:
+    """Load `llm/prompts/<name>.md` once; fails if the version line or body is missing."""
     text = resources.files("rca.llm.prompts").joinpath(f"{name}.md").read_text(encoding="utf-8")
     head, _, body = text.partition("\n---\n")
     version = head.strip().removeprefix("version:").strip()

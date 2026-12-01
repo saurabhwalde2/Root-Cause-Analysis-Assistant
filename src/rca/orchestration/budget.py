@@ -9,6 +9,7 @@ SOLUTION, VERIFIER = 1, 1
 
 
 def allowance(node: str, budget: Budget) -> int:
+    """LLM calls `node` may spend now, keeping calls for the steps after it."""
     left = budget.calls_left
     if node == "log_analysis":
         return max(0, min(2, left - SOLUTION - VERIFIER))
@@ -25,6 +26,7 @@ def allowance(node: str, budget: Budget) -> int:
 
 
 def spend(budget: Budget, calls: int, tokens: int) -> Budget:
+    """The budget after a step spent `calls` calls and `tokens` tokens."""
     return budget.model_copy(
         update={
             "llm_calls_used": budget.llm_calls_used + calls,

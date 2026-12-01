@@ -14,11 +14,12 @@ AGENT = "cascade_analyzer"
 
 
 def run(correlation: CorrelationReport, ctx: AgentContext) -> CascadeReport:
+    """Trace the propagation chain and blast radius from the correlation's origin."""
     catalogue = ctx.tools.call(AGENT, "get_service_graph", {}, ctx.step_id)
-    callers_of: dict[str, list[str]] = {}
+    direct_callers: dict[str, list[str]] = {}
     for service in catalogue:
         for dependency in service["depends_on"]:
-            callers_of.setdefault(dependency, []).append(service["service"])
+            direct_callers.setdefault(dependency, []).append(service["service"])
 
     failing_in_order = [entry.service.value for entry in correlation.timeline]
     origin = correlation.origin_service
@@ -31,7 +32,7 @@ def run(correlation: CorrelationReport, ctx: AgentContext) -> CascadeReport:
     while True:  # follow the failing caller that failed earliest
         failing_callers = [
             caller
-            for caller in callers_of.get(current, [])
+            for caller in direct_callers.get(current, [])
             if caller in failing_in_order and caller not in chain
         ]
         if not failing_callers:
@@ -43,5 +44,4 @@ def run(correlation: CorrelationReport, ctx: AgentContext) -> CascadeReport:
     return CascadeReport(
         chain=[ServiceId(name) for name in chain],
         blast_radius=[ServiceId(name) for name in blast_radius],
-        first_failing_dependency=ServiceId(chain[0]),
     )

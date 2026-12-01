@@ -25,6 +25,8 @@ QUERY_LIMIT = 500  # characters
 
 
 class SearchQuery(NamedTuple):
+    """The search text, the error codes for the exact-match boost, and the origin's code."""
+
     text: str
     codes: list[str]
     origin_code: str | None  # the origin's main error code, if it has one
@@ -36,6 +38,7 @@ def build_query(
     correlation: CorrelationReport,
     change: ChangeReport | None = None,
 ) -> SearchQuery:
+    """Build the knowledge-base query in code from codes, the origin and the ticket title."""
     origin = correlation.origin_service
     origin_clusters = [cluster for cluster in findings.clusters if cluster.service == origin]
     origin_code = _origin_code(origin, origin_clusters, findings)
@@ -95,6 +98,7 @@ def run(
     change: ChangeReport | None = None,
     query_override: str | None = None,
 ) -> KnowledgeResult:
+    """Search the knowledge base and decide whether the best hits are relevant."""
     query = build_query(incident, findings, correlation, change)
     text = (query_override or query.text)[:QUERY_LIMIT]
     hits: list[KbHit] = ctx.tools.call(
@@ -158,6 +162,7 @@ def expand(
 
 
 def _rewrite_with_llm(query_text: str, findings: LogFindings, ctx: AgentContext) -> str | None:
+    """Ask the model for a better query; None if it can't be afforded or fails."""
     prompt = load_prompt("expand_search")
     try:
         result = ctx.llm(

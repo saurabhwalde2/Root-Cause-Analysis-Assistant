@@ -25,6 +25,7 @@ from rca.eval.metrics import (
 from rca.schemas.findings import CorrelationReport, LogFindings
 from rca.schemas.knowledge import ChangeReport, KnowledgeResult
 from rca.schemas.report import RootCauseReport
+from rca.schemas.state import VerificationResult
 
 NO_ANSWER = "-"  # the run failed before producing a report
 
@@ -51,6 +52,7 @@ class IncidentResult:
     reciprocal_rank: float
     citation_validity: float  # of the model's own answer, before the verifier strips anything
     fix_coverage: float
+    unsupported_claims: int | None  # after regeneration; None if the LLM check didn't run
     deterministic: bool
     used_fallback: bool
     latency_ms: int
@@ -71,10 +73,12 @@ class IncidentResult:
 
     @property
     def needs_review(self) -> bool:
+        """True if the run was waiting for a human review."""
         return self.status == "awaiting_review"
 
 
 def score_run(run: dict[str, Any], label: dict[str, Any]) -> IncidentResult:
+    """Score one finished run against its ground-truth label."""
     difficulty = label["difficulty"]
     truth = label["root_cause_category"]
     report = run.get("report") or {}
@@ -86,6 +90,7 @@ def score_run(run: dict[str, Any], label: dict[str, Any]) -> IncidentResult:
     retrieved_docs = [hit.doc_id for hit in knowledge.hits] if knowledge else []
     relevant_docs = label["relevant_doc_ids"]
     fix_steps = [step["action"] for step in report.get("recommended_fix", [])]
+    verification = _model(run, "verification", VerificationResult)
 
     return IncidentResult(
         incident_id=label["incident_id"],
@@ -108,6 +113,9 @@ def score_run(run: dict[str, Any], label: dict[str, Any]) -> IncidentResult:
         reciprocal_rank=reciprocal_rank(retrieved_docs, relevant_docs),
         citation_validity=_citation_validity(run, knowledge),
         fix_coverage=fix_coverage(label["key_fix_actions"], fix_steps),
+        unsupported_claims=len(verification.unsupported_claims)
+        if verification and verification.llm_checked
+        else None,
         deterministic=bool(report.get("deterministic")),
         used_fallback=bool(run.get("used_fallback")),
         latency_ms=run.get("latency_ms") or 0,

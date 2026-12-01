@@ -23,6 +23,8 @@ class Echo:
 
 @dataclass(frozen=True)
 class Fault:
+    """Where a fault starts, which span misbehaves and how."""
+
     origin: ServiceId  # ground-truth origin
     fail_at: ServiceId  # whose span misbehaves (differs from origin only for external deps)
     mode: Literal["error", "slow", "none"]
@@ -39,6 +41,8 @@ class Fault:
 
 @dataclass(frozen=True)
 class ChangeSpec:
+    """A change that may precede a scenario (a cause or a red herring)."""
+
     probability: float
     service: ServiceId
     change_type: Literal["deploy", "config", "feature_flag", "key_rotation", "migration"]
@@ -48,6 +52,8 @@ class ChangeSpec:
 
 @dataclass(frozen=True)
 class Scenario:
+    """A failure type: its category, fault, ticket wording, fix and KB documents."""
+
     key: str
     category: RootCauseCategory
     fault: Fault
@@ -61,10 +67,12 @@ class Scenario:
     hidden_cause: str | None = None
 
 
-GW_502 = Echo("GW-5020", "upstream {child} returned an error; responding 502", 502)
-GW_503 = Echo("GW-5030", "upstream {child} unavailable; responding 503", 503)
-GW_401 = Echo("GW-4011", "request rejected by {child}; responding 401", 401)
-ORD_TIMEOUT = Echo("ORD-5003", "call to {child} timed out after {ms}ms", 504)
+# Caller messages name the failing service as "call to X" or "upstream X"; the
+# correlation agent reads that phrase to follow the blame downstream.
+GW_502 = Echo("GW-5020", "Request failed: upstream {child} returned an error, sent HTTP 502", 502)
+GW_503 = Echo("GW-5030", "Request failed: upstream {child} is not available, sent HTTP 503", 503)
+GW_401 = Echo("GW-4011", "Request refused: {child} did not accept the login, sent HTTP 401", 401)
+ORD_TIMEOUT = Echo("ORD-5003", "The call to {child} timed out after {ms} ms", 504)
 
 SCENARIOS: dict[str, Scenario] = {
     scenario.key: scenario
@@ -77,8 +85,8 @@ SCENARIOS: dict[str, Scenario] = {
                 ServiceId.PAYMENT_SERVICE,
                 "error",
                 "PAY-4012",
-                "Timeout acquiring DB connection after 5000ms (pool active={pool}/{pool}, "
-                "waiting={waiting})",
+                "Could not get a database connection within 5000 ms: the connection pool is "
+                "full ({pool} of {pool} in use) and {waiting} requests are waiting",
                 (5000, 5050),
                 endpoint="/v1/charge",
                 echoes={ServiceId.ORDER_SERVICE: ORD_TIMEOUT, ServiceId.API_GATEWAY: GW_502},
@@ -107,13 +115,13 @@ SCENARIOS: dict[str, Scenario] = {
                 ServiceId.REDIS_CACHE,
                 "slow",
                 "REDIS-2001",
-                "slow command GET stock:* took {ms}ms",
+                "Slow cache command: GET stock:* took {ms} ms to answer",
                 (700, 2600),
                 endpoint="GET stock",
                 max_share=0.7,
                 echoes={
                     ServiceId.INVENTORY_SERVICE: Echo(
-                        "INV-5031", "cache read timed out after {ms}ms", 504
+                        "INV-5031", "Reading from the cache timed out after {ms} ms", 504
                     ),
                     ServiceId.ORDER_SERVICE: ORD_TIMEOUT,
                     ServiceId.API_GATEWAY: GW_502,
@@ -137,7 +145,8 @@ SCENARIOS: dict[str, Scenario] = {
                 ServiceId.PAYMENT_SERVICE,
                 "error",
                 "TLS-4950",
-                "TLS handshake with payment provider failed: certificate has expired",
+                "Secure connection to the payment provider failed: the TLS client "
+                "certificate has expired",
                 (20, 60),
                 endpoint="/v1/charge",
                 max_share=0.97,
@@ -161,8 +170,8 @@ SCENARIOS: dict[str, Scenario] = {
                 ServiceId.ORDER_SERVICE,
                 "error",
                 "CFG-4001",
-                "required configuration key ORDER_TAX_REGION missing; "
-                "ORD-5001 null reference while building order",
+                "Required configuration key ORDER_TAX_REGION is missing, so the order "
+                "could not be built (ORD-5001 null reference)",
                 (3, 15),
                 endpoint="/v1/orders",
                 max_share=0.95,
@@ -197,7 +206,7 @@ SCENARIOS: dict[str, Scenario] = {
                 max_share=0.75,
                 echoes={
                     ServiceId.PAYMENT_SERVICE: Echo(
-                        "PAY-5041", "payment provider did not respond within {ms}ms", 504
+                        "PAY-5041", "The payment provider did not respond within {ms} ms", 504
                     ),
                     ServiceId.ORDER_SERVICE: ORD_TIMEOUT,
                     ServiceId.API_GATEWAY: GW_502,
@@ -240,12 +249,13 @@ SCENARIOS: dict[str, Scenario] = {
                 ServiceId.KAFKA_BROKER,
                 "error",
                 "KAFKA-1001",
-                "failed to append to orders.created-3: no space left on device (/var/lib/kafka)",
+                "Could not write to orders.created-3: the disk is full "
+                "(no space left on /var/lib/kafka)",
                 (2, 10),
                 max_share=0.85,
                 echoes={
                     ServiceId.ORDER_SERVICE: Echo(
-                        "ORD-5110", "failed to publish order event to {child}", 500
+                        "ORD-5110", "Could not publish the order event to {child}", 500
                     ),
                     ServiceId.API_GATEWAY: GW_502,
                 },
@@ -275,7 +285,9 @@ SCENARIOS: dict[str, Scenario] = {
                 max_share=0.6,
                 echoes={
                     ServiceId.ORDER_SERVICE: Echo(
-                        "ORD-5003", "call to {child} failed: connection refused", 503
+                        "ORD-5003",
+                        "The call to {child} failed: connection refused (nothing is listening)",
+                        503,
                     ),
                     ServiceId.API_GATEWAY: GW_503,
                 },
@@ -305,8 +317,8 @@ SCENARIOS: dict[str, Scenario] = {
                 ServiceId.AUTH_SERVICE,
                 "error",
                 "NET-5300",
-                "could not resolve host redis-sessions.internal: temporary failure in name "
-                "resolution",
+                "Could not look up the address of redis-sessions.internal: DNS lookup "
+                "failed (temporary failure in name resolution)",
                 (50, 300),
                 max_share=0.8,
                 echoes={ServiceId.API_GATEWAY: GW_502},
@@ -329,7 +341,8 @@ SCENARIOS: dict[str, Scenario] = {
                 ServiceId.PAYMENT_SERVICE,
                 "error",
                 "PAY-4290",
-                "payment provider returned 429 Too Many Requests (retry-after 30s)",
+                "The payment provider refused the request with 429 Too Many Requests "
+                "and asked us to retry after 30 s",
                 (150, 400),
                 endpoint="/v1/charge",
                 max_share=0.65,
@@ -353,7 +366,8 @@ SCENARIOS: dict[str, Scenario] = {
                 ServiceId.AUTH_SERVICE,
                 "error",
                 "AUTH-4010",
-                "token signature verification failed (kid={kid} not in key set)",
+                "Could not verify the login token: it was signed with key {kid}, which "
+                "is not in the current key set",
                 (2, 8),
                 max_share=0.9,
                 echoes={ServiceId.API_GATEWAY: GW_401},
@@ -383,12 +397,13 @@ SCENARIOS: dict[str, Scenario] = {
                 ServiceId.POSTGRES_PAYMENTS,
                 "error",
                 "DB-5301",
-                "lock wait timeout exceeded on relation charges (waiting for ACCESS EXCLUSIVE)",
+                "Gave up waiting for a lock on table charges: another session holds an "
+                "ACCESS EXCLUSIVE lock",
                 (3000, 4000),
                 max_share=0.85,
                 echoes={
                     ServiceId.PAYMENT_SERVICE: Echo(
-                        "PAY-5004", "database query timed out after {ms}ms", 504
+                        "PAY-5004", "The database query timed out after {ms} ms", 504
                     ),
                     ServiceId.ORDER_SERVICE: ORD_TIMEOUT,
                     ServiceId.API_GATEWAY: GW_502,
@@ -420,7 +435,8 @@ SCENARIOS: dict[str, Scenario] = {
                 ServiceId.AUTH_SERVICE,
                 "error",
                 "AUTH-4011",
-                "token not yet valid (nbf is {skew}s in the future)",
+                "Login token rejected: it is not valid yet (its start time is {skew} s "
+                "in the future)",
                 (2, 6),
                 host="auth-61c2-2",
                 max_share=0.45,  # only requests routed to the skewed host fail
@@ -445,7 +461,7 @@ SCENARIOS: dict[str, Scenario] = {
                 ServiceId.INVENTORY_SERVICE,
                 "slow",
                 None,
-                "request completed in {ms}ms (worker pool 200/200 busy)",
+                "Request took {ms} ms to finish; all 200 threads in the worker pool are busy",
                 (3500, 9000),
                 max_share=0.8,
                 echoes={ServiceId.ORDER_SERVICE: ORD_TIMEOUT, ServiceId.API_GATEWAY: GW_502},

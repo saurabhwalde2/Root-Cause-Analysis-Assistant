@@ -15,6 +15,8 @@ from rca.config import get_settings
 
 
 class Finding(BaseModel):
+    """The structured answer the smoke test asks for."""
+
     service: str
     error_code: str
     likely_cause: str
@@ -26,6 +28,7 @@ def get_error_summary(service: str) -> dict:
 
 
 def main() -> None:
+    """Check the key, structured output, tool calling, and both together."""
     settings = get_settings()
     client = genai.Client(
         api_key=settings.require("gemini_api_key"),
@@ -37,7 +40,7 @@ def main() -> None:
     # 1. structured output
     response = client.models.generate_content(
         model=model,
-        contents="payment-service logs PAY-4012 'Timeout acquiring DB connection'. Summarise.",
+        contents="payment-service logs PAY-4012 'Could not get a database connection'. Summarise.",
         config=types.GenerateContentConfig(
             response_mime_type="application/json",
             response_schema=Finding,
@@ -75,7 +78,7 @@ def main() -> None:
         print(
             "3 tools+schema: accepted; calls:", response.function_calls, "parsed:", response.parsed
         )
-    except Exception as exc:  # noqa: BLE001 - reporting what the API says is the point here
+    except Exception as exc:  # reporting whatever the API says is the point here
         print(f"3 tools+schema: rejected ({type(exc).__name__}: {exc})")
 
 

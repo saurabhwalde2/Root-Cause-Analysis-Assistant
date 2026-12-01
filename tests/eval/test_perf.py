@@ -4,6 +4,7 @@ from rca.eval.perf import render
 
 
 def _run(latency_ms: int, wait_ms: int, cached: int) -> dict:
+    """A recorded run row with the timings and calls the perf report reads."""
     return {
         "run_id": "r",
         "incident_id": "INC-2253",

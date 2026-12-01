@@ -42,6 +42,8 @@ _TERM = re.compile(r"[A-Za-z][A-Za-z0-9_-]{2,}")
 
 @dataclass(frozen=True)
 class RetrievalParams:
+    """The knobs of hybrid search (set from config in production)."""
+
     candidates: int = 20
     top_k: int = 5
     max_per_doc: int = 2
@@ -87,7 +89,7 @@ def hybrid_search(
         ).fetchall()
     hits: list[KbHit] = []
     per_doc: dict[str, int] = {}
-    for chunk_id, doc_id, doc_type, title, category, content, cosine, rrf, match, codes in rows:
+    for chunk_id, doc_id, doc_type, title, category, content, cosine, rrf, match, doc_codes in rows:
         if per_doc.get(doc_id, 0) >= params.max_per_doc:
             continue
         per_doc[doc_id] = per_doc.get(doc_id, 0) + 1
@@ -102,7 +104,7 @@ def hybrid_search(
                 cosine=round(float(cosine), 4),
                 rrf=round(float(rrf), 5),
                 code_match=bool(match),
-                doc_codes=list(codes),
+                doc_codes=list(doc_codes),
             )
         )
         if len(hits) == params.top_k:

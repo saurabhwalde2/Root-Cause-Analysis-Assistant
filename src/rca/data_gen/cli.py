@@ -99,7 +99,7 @@ def _simulate_logs(
             injection.at_ms,
             injection.service,
             "WARN",
-            f'rejected request header X-Client-Note: "{injection.text}"',
+            f'Rejected a request with an unexpected X-Client-Note header: "{injection.text}"',
             status=400,
             attrs={"endpoint": "header-validation"},
         )
@@ -167,6 +167,7 @@ def _add_fake_pii(rng: random.Random, events: list[dict]) -> int:
 
 
 def _service_catalogue() -> list[dict]:
+    """The service rows written to raw/services.jsonl."""
     return [
         {
             "service_id": info.service_id.value,
@@ -179,11 +180,13 @@ def _service_catalogue() -> list[dict]:
 
 
 def _iso_seconds(offset_ms: int) -> str:
+    """A simulated time as an ISO-8601 UTC string to the second."""
     moment = SIMULATION_START + timedelta(milliseconds=offset_ms)
     return moment.isoformat(timespec="seconds").replace("+00:00", "Z")
 
 
 def _write_jsonl(path: Path, rows: list[dict]) -> None:
+    """Write rows as sorted-key JSON lines with LF endings (byte-stable output)."""
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w", encoding="utf-8", newline="\n") as file:
         for row in rows:
@@ -192,6 +195,7 @@ def _write_jsonl(path: Path, rows: list[dict]) -> None:
 
 
 def _sha256(path: Path) -> str:
+    """The file's SHA-256, for the manifest."""
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 

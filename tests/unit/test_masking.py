@@ -11,6 +11,7 @@ SECRET = b"test-secret"
 
 
 def m(text: str) -> str:
+    """The masked text only."""
     return mask_text(text, SECRET)[0]
 
 

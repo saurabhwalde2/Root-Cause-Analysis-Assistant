@@ -26,6 +26,7 @@ def suspected(findings: LogFindings, correlation: CorrelationReport) -> list[Ser
 
 
 def run(findings: LogFindings, correlation: CorrelationReport, ctx: AgentContext) -> ChangeReport:
+    """Changes on the suspected services in the lookback before the first error, ranked."""
     first_error = correlation.first_error_at or findings.window_start
     lookback_start = first_error - timedelta(minutes=ctx.settings.change_lookback_min)
     services = suspected(findings, correlation)

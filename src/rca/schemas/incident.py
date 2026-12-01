@@ -9,6 +9,8 @@ from rca.taxonomy import ServiceId, Severity
 
 
 class TimeWindow(BaseModel):
+    """A UTC time range."""
+
     model_config = ConfigDict(frozen=True)
 
     start: datetime
@@ -16,6 +18,8 @@ class TimeWindow(BaseModel):
 
 
 class IncidentInput(BaseModel):
+    """The incident as the agents see it: masked ticket text and its window."""
+
     model_config = ConfigDict(extra="forbid")
 
     incident_id: str = Field(pattern=INCIDENT_ID_PATTERN)

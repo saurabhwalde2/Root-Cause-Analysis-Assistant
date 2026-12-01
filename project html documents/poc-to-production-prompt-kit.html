@@ -1,0 +1,821 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>POC to Production — Prompt Kit</title>
+<style>
+  :root {
+    --bg: #f7f6f2;
+    --panel: #ffffff;
+    --ink: #1d1d1b;
+    --muted: #6b6a65;
+    --line: #e4e2db;
+    --accent: #2f5d50;
+    --accent-soft: #e6efeb;
+    --code-bg: #f3f2ee;
+    --warn: #8a5a14;
+    --warn-soft: #fbf3e4;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #161614;
+      --panel: #1f1f1d;
+      --ink: #ecebe6;
+      --muted: #a3a29c;
+      --line: #33332f;
+      --accent: #8cc4b0;
+      --accent-soft: #24332e;
+      --code-bg: #262624;
+      --warn: #e0b46a;
+      --warn-soft: #2e2719;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--ink);
+    font: 15px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  }
+  .layout { display: grid; grid-template-columns: 250px 1fr; min-height: 100vh; }
+  nav {
+    position: sticky; top: 0; height: 100vh; overflow-y: auto;
+    border-right: 1px solid var(--line); padding: 24px 18px; background: var(--panel);
+  }
+  nav h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 0 0 12px; }
+  nav a {
+    display: block; color: var(--ink); text-decoration: none; padding: 6px 10px;
+    border-radius: 6px; font-size: 14px;
+  }
+  nav a:hover { background: var(--accent-soft); color: var(--accent); }
+  nav .num { color: var(--muted); display: inline-block; width: 22px; font-variant-numeric: tabular-nums; }
+  main { padding: 36px 48px 80px; max-width: 980px; }
+  header h1 { font-size: 30px; margin: 0 0 6px; letter-spacing: -.01em; }
+  header p { color: var(--muted); margin: 0 0 20px; max-width: 680px; }
+  .search {
+    width: 100%; padding: 11px 14px; font-size: 15px; border-radius: 8px;
+    border: 1px solid var(--line); background: var(--panel); color: var(--ink); margin-bottom: 8px;
+  }
+  .search:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .hint { font-size: 13px; color: var(--muted); margin-bottom: 28px; }
+  .note {
+    background: var(--warn-soft); color: var(--ink); border-left: 3px solid var(--warn);
+    padding: 12px 16px; border-radius: 6px; margin: 0 0 28px; font-size: 14px;
+  }
+  section { margin-bottom: 44px; scroll-margin-top: 20px; }
+  section > h2 { font-size: 21px; margin: 0 0 4px; }
+  section > .desc { color: var(--muted); margin: 0 0 16px; font-size: 14px; }
+  .card {
+    background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
+    padding: 14px 16px 16px; margin-bottom: 14px;
+  }
+  .card-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 8px; }
+  .card h3 { font-size: 15.5px; margin: 0; }
+  .card .when { font-size: 13px; color: var(--muted); margin: -4px 0 10px; }
+  pre {
+    margin: 0; background: var(--code-bg); border-radius: 7px; padding: 12px 14px;
+    white-space: pre-wrap; word-wrap: break-word;
+    font: 13.5px/1.55 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  button.copy {
+    flex-shrink: 0; border: 1px solid var(--line); background: var(--panel); color: var(--ink);
+    padding: 5px 12px; border-radius: 6px; font-size: 13px; cursor: pointer;
+  }
+  button.copy:hover { border-color: var(--accent); color: var(--accent); }
+  button.copy.done { background: var(--accent); color: var(--panel); border-color: var(--accent); }
+  ol.steps, ul.plain { padding-left: 22px; margin: 0; }
+  ol.steps li, ul.plain li { margin-bottom: 6px; }
+  .list-card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px 20px; }
+  .hidden { display: none !important; }
+  .empty { color: var(--muted); padding: 20px 0; }
+  @media (max-width: 820px) {
+    .layout { grid-template-columns: 1fr; }
+    nav { position: static; height: auto; border-right: none; border-bottom: 1px solid var(--line); }
+    main { padding: 24px 18px 60px; }
+  }
+  @media print {
+    nav, .search, .hint, button.copy { display: none; }
+    .layout { grid-template-columns: 1fr; }
+    .card { break-inside: avoid; }
+  }
+</style>
+</head>
+<body>
+<div class="layout">
+  <nav id="nav"><h2>Contents</h2></nav>
+  <main>
+    <header>
+      <h1>POC to Production — Prompt Kit</h1>
+      <p>Prompts you can reuse with Claude on any app, including vibe-coded ones, to make it stable for real users without breaking the code that already works. Fill in the <strong>[brackets]</strong> before you use a prompt.</p>
+    </header>
+    <input class="search" id="search" type="search" placeholder="Search prompts… (e.g. test, security, database, users)">
+    <div class="hint">Click <strong>Copy</strong> on any prompt and paste it into Claude. Do one prompt per message, and commit to git before each one.</div>
+    <div class="note">Prompts alone don't stop an app from breaking. What keeps it stable with many users is <strong>tests, load testing, monitoring and backups</strong>. These prompts get Claude to build them for you.</div>
+    <div id="content"></div>
+    <div id="empty" class="empty hidden">No prompts match your search.</div>
+  </main>
+</div>
+
+<script>
+const sections = [
+  {
+    id: "order",
+    title: "Order to follow for every app",
+    desc: "Run the prompts in this order. Commit to git before each step.",
+    list: [
+      "Add the project rules (CLAUDE.md) — section 2",
+      "Senior developer review, understand the code, vibe-coded app check — section 3",
+      "Write tests that lock in current behavior — section 3",
+      "Data isolation between users, then the security review — section 6",
+      "Complete sign-in and real-world features — section 7",
+      "Make the AI features safe (if the app uses AI) — section 8",
+      "Race conditions, then database safety — sections 6 and 9",
+      "Error handling, environments, CI/CD, monitoring, backups — section 9",
+      "Look and feel, UI states, wording — section 10",
+      "Load test — section 5",
+      "Clean code and senior-level structure — section 11",
+      "Final senior developer check and go-live review — section 12"
+    ],
+    ordered: true
+  },
+  {
+    id: "senior-look",
+    title: "What makes an app look senior-built",
+    desc: "No app is completely flawless. Senior-built apps feel that way because the boring details are handled well.",
+    list: [
+      "Consistency: the same spacing, buttons, colors, wording and error style everywhere.",
+      "Every state is handled: loading, empty, error, offline, no permission.",
+      "Clean structure: clear folders, typed code, no giant files, no copy-paste logic.",
+      "Complete basics: password reset, settings, a 404 page, legal pages, real emails.",
+      "Safe AI features: they don't break, leak data or cost a fortune when users misuse them.",
+      "Nothing looks unfinished: no placeholder text, no lorem ipsum, no TODOs, no broken links."
+    ]
+  },
+  {
+    id: "rules",
+    title: "Project rules (paste once per project)",
+    desc: "Save this as CLAUDE.md in the root of every project (Claude Code reads it automatically), or paste it as the first message in a chat. Once it's set, every other prompt can stay short.",
+    prompts: [
+      {
+        title: "CLAUDE.md — safety rules",
+        when: "Change the Stack / Run / Test lines for each project.",
+        text: `# Project rules for Claude
+You are a senior engineer working on an existing codebase. Protect working code above all.
+
+- Read and understand the relevant code before changing anything. Never guess.
+- Make the smallest change that solves the problem. No unrelated refactors, renames, or reformatting.
+- Do not change public APIs, function signatures, DB schemas, env vars, or file structure unless I approve.
+- Do not add new dependencies without asking.
+- Before editing: tell me which files you'll touch and why. Wait for my OK on anything risky.
+- After editing: run the existing tests/build/lint. If none exist, tell me how to check manually.
+- If something is unclear or there are several valid approaches, ask me. Don't assume.
+- Never delete code, tests, or data without my approval.
+- After each change, give a short summary: what changed, why, risk, how to roll back.
+- Stack: [e.g. React + Node + Postgres]. Run: [npm run dev]. Test: [npm test].`
+      },
+      {
+        title: "CLAUDE.md — code style (clean, human-looking code)",
+        when: "Add this under the safety rules.",
+        text: `## Code style
+- Write code like an experienced developer on this team would. Match the existing style, naming, and folder structure.
+- Use simple, clear names (getUser, totalPrice). No vague names like data2, handleStuff, utilsHelper.
+- Comments only where the "why" isn't obvious. No comments that repeat what the code says.
+- No emojis, no "Step 1 / Step 2" comments, no banner comments, no AI-style explanations in code.
+- Keep functions small and simple. No extra layers, wrappers, or abstractions "for the future".
+- No unused code, no commented-out code, no console.log/print left behind.
+- Error messages and UI text in plain, simple English.
+- Commit messages short and natural: "fix login redirect", not long essays.`
+      }
+    ]
+  },
+  {
+    id: "start",
+    title: "Start: understand and check the app",
+    desc: "Don't change anything until Claude understands the code and you have a safety net.",
+    prompts: [
+      {
+        title: "Senior developer mode (master prompt)",
+        when: "Use this to start any improvement session.",
+        text: `Act as a senior full-stack developer with 10+ years of experience shipping real products.
+Review this app as if it's going live to paying users next week.
+Find everything that makes it look like a POC or AI-generated: unfinished features,
+inconsistent UI, weak error handling, messy structure, security gaps, missing basics.
+Give me a prioritized list. Fix nothing until I approve.`
+      },
+      {
+        title: "Understand the codebase",
+        text: `Read this codebase and explain it to me. Do NOT change anything.
+Give me: purpose, architecture, main flows, key files, data flow, external dependencies,
+how to run/test it, and the 5 riskiest or most fragile areas.`
+      },
+      {
+        title: "Production readiness audit",
+        text: `Act as a senior reviewer. Audit this project for production readiness. Do NOT change code yet.
+List issues by priority (Critical / High / Medium / Low) across: bugs, security, error handling,
+performance, tests, code quality, config/secrets, scalability.
+For each: file + line, why it matters, suggested fix, risk of fixing.`
+      },
+      {
+        title: "Vibe-coded app check",
+        when: "Run this first on any app built fast with AI.",
+        text: `This app was built quickly with AI. Check it for the common problems of vibe-coded apps:
+- secrets/API keys in frontend code or git
+- security checks only on the frontend, not the server
+- one user able to see or change another user's data
+- no input validation on the server
+- missing DB indexes, no transactions, no migrations
+- no error handling, app crashes on bad input
+- no rate limiting, no pagination
+- hardcoded URLs/config, no .env setup
+- duplicate or dead code, huge files
+List what you find by priority. Don't fix yet.`
+      },
+      {
+        title: "Safety net: tests that lock in current behavior",
+        when: "Do this before any big change.",
+        text: `Before we change anything, write tests that lock in the CURRENT behavior of [module/feature]
+(characterization tests). Don't fix bugs you find, just note them. Make sure all tests pass
+on the current code. These protect us from regressions.`
+      }
+    ]
+  },
+  {
+    id: "change",
+    title: "Making changes safely",
+    desc: "Everyday prompts for fixing, adding and changing code without breaking it.",
+    prompts: [
+      {
+        title: "Plan before coding",
+        text: `I want to [goal]. Don't write code yet.
+Give me a step-by-step plan: files affected, approach, alternatives with trade-offs,
+what could break, and how we'll test each step. Keep each step small and testable on its own.`
+      },
+      {
+        title: "Do one step of the plan",
+        text: `Do step [N] of the plan only. Keep the change minimal and backward compatible.
+After the change: run tests/build, show me a summary of what changed, and confirm nothing
+else was affected.`
+      },
+      {
+        title: "Fix a bug",
+        text: `Bug: [what happens]. Expected: [what should happen]. Steps/error: [paste].
+Find the root cause first and explain it. Then make the minimal fix, add a test that fails
+before the fix and passes after, and check for the same bug elsewhere.`
+      },
+      {
+        title: "Add a feature",
+        text: `Add [feature]. Follow the existing patterns and style in this codebase. Don't change existing
+behavior. Handle edge cases and errors, add tests, and tell me any assumptions you made.`
+      },
+      {
+        title: "Refactor without changing behavior",
+        text: `Refactor [file/module] for readability and maintainability WITHOUT changing behavior.
+Tests must pass before and after. Do it in small steps. If there are no tests, write them first.`
+      },
+      {
+        title: "Review your own change",
+        text: `Review the changes you just made as a strict senior reviewer. Look for: bugs, missed edge cases,
+broken existing features, security issues, and anything not needed. Fix only real problems.`
+      },
+      {
+        title: "When something breaks",
+        text: `This broke after the last change: [error]. Don't pile on new changes.
+Find exactly which change caused it, explain why, and propose the smallest fix or a clean rollback.`
+      }
+    ]
+  },
+  {
+    id: "testing",
+    title: "Testing",
+    desc: "Tests are what actually protect the app from breaking.",
+    prompts: [
+      {
+        title: "Find test gaps",
+        text: `Analyze test coverage. List untested critical paths, edge cases, and error cases,
+ranked by risk. Then write tests for the top 5.`
+      },
+      {
+        title: "Unit tests",
+        text: `Write unit tests for [function/module] using [Jest/Pytest/etc.], following the existing test style.
+Cover: happy path, edge cases (empty, null, large, invalid input, boundaries), error handling.
+Mock external calls. Tests must be independent and give the same result every run.`
+      },
+      {
+        title: "Integration / API tests",
+        text: `Write integration tests for [API/flow]. Cover success, validation errors, auth failures,
+not-found, duplicate requests, and DB/network failures. Use a test DB/fixtures, never real data.`
+      },
+      {
+        title: "End-to-end tests",
+        text: `Write E2E tests (Playwright/Cypress) for the main user journeys: [login, checkout, ...].
+Include failure cases and slow network. Keep them stable, with no hard-coded waits.`
+      },
+      {
+        title: "Try to break it (QA mindset)",
+        text: `Act as a QA engineer trying to break this app. List 20 realistic ways it could fail in production
+(bad input, many users at once, timeouts, large data, expired tokens, offline, double clicks).
+Tell me which are handled now and which aren't.`
+      },
+      {
+        title: "Regression check",
+        text: `Run all tests, lint, and build. Report failures with root cause. Don't change tests to make
+them pass unless the test itself is wrong. Explain if so.`
+      },
+      {
+        title: "Load test (many users)",
+        text: `Write a load test with k6 (or Locust) for the main flows: [login, list, create, checkout].
+Simulate [100/500/1000] users. Tell me how to run it, what numbers to watch
+(response time, error rate), and what will likely break first.`
+      }
+    ]
+  },
+  {
+    id: "users",
+    title: "Security and many users at once",
+    desc: "What keeps the app safe and stable when many users use it at the same time.",
+    prompts: [
+      {
+        title: "Data isolation between users (most important)",
+        text: `Check every API route and DB query: can a user read, edit, or delete another user's data
+by changing an ID in the URL or request? Check authorization on the server for every action.
+List every unsafe route and fix them one by one with tests.`
+      },
+      {
+        title: "Security review",
+        text: `Do a security review (OWASP Top 10): injection, auth/authorization, secrets in code, input
+validation, XSS/CSRF, CORS, rate limiting, dependency vulnerabilities, sensitive data in logs.
+Give severity + fix for each. Don't change code until I approve.`
+      },
+      {
+        title: "Race conditions",
+        text: `Find places where two users (or two clicks) at the same time could cause wrong data:
+double payments, double orders, stock going negative, lost updates, duplicate signups.
+Fix using DB transactions, unique constraints, locks, or idempotency keys. Add tests.`
+      },
+      {
+        title: "Ready to scale",
+        text: `Can this app run on more than one server? Check for things stored in memory (sessions,
+uploads, cache, timers) that would break with multiple instances. Move them to the right
+place (DB, Redis, object storage). Check DB connection pooling.`
+      },
+      {
+        title: "Abuse protection",
+        text: `Add rate limiting on login, signup, OTP, password reset, and expensive APIs.
+Add request size limits and pagination on all list endpoints.`
+      },
+      {
+        title: "Background jobs for slow work",
+        text: `Find slow work done inside API requests (emails, file processing, AI calls, reports).
+Move it to a background job/queue so requests stay fast. Add retries and failure handling.`
+      },
+      {
+        title: "Real-time features (chat, live updates)",
+        text: `Review the real-time/websocket code. Check: reconnect after network drop, missed messages,
+auth on connect, memory leaks from listeners, and behavior with many users connected.`
+      }
+    ]
+  },
+  {
+    id: "features",
+    title: "Real-world features most POCs miss",
+    desc: "The basics every real app has, done properly and securely.",
+    prompts: [
+      {
+        title: "Complete sign-in flow",
+        text: `Check the auth flow is complete: signup, email verification, login, logout, forgot/reset
+password, session expiry, "remember me", and logout from all devices. Fix gaps securely.`
+      },
+      {
+        title: "Roles and admin panel",
+        text: `Add simple roles (user, admin). Create a basic admin page to see users, block/unblock them,
+and view key stats. Check roles on the server, not just the UI.`
+      },
+      {
+        title: "Payments",
+        when: "Use if the app takes payments.",
+        text: `Review payment code: webhooks verified and safe to receive twice, no double charges, handle
+failed/refunded payments, never trust prices from the frontend. Add tests with test mode.`
+      },
+      {
+        title: "File uploads",
+        text: `Review file uploads: file type and size limits checked on the server, files stored outside
+the app server (S3 or similar), safe file names, no public access to private files.`
+      },
+      {
+        title: "Emails",
+        text: `Review all emails the app sends: proper templates, plain-English text, working links,
+unsubscribe where needed, sent from a background job, and set up correctly so they don't land in spam.`
+      },
+      {
+        title: "Analytics",
+        text: `Add simple product analytics for key events (signup, main action, payment, errors) without
+tracking private data. Tell me which 5 metrics to watch.`
+      },
+      {
+        title: "Audit log",
+        text: `Add an audit log for important actions (login, delete, role change, payment) with who,
+what, and when. Make it read-only.`
+      },
+      {
+        title: "Feature flags",
+        text: `Add a simple feature flag system so I can turn new features on/off without redeploying,
+and roll out to some users first.`
+      }
+    ]
+  },
+  {
+    id: "ai",
+    title: "Making AI features safe",
+    desc: "Use these if your app calls OpenAI, Claude, Gemini or another AI model.",
+    prompts: [
+      {
+        title: "AI feature review",
+        text: `Review every place this app calls an AI model. Check: timeouts, retries, error handling,
+fallback when the API is down, token limits, cost per request, and what the user sees
+when it fails. Fix the weak spots.`
+      },
+      {
+        title: "Prompt injection and safety",
+        text: `Check if users can trick the AI with their input (prompt injection): ignore instructions,
+leak the system prompt, access other users' data, or make it call tools it shouldn't.
+Add protections: separate system and user content, limit tool access, validate outputs.`
+      },
+      {
+        title: "Validate AI output",
+        text: `Never trust AI output directly. Where the app uses AI responses as data (JSON, actions,
+DB writes, HTML), add strict schema validation (Zod/Pydantic), safe fallbacks, and escape
+any output shown as HTML.`
+      },
+      {
+        title: "Streaming and chat UX",
+        text: `Improve the AI chat/response UX: stream responses, show a typing/loading state, allow
+stop/cancel, allow retry, handle long responses, and keep chat history safe on refresh.`
+      },
+      {
+        title: "Cost and abuse limits",
+        text: `Add per-user limits on AI usage (requests per minute, tokens per day). Cache repeated requests
+where safe. Cap max tokens per request. Log usage per user so I can see cost.`
+      },
+      {
+        title: "Prompts as clean code",
+        text: `Move all AI prompts out of random code files into one clear place (prompt files/templates)
+with version names. Make them easy to edit and test without touching app logic.`
+      },
+      {
+        title: "AI quality tests (evals)",
+        text: `Create a small test set of 20 to 30 real example inputs with expected good outputs for our AI
+features. Write a script that runs them and scores the results, so I can check quality
+whenever I change a prompt or model.`
+      },
+      {
+        title: "Stopping made-up answers",
+        text: `Where the AI answers questions about our data, make sure it only uses real data we give it
+(RAG), shows sources, and says "I don't know" when it doesn't have the answer.`
+      },
+      {
+        title: "Private data sent to AI",
+        text: `Check what user data is sent to the AI provider. Remove or mask personal data (emails, phones,
+IDs) where it isn't needed. Don't log full prompts that contain private data.`
+      }
+    ]
+  },
+  {
+    id: "prod",
+    title: "Production readiness",
+    desc: "Everything a POC usually skips but a real app needs.",
+    prompts: [
+      {
+        title: "Production gap checklist",
+        text: `What's missing to run this POC in production? Check: config/env vars, secrets management,
+health checks, logging/monitoring, DB migrations, backups, Docker/deploy setup, CI pipeline,
+README. Give me a prioritized checklist, then do them one by one with my approval.`
+      },
+      {
+        title: "Error handling and logging",
+        text: `Make this app fail gracefully. Add proper error handling, user-friendly error messages,
+structured logging (no secrets), retries/timeouts for external calls, and input validation.
+Don't change business logic.`
+      },
+      {
+        title: "Performance",
+        text: `Find performance bottlenecks: slow queries, N+1, missing indexes, unnecessary re-renders,
+large payloads, missing caching, memory leaks. Measure or estimate impact, then fix the top 3 safely.`
+      },
+      {
+        title: "Database safety",
+        text: `Review the database: schema, indexes, foreign keys, unique constraints, nullable fields.
+Set up proper migrations so changes are safe and can be rolled back.
+Never drop or rename columns without a safe migration plan.`
+      },
+      {
+        title: "Backups and restore",
+        text: `How do I back up and restore this app's data? Set up automatic DB backups and write
+simple restore steps. Tell me how to test that a restore actually works.`
+      },
+      {
+        title: "Monitoring and alerts",
+        text: `Add monitoring so I know when the app breaks before users tell me: error tracking (Sentry),
+health check endpoint, uptime check, and logs I can search. Tell me which alerts to set up.`
+      },
+      {
+        title: "Separate environments",
+        text: `Set up separate dev, staging, and production configs. No shared databases or keys between them.
+All secrets in environment variables. Add a .env.example with every required variable.`
+      },
+      {
+        title: "CI/CD pipeline",
+        text: `Set up a CI pipeline (GitHub Actions) that runs lint, tests, and build on every push,
+and blocks merging if anything fails. Keep it simple.`
+      },
+      {
+        title: "Dependencies",
+        text: `Check all dependencies for known vulnerabilities and outdated or unused packages.
+Suggest safe updates one at a time. Don't do major upgrades without asking me.`
+      },
+      {
+        title: "Paid API / AI cost control",
+        when: "Use if the app calls OpenAI, Claude, maps, SMS or other paid APIs.",
+        text: `Find every call to paid APIs (OpenAI, Claude, maps, SMS). Add limits per user, caching where
+safe, timeouts, and a fallback when the API fails. Estimate monthly cost at [N] users.`
+      },
+      {
+        title: "Privacy and user data",
+        text: `Check how user data is stored and handled. Passwords hashed, sensitive data not logged,
+users can delete their account and data. Point out anything that may need attention for
+India's DPDP Act [or GDPR if needed].`
+      },
+      {
+        title: "Dates and time zones",
+        text: `Check how dates and times are stored and shown. Store in UTC, show in the user's time zone.
+Find any bugs with time zones, date formats, or daylight saving.`
+      }
+    ]
+  },
+  {
+    id: "ui",
+    title: "Look and feel, UX and API quality",
+    desc: "Makes the app look and feel like a polished, real product.",
+    prompts: [
+      {
+        title: "Design consistency",
+        text: `Review the whole UI for consistency: colors, fonts, spacing, button styles, icons, form styles,
+border radius, shadows. Create a small set of shared styles/components and use them everywhere.
+Don't change layouts or features.`
+      },
+      {
+        title: "Professional UI review",
+        text: `Act as a senior product designer. Review every screen and tell me what looks amateur or
+AI-generated: generic layouts, too many gradients/emojis, weak hierarchy, cluttered screens,
+bad alignment. Suggest specific fixes to make it look like a real, polished product.`
+      },
+      {
+        title: "Text and wording",
+        text: `Review all text in the app: buttons, labels, errors, empty states, emails. Make it short,
+clear, friendly, and consistent. Simple English. No placeholder text, no lorem ipsum,
+no robotic or overly excited AI-style wording.`
+      },
+      {
+        title: "First-time user experience",
+        text: `Walk through the app as a brand-new user. Is it clear what to do first? Add a simple
+onboarding flow or helpful empty states so new users aren't lost. Keep it minimal.`
+      },
+      {
+        title: "Forms",
+        text: `Review every form: clear labels, inline validation, helpful error messages, disabled submit
+while loading, no data lost on error, correct input types on mobile (email, number, phone).`
+      },
+      {
+        title: "Feedback to users",
+        text: `Make sure every user action gets clear feedback: success toasts, error messages, confirm
+dialogs before deleting, undo where possible. Use one consistent style everywhere.`
+      },
+      {
+        title: "Missing real-app pages",
+        text: `Check for pages every real app has: 404, error page, privacy policy, terms, contact/support,
+account settings, delete account, about. List what's missing and create simple versions.`
+      },
+      {
+        title: "SEO and link sharing",
+        when: "Use for public pages.",
+        text: `Add proper page titles, meta descriptions, favicon, Open Graph images for link previews,
+sitemap, and robots.txt. Make sure pages load fast.`
+      },
+      {
+        title: "Missing UI states",
+        text: `Check every screen for missing states: loading, empty, error, no internet, slow network,
+and double-click on submit buttons. Fix them with simple, clear messages.`
+      },
+      {
+        title: "Mobile and accessibility",
+        text: `Check the UI on mobile and tablet sizes and fix layout problems. Also check basic accessibility:
+labels on inputs, keyboard navigation, color contrast, alt text.`
+      },
+      {
+        title: "API quality",
+        text: `Review the API: consistent naming, correct status codes, consistent error format,
+validation on every input, pagination, and no sensitive fields leaking in responses.`
+      }
+    ]
+  },
+  {
+    id: "clean",
+    title: "Clean code, structure and docs",
+    desc: "Make the code read and feel like a senior developer wrote it, and keep it easy to maintain.",
+    prompts: [
+      {
+        title: "Clean architecture",
+        text: `Review the folder structure and code organization. Suggest a clean structure that a senior
+developer would use for this stack (separate UI, business logic, data access, API layer).
+Move code in small safe steps. No behavior changes. Tests must pass after each step.`
+      },
+      {
+        title: "Strict types",
+        text: `Turn on strict type checking [TypeScript strict / Python type hints with mypy].
+Fix type errors one file at a time. Remove all "any" types where possible.
+Don't change behavior.`
+      },
+      {
+        title: "Linting and formatting",
+        text: `Set up linting and auto-formatting (ESLint + Prettier, or Ruff/Black for Python) with sensible
+rules. Add a pre-commit hook so bad code can't be committed. Fix existing issues in small batches.`
+      },
+      {
+        title: "One way of doing things",
+        text: `Find places where the same thing is done in different ways (API calls, error handling,
+date formatting, validation, state management). Pick the best way and make it consistent.`
+      },
+      {
+        title: "Config and constants",
+        text: `Find magic numbers, hardcoded strings, URLs, and repeated values. Move them to config or
+constants files with clear names.`
+      },
+      {
+        title: "Make code clean and natural",
+        text: `Go through [file/folder] and make the code look clean and natural, like a senior developer wrote it.
+Remove obvious/repeated comments, unused code, debug logs, and over-complicated parts.
+Use simple names and plain English. Do NOT change behavior. Run tests after.`
+      },
+      {
+        title: "Tech debt cleanup",
+        text: `Find dead code, duplicate logic, very large files, and confusing parts.
+Rank by "risk of causing bugs". Suggest small, safe cleanups. Don't change behavior.`
+      },
+      {
+        title: "README",
+        text: `Write a simple README: what the app does, how to set it up, run it, test it, deploy it,
+and all env variables. Plain English, short.`
+      },
+      {
+        title: "Incident runbook",
+        text: `Write a short runbook: what to do if the app is down, DB is full, an API key leaks,
+or a bad deploy goes out. Clear steps, simple words.`
+      }
+    ]
+  },
+  {
+    id: "golive",
+    title: "Deploy and go live",
+    desc: "Use before every release and before real users arrive.",
+    prompts: [
+      {
+        title: "Pre-deploy checklist",
+        text: `Give me a pre-deploy checklist for this release: what changed, migrations, env vars,
+risks, how to check it after deploy, and exact rollback steps.`
+      },
+      {
+        title: "Final go-live review",
+        text: `Act as a senior engineer doing a final go-live review of this app for real users.
+Check: security, data isolation between users, error handling, performance under load,
+backups, monitoring, env config, and rollback plan.
+Give a clear YES / NOT YET with a short list of must-fix items.`
+      },
+      {
+        title: "Would a senior developer approve this?",
+        text: `Pretend you are a strict senior developer reviewing this app before it goes to real users.
+Go screen by screen and file by file. List anything that looks unfinished, inconsistent,
+unsafe, or AI-generated. Rate the app out of 10 for: UI polish, code quality, security,
+reliability, and AI safety. Tell me exactly what to fix to reach 9/10.`
+      }
+    ]
+  },
+  {
+    id: "questions",
+    title: "Good questions to ask Claude",
+    desc: "Short questions that bring out problems early.",
+    prompts: [
+      { title: "Riskiest part", text: `What's the riskiest part of this code, and why?` },
+      { title: "Scale", text: `If this app gets 100x users, what breaks first?` },
+      { title: "Hidden assumptions", text: `What assumptions does this code make that might not hold?` },
+      { title: "Senior critique", text: `What would a senior engineer criticize in this code?` },
+      { title: "Best value", text: `Which change gives the most improvement for the least risk?` },
+      { title: "What wasn't checked", when: "Ask this after every change.", text: `What did you NOT test or check?` },
+      { title: "Simpler way", text: `Is there a simpler way to do this?` },
+      { title: "Side effects", text: `What could this change break elsewhere?` }
+    ]
+  },
+  {
+    id: "habits",
+    title: "Habits that stop things from breaking",
+    list: [
+      "Commit to git before every Claude change, so you can always roll back.",
+      "Give one task per prompt. Big asks lead to big breakages.",
+      "Ask for a plan before code on anything non-trivial.",
+      "Write tests before changes. That's the real protection.",
+      "Paste the exact error, file and expected result. Specific prompts get specific fixes.",
+      "Run the app yourself after each step, not just the tests.",
+      "Start a fresh chat for each new task when a conversation gets long, and bring the CLAUDE.md rules with you."
+    ]
+  }
+];
+
+const content = document.getElementById("content");
+const nav = document.getElementById("nav");
+
+function el(tag, cls, text) {
+  const node = document.createElement(tag);
+  if (cls) node.className = cls;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+function copyText(text, button) {
+  const done = () => {
+    button.textContent = "Copied";
+    button.classList.add("done");
+    setTimeout(() => { button.textContent = "Copy"; button.classList.remove("done"); }, 1400);
+  };
+  const fallback = () => {
+    const area = document.createElement("textarea");
+    area.value = text;
+    area.style.position = "fixed";
+    area.style.opacity = "0";
+    document.body.appendChild(area);
+    area.select();
+    try { document.execCommand("copy"); done(); } catch (e) { button.textContent = "Select & copy"; }
+    document.body.removeChild(area);
+  };
+  if (navigator.clipboard && window.isSecureContext) {
+    navigator.clipboard.writeText(text).then(done, fallback);
+  } else {
+    fallback();
+  }
+}
+
+sections.forEach((section, i) => {
+  const link = el("a");
+  link.href = "#" + section.id;
+  link.appendChild(el("span", "num", String(i)));
+  link.appendChild(document.createTextNode(section.title));
+  nav.appendChild(link);
+
+  const block = el("section");
+  block.id = section.id;
+  block.appendChild(el("h2", null, i + ". " + section.title));
+  if (section.desc) block.appendChild(el("p", "desc", section.desc));
+
+  if (section.list) {
+    const wrap = el("div", "list-card card");
+    const list = el(section.ordered ? "ol" : "ul", section.ordered ? "steps" : "plain");
+    section.list.forEach(item => list.appendChild(el("li", null, item)));
+    wrap.appendChild(list);
+    wrap.dataset.search = (section.title + " " + section.list.join(" ")).toLowerCase();
+    block.appendChild(wrap);
+  }
+
+  (section.prompts || []).forEach(p => {
+    const card = el("div", "card");
+    const head = el("div", "card-head");
+    head.appendChild(el("h3", null, p.title));
+    const button = el("button", "copy", "Copy");
+    button.type = "button";
+    button.addEventListener("click", () => copyText(p.text, button));
+    head.appendChild(button);
+    card.appendChild(head);
+    if (p.when) card.appendChild(el("p", "when", p.when));
+    card.appendChild(el("pre", null, p.text));
+    card.dataset.search = (section.title + " " + p.title + " " + (p.when || "") + " " + p.text).toLowerCase();
+    block.appendChild(card);
+  });
+
+  content.appendChild(block);
+});
+
+document.getElementById("search").addEventListener("input", e => {
+  const q = e.target.value.trim().toLowerCase();
+  let shown = 0;
+  document.querySelectorAll("#content section").forEach(sec => {
+    let any = false;
+    sec.querySelectorAll(".card").forEach(card => {
+      const match = !q || card.dataset.search.includes(q);
+      card.classList.toggle("hidden", !match);
+      if (match) any = true;
+    });
+    sec.classList.toggle("hidden", !any);
+    if (any) shown++;
+  });
+  document.getElementById("empty").classList.toggle("hidden", shown > 0);
+});
+</script>
+</body>
+</html>

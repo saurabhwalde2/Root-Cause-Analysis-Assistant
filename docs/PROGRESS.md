@@ -4,22 +4,25 @@ Single place to see where the project stands. Newest entries on top.
 
 ## Status
 
-**Phase:** POC done (Day 4). The test split ran once with a frozen configuration and met every accuracy target. One weakness found in the error analysis (fix steps) was fixed afterwards and checked on dev; one (ambiguous incidents not flagged for review) is open.
+**Phase:** POC done (Day 4). The test split ran once with a frozen configuration. It met every metric target except automatic fix coverage, but the full system did not beat the no-LLM baseline, which the success criteria ask for: it tied on top-1 and trailed on fix coverage. One weakness found in the error analysis (fix steps) was fixed afterwards and checked on dev; the other (ambiguous incidents not flagged for review) is partly fixed: 4 of 6 now go to review, confirmed live on the 2 dev ones. Since then the synthetic log messages were rewritten in plain English; checked without the model only. Nothing after `9b1abf1` is committed yet.
 
 | Area | State |
 |---|---|
 | Test split (25, once, `18de195`) | top-1 17/17 · top-3 21/21 · origin 25/25 · abstention 4/4 · citations 100 % · p50 6.7 s, p95 36.5 s · 3.9 calls/run |
 | No-LLM baseline (same 25) | same accuracy; better automatic fix coverage (0.83 vs 0.57); reviews every report |
-| Open weakness | ambiguous incidents answered at 0.95 without review (TC-06) |
+| Open weakness | ambiguous incidents answered at 0.95; a review trigger added after the test run catches 4 of 6 on recorded runs and both dev ones live (TC-06); INC-2470 and INC-2825 still finish unreviewed |
+| Not yet measured | the model on the plain-English log wording (dev retrieval and the no-LLM baseline are unchanged) |
 | Fixed after the test run | Resolution section shown to the solution: dev hand-checked fix coverage 0.85 → 1.00 |
 | Security | injection, masking audit, API fuzz, secrets scan, roles, allow-list; SECURITY.md final, checklist ticked |
-| Docs | README, EVALUATION, SECURITY, TEST_PLAN, TASK final; demo script and manager summary in `docs/` |
-| Tests | 548 passing; Ruff clean |
+| Docs | all final for the POC and updated 2026-11-30; feature audit in docs/FEATURE_AUDIT.md, diagrams in docs/architecture.html |
+| Tests | 671 pass (database re-seeded with the medium seed-42 data); Ruff clean; edge-case audit 71/71 (before the review fixes) |
 
 ### Waiting on you
 1. Confirm on AI Studio the RPM / RPD for the two models and that the project has no billing account (D1.1).
 2. Rehearse the demo twice (`docs/demo_script.md`) and record the backup capture.
-3. Decide whether to spend about 100 requests on a second test run to confirm the Resolution fix on test.
+3. Decide when to commit the working tree (and whether the reports EVALUATION.md cites go in with it: `reports/` is git-ignored).
+4. Decide whether to spend about 100 requests on a second test run, after the commit. It would confirm the Resolution fix and the new log wording on test.
+5. Decide what to do with the notes other sessions left in TASK.md.
 
 ## Source docs received
 
@@ -46,20 +49,137 @@ All at the repo root, as §3.11 lays out. `docs/` keeps the spec (`source/`), th
 
 | Doc | Status | Covers your ask for |
 |-----|--------|------|
-| [ARCHITECTURE.md](../ARCHITECTURE.md) | v1 | **architecture** |
-| [DESIGN.md](../DESIGN.md) | v1 | detailed design |
-| [REQUIREMENTS.md](../REQUIREMENTS.md) | v1 | requirements |
-| [RULES.md](../RULES.md) · [AGENTS.md](../AGENTS.md) · [CLAUDE.md](../CLAUDE.md) | v1 (agent specs filled in on Day 2–3) | rules for anyone changing the code |
-| [DATA_DICTIONARY.md](../DATA_DICTIONARY.md) | v1 | data |
+| [ARCHITECTURE.md](../ARCHITECTURE.md) | final | **architecture** |
+| [DESIGN.md](../DESIGN.md) | final | detailed design |
+| [REQUIREMENTS.md](../REQUIREMENTS.md) | final | requirements |
+| [RULES.md](../RULES.md) · [AGENTS.md](../AGENTS.md) · [CLAUDE.md](../CLAUDE.md) | final | rules for anyone changing the code |
+| [DATA_DICTIONARY.md](../DATA_DICTIONARY.md) | final, with an example line per error code | data |
 | [TASK.md](../TASK.md) | live | task board + decisions log |
-| [TEST_PLAN.md](../TEST_PLAN.md) | Day 1 inventory | **testing** |
-| [EVALUATION.md](../EVALUATION.md) | metrics defined; results Day 2/4 | evaluation |
-| [ANALYTICS.md](../ANALYTICS.md) | metrics defined; figures Day 3/4 | **analytics** |
-| [SECURITY.md](../SECURITY.md) | outline; final Day 4 | security |
-| [README.md](../README.md) | quick start | front door |
+| [TEST_PLAN.md](../TEST_PLAN.md) | final, 595 tests | **testing** |
+| [EVALUATION.md](../EVALUATION.md) | final: test run, baseline, error analysis, later dev checks | evaluation |
+| [ANALYTICS.md](../ANALYTICS.md) | metrics defined; figures from the test and dev runs | **analytics** |
+| [SECURITY.md](../SECURITY.md) | final, checklist ticked | security |
+| [README.md](../README.md) | final | front door |
 | docs/PROGRESS.md | live | **progress** |
+| [FEATURE_AUDIT.md](FEATURE_AUDIT.md) | 2026-11-29, second pass | what is built and what is wrong |
+| [architecture.html](architecture.html) | 2026-11-29 | flow and architecture diagrams |
+| [EDGE_CASE_AUDIT.md](EDGE_CASE_AUDIT.md) | 2026-11-30 | the running system under bad input, outages and restarts |
+| [demo_script.md](demo_script.md) · [manager_summary.md](manager_summary.md) | final | the demo and the one-page summary |
 
 ## Change log
+
+### 2026-11-30: README explains how RAG works
+
+New README section, How RAG works: one flow diagram from Markdown to a grounded report, then indexing (parse, chunk, header, mask, embed, store, re-run safely), query building, hybrid search with every setting, the relevance gate and second try, the attached Resolution, what the model sees, the grounding checks and confidence caps, where each part lives, and the measured retrieval quality. Checked against the RAG code and EVALUATION.md. No code changed.
+
+### 2026-11-30: README rewritten
+
+README.md is now a full guide in plain English: what the app does, the input and output (with an example report), how a run works, the high-level and low-level design, the tech stack, and how to set up, run, test and deploy it, plus every environment variable with its default. Seven Mermaid diagrams (run flow, context, containers, search, data model, request sequence). Commands, links, defaults and the example report were checked against the code; the diagrams were not viewed rendered. No code changed.
+
+### 2026-11-30: Six fixes from the code review
+
+- Opening a run no longer fails a run that is only waiting for a worker, and a failed run can't be flipped back to completed by a late finish.
+- The no-model report gives one clean step for runbooks with a single step (RB-K8S-01, RB-OBS-01 gave five, three of them empty).
+- The page describes only references the run actually showed the model; a made-up log ID stays a bare ID instead of showing an unrelated real line.
+- Review reasons and error text in the page's warning and error boxes are escaped, so they can't render links or images (RULES 14).
+- "Correct" sends only what the reviewer changed, and refuses a correction that changes nothing.
+- A deploy counts as a second possible cause only on a service that itself failed. On the generated data the three ambiguous incidents it flagged are still flagged.
+
+11 new tests. The database held a small dataset, so 3 integration tests failed; it was re-seeded with the medium seed-42 data (40 incidents, 153,854 lines, 52 documents; earlier runs cleared) and they pass, so all 671 pass. Image rebuilt and the API and UI restarted on it: `/health` returns `{"status":"ok","db":true,"llm":true}` and the UI answers. Not yet clicked through in a browser; nothing re-run with the model.
+
+### 2026-11-30: Detailed fix steps, references in words, a new UI
+
+Fix steps now say where, how and how to check each one worked, and name the document they came from. The 14 known issues and 12 runbooks got step-by-step Resolutions to match. Every reference a report cites comes back from the API with what it is, so the page shows "Known issue KI-001 '401 spike after signing key rotation without overlap', Resolution section" instead of `kb:KI-001#c3`. The Streamlit UI was rebuilt as small modules: the ticket, the verdict in plain words, then *What to do*, *How it was found* (one panel per agent: what it checked, what it found), *Evidence* (log lines always include where each service first failed) and *Review*. Checked in a browser, which also caught a crash while a run was in progress and the Review tab losing its place; both fixed. Dev retrieval 0.94 → 0.92; every category, origin and baseline fix score unchanged. 660 tests pass (656 + 4 skipped in Docker); the edge-case audit still passes 71/71. Live check of solution prompt v3 on 5 dev incidents (21 requests): 5/5 right, every fix step filled in with where, how, check and its source document, 21/21 answers valid on the first try. Note: re-seeding empties `app.llm_calls`, so the day's quota counter restarts at 0 even though Google has counted earlier requests (about 11 on 29 November).
+
+### 2026-11-30: Bug fixes and an edge-case audit
+
+Fixed the open bugs from the feature audit, then tested the running system the way a real week would: 71 scripted checks against an API with the model off (`scripts/edge_case_audit.py`) plus database outages and restarts, API restarts and a bad model key by hand. Nine bugs fixed:
+
+- run totals now count failed calls, as the budget does;
+- a NUL character in a ticket or comment no longer gives HTTP 500;
+- a quiet hour no longer blames a healthy service;
+- a correction must say what is correct;
+- reports on the external provider cite the lines that blame it;
+- a run cut off by a restart is closed instead of staying `running`;
+- the first runs after a database restart no longer fail on dead connections;
+- the UI says the database is down instead of "run the seed job";
+- dates show the year, fix steps lose their stray semicolons, and an oversized upload gets its 413.
+
+TC-04 checked on all 40 incidents: passing. The UI was checked in a browser. The 40 labelled incidents and the dev baseline give the same answers as before. New config `RUN_ORPHAN_GRACE_S=60`. 604 tests pass (600 + 4 skipped in Docker). The audit used no model quota; its 55 `INC-9xxxxx` test tickets and their 97 runs were removed afterwards, keeping the model-request records so today's quota count is unchanged. Details in docs/EDGE_CASE_AUDIT.md.
+
+### 2026-11-30: Documents brought up to date
+
+Went through every document against the current state. README now says the baseline criterion is not met, lists the diagram page, PROGRESS and REVIEW, and warns that `reports/` is git-ignored. PROGRESS: status, open weaknesses, what is waiting on you and the doc status table. TASK: status line, known issues (one claimed a second test run had happened; it hasn't) and next steps. DESIGN and DATA_DICTIONARY: the small dataset's counts were wrong (15,131 lines and 8 changes, not ~15.4 k and 7) and the plain-English wording is described. AGENTS: correlation reads the "call to X" phrase in caller messages. EVALUATION: status line, how to reproduce the retrieval check, and a sentence that said the fix-coverage fix was "re-measured on a second test run" (no such run exists; it was checked on dev). Demo script: INC-2058's last live run listed one alternative, not two, and the results segment now says the baseline ties. No code changed.
+
+### 2026-11-29: Second feature audit
+
+Rewrote docs/FEATURE_AUDIT.md against the end-of-day state. New findings: the evaluation reports EVALUATION.md cites live only in the git-ignored `reports/` folder, and the runs behind them are gone from the database; the model has not yet run on the plain-English log wording; ANALYTICS.md was still a Day 1 outline naming a script that doesn't exist. Fixed the doc items: ANALYTICS.md has its status, the right command and the figures from the recorded runs; the two empty D1.1 research rows are answered; "three models" is two; the cold-start note no longer says it would wipe recorded runs; the status-audit file name is corrected. No code changed.
+
+### 2026-11-29: Plain-English log and error messages
+
+Every message the generator writes now reads as a sentence a person can follow, with the error code kept as it was, e.g. `The payment provider did not respond within 5014 ms` and `Out of memory: the container was killed (OOMKilled, memory limit 1Gi)`. The error-code meanings in `taxonomy.py` and the knowledge-base lines that quote messages were updated to match, and DATA_DICTIONARY.md now lists an example line for every code. Only the `message` field changed: timestamps, codes, trace IDs, labels and the dev/test split are identical. Data regenerated, image rebuilt, database re-seeded (this cleared 3 old analysis runs and 10 cached model answers). Dev retrieval is unchanged (Recall@5 0.94, MRR 1.00), the no-LLM baseline gives the same answers, and the unknown cases moved further below τ. New `tests/unit/test_log_wording.py`; 595 tests pass. The frozen test run used the old wording; no model calls were made.
+
+### 2026-11-29: Sequential runs are closed
+
+`run_sequential` (retrieval check, injection test, `scripts/try_agents.py`) now ends its run `completed`, or `failed` with the reason if an agent raises; the failing step is recorded as `error`. Before, those rows stayed `running` and the API's startup sweep later failed them (25 on the last restart). Two new integration tests; 589 tests pass, and a full run of the suite leaves no run in `running`. The API doesn't use this runner, so it needed no restart.
+
+### 2026-11-29: API and UI restarted on the new image
+
+`docker compose up -d api ui`: both containers recreated from the image built after the code audit; `/health` returns `{"status":"ok","db":true,"llm":true}`, the UI answers, and API logs are JSON lines. On startup the orphan sweep failed 25 runs left `running`: 15 from the retrieval check and 10 from the injection test, all from `run_sequential`, which never closes its runs. No evaluation result was touched (142 finished eval runs intact). Recorded in FEATURE_AUDIT.md as item 12; not fixed yet.
+
+### 2026-11-29: Feature audit
+
+[FEATURE_AUDIT.md](FEATURE_AUDIT.md): every major feature with its state and what is open, a ranked list of what is wrong, and the remaining tasks with who does them. The two items that matter most before a demo: commit the working tree, and restart the API and UI so they run today's code. Also recorded the Docker test run after the code audit: 583 pass, 4 skip (git-history checks need a checkout).
+
+### 2026-11-29: Code audit and clean-up
+
+A pass over every module for dead code, logic that broke a rule, missing docstrings and anything that read as machine-written. No change to any answer: the medium and small datasets regenerate byte-identical, the dev no-LLM baseline gives the same categories, origins, statuses and confidence, and dev retrieval is unchanged (Recall@5 0.94, MRR 1.00).
+
+**Fixed**
+- Tool calls raised a bare `RuntimeError` and a non-domain `ToolNotAllowed`; they now raise `ToolError` (RULES 22). The registry's docstring still described the tool round that moved out of it.
+- The log tools hard-coded the 120-minute latency baseline while `BASELINE_LOOKBACK_MIN` sat unused in config; they read the setting now.
+- Nothing configured logging, so RULES 23 (JSON lines with the run ID) wasn't met; the API now logs that way at `LOG_LEVEL`.
+- Error correlation labelled a FATAL span without an error code as "latency"; it is "error" now. Its `run()` took an incident it never used.
+- The retriever's loop variable shadowed its own `codes` parameter (worked only because of the order of statements).
+- `seed.py` built its `COPY` statement with an f-string; it is a constant now (RULES 7).
+- `/health` checked the database by counting model requests; it pings it.
+- Four missing type annotations (RULES 19).
+
+**Removed** (nothing used them): four settings, a report field that always repeated the origin, three methods used only by tests, a duplicated citation regex, a duplicated placeholder pattern, an unused generator argument, two stale `noqa` markers.
+
+**Documented**: every module, class and function in `src/` and `scripts/` and every test helper has a one-line docstring saying what goes in, what comes out and any side effect. The schemas sent to Gemini get comments instead, so the prompts stay byte-for-byte the same.
+
+**Checked**: 587 tests pass, including new ones for JSON logging and the tool exceptions; Ruff clean, including the stricter unused-`noqa` check.
+
+### 2026-11-29: Run limits, repair checks, routing and ambiguity review
+
+Code gaps from the status audit (`reports/RCA_POC_Status_and_Gap_Audit-1.html`), fixed after the frozen test run. No change to any category, origin or confidence: the dev no-LLM baseline gives the same answers as before.
+
+**Gateway and budgets**
+- The JSON repair prompt is now masked and quarantined (it repeats the model's own answer) and checked for size, the run's token budget and the daily quota. Before, it skipped all four.
+- A call that fails after reaching the model is charged to the run: a failed repair used to leave 2 calls uncounted. Retries and the fallback model count once.
+- The token budget is checked before sending (input estimate + output allowance), not only between nodes.
+- The rate limiter no longer waits past the run deadline.
+
+**Routing and review**
+- Specialists start only on their documented triggers; a model suggestion is noted in the reason. The cascade fallback rule checks failure order along dependencies.
+- New review trigger, competing evidence: a second change before onset, or errors outside the origin's failure chain. On the recorded runs it flags 4 of 6 ambiguous incidents and nothing else (TC-06 partly passing).
+
+**Evaluation report**
+- Schema validity per logical request, the unsupported-claim rate, and a calibration table. For the test run: 98/98 valid first try, 0.00 unsupported claims over 22 checked reports, confidence 0.50 on the 4 abstentions and 0.95 on the 21 named causes, all right.
+
+**Tests**
+- New `unit/test_routing.py` (17 tests; TEST_PLAN referred to a routing test file that didn't exist) and `unit/test_budget_limits.py`; 11 more gateway and rate-limiter tests. TEST_PLAN's TC-10–12 file references corrected. 579 tests pass with the Docker database; Ruff clean.
+
+**Checked live afterwards** (dev split, cache off, 61 requests): 11/11 top-1, 15/15 origin, both ambiguous incidents sent to review, p95 10.2 s (TC-25 passes as written), no repairs, no fallback.
+
+**Also on 2026-11-29**
+- The docs now say the full system did not beat the no-LLM baseline (spec §8.2): top-1 tied at 17/17, automatic fix coverage 0.57 against 0.83. TASK.md had said every accuracy target was met.
+- The demo's cascading example is INC-2058 (an external provider with no logs of its own); INC-2253 is labelled known, not cascading.
+- The two ambiguous incidents nothing flags (INC-2470, INC-2825) are a pilot item in TASK.md.
+
+**Not done**
+- Nothing committed; the second test run waits for that.
 
 ### 2026-11-29: Day 4 (evaluation, security, docs)
 

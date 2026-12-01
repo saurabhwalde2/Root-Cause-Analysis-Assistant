@@ -15,7 +15,7 @@ This package is the only code that reads the eval schema, and it does so as rca_
 import argparse
 import math
 import shutil
-import subprocess  # noqa: S404 - only to read the git commit for the report
+import subprocess  # only to read the git commit for the report
 import sys
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -39,6 +39,7 @@ REVIEWER = "rca-eval"
 
 
 def main(argv: list[str] | None = None) -> None:
+    """Entry point for `rca-eval`: run a split, score it, store and write the report."""
     parser = argparse.ArgumentParser(prog="rca-eval", description=__doc__.split("\n")[0])
     parser.add_argument("--split", choices=("dev", "test"), required=True)
     parser.add_argument("--limit", type=int, default=0, help="only the first N incidents")
@@ -67,7 +68,7 @@ def main(argv: list[str] | None = None) -> None:
 
     outcome = _run_all(settings, incidents, labels, use_llm, args.judge if use_llm else 0)
     results = outcome.results
-    sent, first_try, repaired = _llm_call_stats(settings, [result.run_id for result in results])
+    stats = _llm_call_stats(settings, [result.run_id for result in results])
     meta = EvalMeta(
         eval_run_id=eval_run_id,
         split=args.split,
@@ -78,9 +79,10 @@ def main(argv: list[str] | None = None) -> None:
         if use_llm
         else "none",
         settings=_settings_snapshot(settings),
-        llm_calls_sent=sent,
-        valid_first_try=first_try,
-        repaired=repaired,
+        llm_calls_sent=stats.sent,
+        llm_requests=stats.answered,
+        valid_first_try=stats.first_try,
+        repaired=stats.repaired,
         stopped_early=outcome.stopped,
         judge=summarise(outcome.judge_scores) if args.judge and use_llm else {},
     )
@@ -93,6 +95,8 @@ def main(argv: list[str] | None = None) -> None:
 # --------------------------------------------------------------------------- running
 @dataclass
 class _Outcome:
+    """Results so far, why the run stopped early if it did, and judge scores."""
+
     results: list[IncidentResult] = field(default_factory=list)
     stopped: str | None = None
     judge_scores: list[JudgeScore] = field(default_factory=list)
@@ -136,7 +140,7 @@ def _run_all(
                     outcome.judge_scores = _judge_sample(
                         deps.gateway, service, outcome.results, labels, judge_count
                     )
-                except Exception as exc:  # noqa: BLE001 - optional extra; keep the results
+                except Exception as exc:  # the judge is optional: keep the results
                     print(f"  judge skipped: {type(exc).__name__}: {exc}")
         finally:
             service.shutdown()
@@ -165,10 +169,12 @@ def _judge_sample(
 
 
 def _requests_left(service: RCAService) -> int:
+    """Model requests left today on the model with the fewest left."""
     return min(service.quota()["left"].values(), default=0)
 
 
 def _auto_approval() -> HumanReview:
+    """The review the harness records so paused runs can finish."""
     return HumanReview(
         decision="approved",
         reviewer=REVIEWER,
@@ -198,6 +204,7 @@ def _load_split(settings: Settings, split: str) -> tuple[dict[str, dict], list[d
 
 
 def _store_results(settings: Settings, eval_run_id: str, results: list[IncidentResult]) -> None:
+    """Insert one eval.results row per incident."""
     rows = [
         (
             eval_run_id,
@@ -227,18 +234,34 @@ def _store_results(settings: Settings, eval_run_id: str, results: list[IncidentR
         )
 
 
-def _llm_call_stats(settings: Settings, run_ids: list[str]) -> tuple[int, int, int]:
-    """Requests sent to the model in these runs: (all, valid first try, valid after repair)."""
+@dataclass
+class _CallStats:
+    """Schema outcomes of a set of runs, counted per logical request."""
+
+    sent: int = 0  # every request that reached the model, failed attempts and repairs included
+    answered: int = 0  # logical requests (not repairs) whose answer was checked against the schema
+    first_try: int = 0  # of those, valid on the first answer
+    repaired: int = 0  # repairs that produced a valid answer (at most one per logical request)
+
+
+def _llm_call_stats(settings: Settings, run_ids: list[str]) -> _CallStats:
+    """Schema outcomes per logical request in these runs, and the physical request count.
+
+    A repaired request leaves two rows: the first answer (invalid) and the repair (task ending in
+    ".repair"). Counting per row would count the repair as a valid first try.
+    """
     if not run_ids:
-        return 0, 0, 0
+        return _CallStats()
     with connect(settings, "eval") as conn:
         row = conn.execute(
-            "SELECT count(*), count(*) FILTER (WHERE valid_first_try), "
-            "count(*) FILTER (WHERE repaired AND error IS NULL) FROM app.llm_calls "
-            "WHERE run_id = ANY(%s::uuid[]) AND NOT cached AND valid_first_try IS NOT NULL",
+            "SELECT count(*),"
+            " count(*) FILTER (WHERE valid_first_try IS NOT NULL AND right(task, 7) <> '.repair'),"
+            " count(*) FILTER (WHERE valid_first_try AND right(task, 7) <> '.repair'),"
+            " count(*) FILTER (WHERE valid_first_try AND right(task, 7) = '.repair')"
+            " FROM app.llm_calls WHERE run_id = ANY(%s::uuid[]) AND NOT cached",
             (run_ids,),
         ).fetchone()
-    return row[0], row[1], row[2]
+    return _CallStats(*row)
 
 
 def _guard_test_run(settings: Settings, commit: str, allow_rerun: bool) -> None:
@@ -256,6 +279,7 @@ def _guard_test_run(settings: Settings, commit: str, allow_rerun: bool) -> None:
 
 # --------------------------------------------------------------------------- report details
 def _settings_snapshot(settings: Settings) -> dict[str, object]:
+    """The settings that shape the result, printed in the report."""
     return {
         "tau": settings.rag_relevance_threshold,
         "rrf_k": settings.rrf_k,
@@ -277,7 +301,7 @@ def _commit() -> str:
         head = subprocess.run(  # noqa: S603 - fixed arguments, no user input
             [git, "rev-parse", "--short", "HEAD"], capture_output=True, text=True, check=True
         ).stdout.strip()
-        dirty = subprocess.run(  # noqa: S603 - fixed arguments, no user input
+        dirty = subprocess.run(  # noqa: S603 - fixed arguments
             [git, "status", "--porcelain", "--untracked-files=no"],
             capture_output=True,
             text=True,
@@ -289,6 +313,7 @@ def _commit() -> str:
 
 
 def _finite(value: float) -> float | None:
+    """The value, or None for NaN (stored as NULL)."""
     return None if math.isnan(value) else value  # NaN is stored as NULL
 
 

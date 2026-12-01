@@ -9,6 +9,8 @@ from rca.taxonomy import ServiceId
 
 
 class KbHit(BaseModel):
+    """One retrieved chunk with its document's metadata and scores."""
+
     chunk_id: str
     doc_id: str
     doc_type: str
@@ -22,10 +24,13 @@ class KbHit(BaseModel):
 
     @property
     def ref_id(self) -> str:
+        """The citation form, e.g. `kb:KI-007#c2`."""
         return f"kb:{self.chunk_id}"
 
 
 class KnowledgeResult(BaseModel):
+    """What knowledge search returned and whether it is relevant."""
+
     query_text: str
     query_codes: list[str]
     hits: list[KbHit] = Field(default_factory=list, max_length=10)
@@ -43,6 +48,7 @@ class KnowledgeResult(BaseModel):
         return [*self.hits, self.resolution] if self.resolution else list(self.hits)
 
     def evidence(self) -> list[Evidence]:
+        """The search hits as evidence items for the report."""
         return [
             Evidence(
                 ref_id=hit.ref_id, kind="kb", snippet=hit.content[:400], score=round(hit.rrf, 4)
@@ -52,6 +58,8 @@ class KnowledgeResult(BaseModel):
 
 
 class ChangeCandidate(BaseModel):
+    """A change before the first error, and how relevant it looks."""
+
     change_id: str
     service: ServiceId
     change_type: str
@@ -62,9 +70,12 @@ class ChangeCandidate(BaseModel):
 
     @property
     def ref_id(self) -> str:
+        """The citation form, e.g. `chg:CHG-311`."""
         return f"chg:{self.change_id}"
 
 
 class ChangeReport(BaseModel):
+    """Changes before the first error, most relevant first."""
+
     candidates: list[ChangeCandidate] = Field(default_factory=list, max_length=5)
     top: ChangeCandidate | None = None

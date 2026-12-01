@@ -14,6 +14,7 @@ from rca.services.deps import build_deps
 
 
 def main() -> None:
+    """Run the four core agents on incidents and print what each produced."""
     parser = argparse.ArgumentParser()
     parser.add_argument("incidents", nargs="*", help="incident IDs (default: all)")
     parser.add_argument("--first", type=int, default=0, help="only the first N incidents")
@@ -33,6 +34,7 @@ def main() -> None:
 
 
 def _print_result(row: dict, result: SequentialResult) -> None:
+    """Print one incident's clusters, origin, top hits and report."""
     correlation, knowledge, report = result.correlation, result.knowledge, result.report
     clusters = [
         (cluster.service.value, cluster.error_code, cluster.count)

@@ -9,12 +9,20 @@ from rca.taxonomy import RootCauseCategory, ServiceId
 
 
 class FixStep(BaseModel):
+    """One suggested fix step: what to do, where, how, how to check it; never run by us."""
+
     order: int
     action: str = Field(max_length=300)
     risk: Literal["low", "medium", "high"]
+    where: str | None = Field(default=None, max_length=200)  # service, setting or system
+    how: str | None = Field(default=None, max_length=400)
+    check: str | None = Field(default=None, max_length=300)  # how to tell it worked
+    source_ref: str | None = None  # the kb: chunk the step comes from, if any
 
 
 class RootCauseReport(BaseModel):
+    """The report the engineer reviews."""
+
     root_cause_category: RootCauseCategory
     origin_service: ServiceId | None
     summary: str = Field(max_length=600)

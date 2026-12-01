@@ -22,6 +22,8 @@ from rca.services.deps import Deps, build_deps
 
 @dataclass
 class IncidentCheck:
+    """One incident's retrieval scores and baseline answer."""
+
     incident_id: str
     difficulty: str
     true_category: str
@@ -33,10 +35,12 @@ class IncidentCheck:
 
     @property
     def category_correct(self) -> bool:
+        """True if the baseline named the labelled category."""
         return self.baseline_category == self.true_category
 
 
 def main() -> None:
+    """Entry point: retrieval and baseline numbers for one split, no model calls."""
     parser = argparse.ArgumentParser()
     parser.add_argument("--split", choices=("dev", "test"), default="dev")
     split = parser.parse_args().split
@@ -63,6 +67,7 @@ def main() -> None:
 
 
 def _check(deps: Deps, incident: dict, label: dict) -> IncidentCheck:
+    """Run the sequential agents without the model on one incident and score them."""
     result = run_sequential(deps, incident, run_mode="eval")
     retrieved_docs = [hit.doc_id for hit in result.knowledge.hits]
     found_origin = result.correlation.origin_service
@@ -79,6 +84,7 @@ def _check(deps: Deps, incident: dict, label: dict) -> IncidentCheck:
 
 
 def _print_report(split: str, checks: list[IncidentCheck]) -> None:
+    """Print one line per incident and the totals."""
     header = f"{'incident':10} {'difficulty':10} {'truth':22} {'baseline':22} origin  R@5   RR"
     print(header + "    cos")
     for check in checks:

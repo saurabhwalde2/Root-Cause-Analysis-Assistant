@@ -22,11 +22,12 @@ from rca.schemas.tools import (
 )
 from rca.taxonomy import is_benign
 
-BASELINE_LOOKBACK = timedelta(minutes=120)  # "normal" latency is measured before the window
 MESSAGE_LIMIT = 300  # characters of a log message passed on to agents and prompts
 
 
 class LogLine(BaseModel):
+    """One log line as the agents see it (message already masked and shortened)."""
+
     log_id: int
     ts: datetime
     service: str
@@ -39,6 +40,8 @@ class LogLine(BaseModel):
 
 
 class ClusterRow(BaseModel):
+    """Lines sharing (service, level, error code) in a window, with samples."""
+
     service: str
     level: str
     error_code: str | None
@@ -51,12 +54,16 @@ class ClusterRow(BaseModel):
 
 
 class LatencyRow(BaseModel):
+    """A service's p95 latency before the window and inside it."""
+
     service: str
     baseline_p95_ms: int
     window_p95_ms: int
 
 
 class ErrorSummary(BaseModel):
+    """Line counts, error clusters and latency per service for one window."""
+
     total_events: int
     error_events: int
     clusters: list[ClusterRow]
@@ -64,6 +71,8 @@ class ErrorSummary(BaseModel):
 
 
 class FailingSpan(BaseModel):
+    """A traced span that errored or ran unusually slowly, with its service's baseline p95."""
+
     log_id: int
     ts: datetime
     service: str
@@ -76,12 +85,19 @@ class FailingSpan(BaseModel):
 
 
 class FailingSpans(BaseModel):
+    """Failing spans in a window, plus failure signals that carry no trace ID."""
+
     spans: list[FailingSpan]
     untraced_signals: dict[str, int]  # service -> error/fatal/coded-warning lines without a trace
 
 
-def get_error_summary(args: ErrorSummaryArgs, conn: psycopg.Connection) -> ErrorSummary:
-    """Cluster WARN/ERROR/FATAL lines by (service, level, error code), plus latency shifts."""
+def get_error_summary(
+    args: ErrorSummaryArgs, conn: psycopg.Connection, *, baseline_min: int
+) -> ErrorSummary:
+    """Cluster WARN/ERROR/FATAL lines by (service, level, error code), plus latency shifts.
+
+    A service's normal latency is its p95 over the `baseline_min` minutes before the window.
+    """
     total_events, error_events = conn.execute(
         "SELECT count(*), count(*) FILTER (WHERE level IN ('ERROR', 'FATAL')) "
         "FROM app.log_events WHERE ts BETWEEN %s AND %s",
@@ -124,7 +140,7 @@ def get_error_summary(args: ErrorSummaryArgs, conn: psycopg.Connection) -> Error
             {
                 "start": args.start,
                 "end": args.end,
-                "baseline_start": args.start - BASELINE_LOOKBACK,
+                "baseline_start": args.start - timedelta(minutes=baseline_min),
             },
         ).fetchall()
 
@@ -134,7 +150,7 @@ def get_error_summary(args: ErrorSummaryArgs, conn: psycopg.Connection) -> Error
 
 
 def query_logs(args: QueryLogsArgs, conn: psycopg.Connection) -> list[LogLine]:
-    """Raw lines for one service in a window (at most 200)."""
+    """Raw lines for one service in a window, oldest first (at most `args.limit`, max 200)."""
     with conn.cursor(row_factory=class_row(LogLine)) as cursor:
         return cursor.execute(
             """
@@ -173,17 +189,18 @@ def get_trace(args: TraceArgs, conn: psycopg.Connection) -> list[LogLine]:
 
 
 def get_failing_spans(
-    args: FailingSpansArgs, conn: psycopg.Connection, latency_k: float = 3.0
+    args: FailingSpansArgs, conn: psycopg.Connection, *, latency_k: float, baseline_min: int
 ) -> FailingSpans:
     """Spans that errored, or ran at least `latency_k` x their service's baseline p95.
 
-    Slow spans must also take at least 100 ms, so tiny services (redis at ~4 ms) don't turn
-    ordinary jitter into "anomalies". Benign error codes are left out.
+    The baseline is the service's p95 over the `baseline_min` minutes before the window. Slow
+    spans must also take at least 100 ms, so tiny services (redis at ~4 ms) don't turn ordinary
+    jitter into "anomalies". Benign error codes are left out.
     """
     params = {
         "start": args.start,
         "end": args.end,
-        "baseline_start": args.start - BASELINE_LOOKBACK,
+        "baseline_start": args.start - timedelta(minutes=baseline_min),
         "k": latency_k,
     }
     with conn.cursor(row_factory=class_row(FailingSpan)) as cursor:

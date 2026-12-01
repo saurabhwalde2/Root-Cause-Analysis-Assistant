@@ -4,6 +4,8 @@ The judge sees the expected answer (category, origin, key fix actions), the fina
 the evidence the run retrieved, and scores correctness and groundedness from 1 to 5 using the
 rubric in llm/prompts/judge.md. Scores are an opinion of a model, not ground truth: the report
 says so, and EVALUATION.md records a hand check of five of them.
+
+JudgeLLM is described in a comment: a docstring would go into the schema sent to the model.
 """
 
 import time
@@ -22,6 +24,7 @@ JUDGE_TIMEOUT_S = 90
 MAX_EVIDENCE = 5
 
 
+# The judge's scores and reasons for one report.
 class JudgeLLM(BaseModel):
     correctness: int
     groundedness: int
@@ -30,6 +33,8 @@ class JudgeLLM(BaseModel):
 
 @dataclass
 class JudgeScore:
+    """One judged report: scores out of 5 and the judge's reason."""
+
     incident_id: str
     correctness: int
     groundedness: int

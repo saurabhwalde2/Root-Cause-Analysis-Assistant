@@ -15,6 +15,8 @@ class ConfigError(RuntimeError):
 
 
 class Settings(BaseSettings):
+    """Every setting the application reads; secrets are SecretStr and read through require()."""
+
     model_config = SettingsConfigDict(
         env_file=("config/rca.env", ".env"),
         env_file_encoding="utf-8",
@@ -47,8 +49,8 @@ class Settings(BaseSettings):
 
     # --- run control ---
     run_deadline_s: int = 180
+    run_orphan_grace_s: int = 60  # a run still 'running' this long past its deadline is dead
     review_confidence: float = 0.6
-    correlation_narrative: bool = False
 
     # --- incident window ---
     window_before_min: int = 30
@@ -79,7 +81,6 @@ class Settings(BaseSettings):
 
     # --- tools ---
     tool_max_calls_per_turn: int = 3
-    query_logs_max_rows: int = 200
 
     # --- database ---
     postgres_db: str = "rca"
@@ -88,9 +89,7 @@ class Settings(BaseSettings):
     db_port: int = 5433
     db_wait_s: float = 5.0  # longest wait for a pooled connection before PoolTimeout (503)
 
-    # --- privacy / app ---
-    trace_retention_days: int = 30
-    api_base_url: str = "http://127.0.0.1:8000"
+    # --- app ---
     log_level: str = "INFO"
 
     def require(self, name: str) -> str:

@@ -27,9 +27,9 @@ from rca.rag.embedder import make_embedder
 from rca.rag.ingest import ingest_kb
 from rca.schemas.records import ChangeEvent, GroundTruth, Incident
 
-LOG_COLUMNS = (
-    "ts, service_id, host, level, error_code, message, correlation_id, span_id, "
-    "http_status, latency_ms, attrs, dataset_tag"
+COPY_LOGS = (
+    "COPY app.log_events (ts, service_id, host, level, error_code, message, correlation_id, "
+    "span_id, http_status, latency_ms, attrs, dataset_tag) FROM STDIN"
 )
 
 
@@ -84,6 +84,7 @@ def _records[RecordT: BaseModel](path: Path, model: type[RecordT]) -> Iterator[R
 
 
 def _load_services(conn: psycopg.Connection, path: Path) -> None:
+    """Insert the service catalogue."""
     for line in _lines(path):
         service = json.loads(line)
         conn.execute(
@@ -98,9 +99,7 @@ def _load_logs(conn: psycopg.Connection, path: Path, secret: bytes, masked: Coun
     count = 0
     with (
         conn.cursor() as cursor,
-        cursor.copy(
-            f"COPY app.log_events ({LOG_COLUMNS}) FROM STDIN"  # noqa: S608 (constant column list)
-        ) as copy,
+        cursor.copy(COPY_LOGS) as copy,
     ):
         for line in _lines(path):
             event = json.loads(line)
@@ -128,6 +127,7 @@ def _load_logs(conn: psycopg.Connection, path: Path, secret: bytes, masked: Coun
 
 
 def _load_changes(conn: psycopg.Connection, path: Path, secret: bytes, masked: Counter[str]) -> int:
+    """Insert change events with masked details; return how many."""
     count = 0
     for change in _records(path, ChangeEvent):
         details, detail_counts = mask_json(change.details, secret)
@@ -151,6 +151,7 @@ def _load_changes(conn: psycopg.Connection, path: Path, secret: bytes, masked: C
 def _load_incidents(
     conn: psycopg.Connection, path: Path, secret: bytes, masked: Counter[str]
 ) -> int:
+    """Insert tickets with masked title and symptom; return how many."""
     count = 0
     for incident in _records(path, Incident):
         title, title_counts = mask_text(incident.title, secret)
@@ -173,6 +174,7 @@ def _load_incidents(
 
 
 def _load_ground_truth(conn: psycopg.Connection, path: Path) -> int:
+    """Insert the labels into eval.ground_truth; return how many."""
     count = 0
     for label in _records(path, GroundTruth):
         conn.execute(
@@ -198,6 +200,7 @@ def _load_ground_truth(conn: psycopg.Connection, path: Path) -> int:
 
 
 def _ingest_knowledge_base(settings: Settings, kb_dir: Path, secret: bytes):
+    """Chunk, embed and load the KB Markdown as rca_owner."""
     with connect(settings, "owner") as conn:
         return ingest_kb(
             conn,

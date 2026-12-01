@@ -11,7 +11,7 @@ docker compose ps                      # api healthy, ports on 127.0.0.1 only
 ```
 
 - Open http://127.0.0.1:8501. The sidebar should say "API ok · LLM on" and show the requests left today.
-- Run INC-2253 and INC-2736 once each, so their answers are cached and the live demo is instant even if the network is slow. Leave both runs open in other tabs as a fallback.
+- Run INC-2058 and INC-2736 once each, so their answers are cached and the live demo is instant even if the network is slow. Leave both runs open in other tabs as a fallback.
 - Have EVALUATION.md and ARCHITECTURE.md open in the editor.
 - If the quota is low or the network is down: the backup recording is `docs/demo_recording.mp4` (record it after the rehearsal).
 
@@ -27,13 +27,13 @@ The first hour of an incident goes on reading logs across services, working out 
 - Solution writes the report; the verifier checks every citation and that the category is backed by a retrieved document.
 - Bounded: at most 5 model calls a run, a 180 s deadline, and the assistant never runs a fix.
 
-## 3. A cascading incident, live (2.5 minutes): INC-2253
+## 3. A cascading incident, live (2.5 minutes): INC-2058
 
-- Pick **INC-2253 · SEV2** in the sidebar and press Analyze. The agent trace fills in step by step.
-- Point out: root cause **DB_POOL_EXHAUSTION**, origin **payment-service** (not the gateway, which logged the most errors).
-- Open **Agent trace**: "why it ran" shows which specialists were triggered and why.
-- Open **Evidence**: the cited log lines (masked: no emails or card numbers) and the known issue KI-007 the answer comes from.
-- Fix steps carry a risk label and the note "the assistant never runs them". Approve the report.
+- Pick **INC-2058** in the sidebar and press **Analyze incident**. Each agent is listed as it finishes.
+- Point out the verdict: **An outside provider is too slow** (THIRD_PARTY_TIMEOUT), started in **ext-payment-provider**. The gateway logged the most errors and the provider logged none at all: the assistant follows payment-service's PAY-5041 timeouts to the dependency they blame.
+- Open **How it was found**: one panel per agent. The correlation analyst followed the failing requests to the provider; the cascade analyser shows the chain ext-payment-provider → payment-service → order-service → api-gateway, and says why it ran.
+- Open **Evidence**: the log lines where each service first failed (masked: no emails or card numbers) and the known issue KI-008 the answer comes from, named by title and section. The alternatives (in the last live run, an upstream rate limit) are listed and ruled out.
+- Back in **What to do**: each fix step says where, how and how to check it worked, and which document it came from ("From: Known issue KI-008 …, Resolution section"). The assistant never runs them. Approve the report in **Review**.
 
 ## 4. An unknown incident (1.5 minutes): INC-2736
 
@@ -58,6 +58,7 @@ Remove-Item Env:GEMINI_API_KEY; docker compose up -d api
 
 - The test split (25 incidents, run once with a frozen configuration) and the no-LLM baseline side by side, per difficulty.
 - Say plainly: synthetic data, n = 25, one model. These numbers are an upper bound for real logs.
+- Say it before anyone asks: the no-model baseline gets the same categories and origins on this data and scores better on automatic fix coverage (0.83 against 0.57). What the model adds is calibration (8 of 25 reports sent to review, against all 25) and readable reasoning. The fix-step cause was found and fixed afterwards, checked on dev.
 
 ## 7. Next steps (0.5 minute): docs/manager_summary.md
 

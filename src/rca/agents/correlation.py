@@ -21,29 +21,33 @@ from typing import NamedTuple
 
 from rca.agents.context import AgentContext
 from rca.schemas.findings import CorrelationReport, Hypothesis, LogFindings, TimelineEntry
-from rca.schemas.incident import IncidentInput
 from rca.taxonomy import (
     SERVICES,
     RootCauseCategory,
     ServiceId,
     blamed_dependency,
+    dependencies_of,
     dependency_depth,
+    is_benign,
     parse_service,
 )
 from rca.tools.log_tools import FailingSpan, FailingSpans
 
 AGENT = "error_correlation"
-# "call to inventory-service timed out", "upstream payment-service returned an error"
+# Matches the service named in caller messages such as "call to inventory-service timed out".
 _BLAME_IN_MESSAGE = re.compile(r"(?:call to|upstream|downstream call to)\s+([a-z][a-z-]+)")
 MAX_BLAME_HOPS = 3
 
 
 class TimedSpan(NamedTuple):
+    """A failing span with the moment it counts as failed (see `_failure_time`)."""
+
     failed_at: datetime
     span: FailingSpan
 
 
-def run(incident: IncidentInput, findings: LogFindings, ctx: AgentContext) -> CorrelationReport:
+def run(findings: LogFindings, ctx: AgentContext) -> CorrelationReport:
+    """Find the origin service, the failure pattern and the timeline for the findings' window."""
     failing: FailingSpans = ctx.tools.call(
         AGENT,
         "get_failing_spans",
@@ -135,12 +139,16 @@ def _follow_blame(
 
 
 def _pattern(
-    first_failure_counts: Counter,
+    first_failure_counts: Counter[str],
     first_failures: list[FailingSpan],
     origin: ServiceId,
     total: int,
 ) -> str:
-    """single, cascading, multiple_independent or unclear."""
+    """Label the failure: single, cascading, multiple_independent or unclear.
+
+    Two origins count as independent when the runner-up starts a quarter of the failing
+    requests and neither service depends on the other.
+    """
     top_share = first_failure_counts.most_common(1)[0][1] / total
     if len(first_failure_counts) > 1:
         runner_up, runner_up_count = first_failure_counts.most_common(2)[1]
@@ -155,21 +163,9 @@ def _pattern(
     return "single"
 
 
-def _downstream_of(service: ServiceId) -> set[ServiceId]:
-    """Every service `service` depends on, directly or indirectly."""
-    found: set[ServiceId] = set()
-    to_visit = list(SERVICES[service].depends_on)
-    while to_visit:
-        dependency = to_visit.pop()
-        if dependency not in found:
-            found.add(dependency)
-            to_visit.extend(SERVICES[dependency].depends_on)
-    return found
-
-
-def _related(a: ServiceId, b: ServiceId) -> bool:
+def _related(service: ServiceId, other: ServiceId) -> bool:
     """True if one service depends (directly or indirectly) on the other."""
-    return a in _downstream_of(b) or b in _downstream_of(a)
+    return service in dependencies_of(other) or other in dependencies_of(service)
 
 
 def _timeline(spans_by_trace: dict[str, list[TimedSpan]]) -> list[TimelineEntry]:
@@ -183,10 +179,8 @@ def _timeline(spans_by_trace: dict[str, list[TimedSpan]]) -> list[TimelineEntry]
     entries = []
     for timed in sorted(first_by_service.values(), key=lambda timed: timed.failed_at):
         span = timed.span
-        if span.error_code:
-            signal = span.error_code
-        else:
-            signal = "latency" if span.level != "ERROR" else "error"
+        failed_loudly = span.level in ("ERROR", "FATAL")
+        signal = span.error_code or ("error" if failed_loudly else "latency")
         entries.append(
             TimelineEntry(
                 ts=timed.failed_at,
@@ -199,7 +193,7 @@ def _timeline(spans_by_trace: dict[str, list[TimedSpan]]) -> list[TimelineEntry]
 
 
 def _hypotheses(
-    first_failure_counts: Counter,
+    first_failure_counts: Counter[str],
     first_failures: list[FailingSpan],
     origin: ServiceId,
     loudest_first: str,
@@ -253,19 +247,28 @@ def _recent_changes(
 
 
 def _without_traces(findings: LogFindings) -> CorrelationReport:
-    """No failing requests (e.g. consumer lag): the loudest non-benign cluster is the origin."""
-    if not findings.clusters:
+    """No failing requests (e.g. consumer lag): the loudest coded, non-benign cluster is the origin.
+
+    Warnings without a code (a retry that succeeded, a disk-usage note) are not a fault on their
+    own, so a quiet window names no origin rather than the chattiest service.
+    """
+    problems = [
+        cluster
+        for cluster in findings.clusters
+        if cluster.error_code and not is_benign(cluster.error_code)
+    ]
+    if not problems:
         return CorrelationReport(
             origin_service=None, origin_share=0.0, pattern="unclear", first_error_at=None
         )
-    volume_by_service: Counter = Counter()
-    for cluster in findings.clusters:
+    volume_by_service: Counter[ServiceId] = Counter()
+    for cluster in problems:
         volume_by_service[cluster.service] += cluster.count
     origin = volume_by_service.most_common(1)[0][0]
-    origin_clusters = [cluster for cluster in findings.clusters if cluster.service == origin]
+    origin_clusters = [cluster for cluster in problems if cluster.service == origin]
     first_seen = min(cluster.first_seen for cluster in origin_clusters)
     cluster = origin_clusters[0]
-    signal = cluster.error_code or "warning"
+    signal = cluster.error_code
     reference = f"log:{cluster.sample_log_ids[0]}"
     return CorrelationReport(
         origin_service=origin,
@@ -276,8 +279,7 @@ def _without_traces(findings: LogFindings) -> CorrelationReport:
         hypotheses=[
             Hypothesis(
                 statement=(
-                    f"{origin.value} shows {cluster.error_code or 'warnings'} "
-                    "with no failing user requests"
+                    f"{origin.value} shows {cluster.error_code} with no failing user requests"
                 ),
                 category=RootCauseCategory.UNKNOWN,
                 origin_service=origin,

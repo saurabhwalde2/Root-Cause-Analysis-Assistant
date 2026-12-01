@@ -7,27 +7,31 @@ search is fast) and fails any run left "running" by a previous process.
 """
 
 import logging
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 
 import psycopg
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from psycopg_pool import PoolTimeout
 
 from rca.api.routes import router
 from rca.config import get_settings
+from rca.log_format import configure_logging
 from rca.orchestration.graph import make_checkpointer
 from rca.services.deps import build_deps
 from rca.services.rca_service import Conflict, NotFound, RCAService
 
 log = logging.getLogger("rca.api")
 MAX_BODY_BYTES = 64 * 1024
+DRAIN_LIMIT_BYTES = 1024 * 1024  # bigger bodies are refused without being read
 
 
 def _default_service() -> tuple[RCAService, Callable[[], None]]:
+    """Build the real service and its shutdown function (tests pass their own factory)."""
     settings = get_settings()
+    configure_logging(settings.log_level)
     deps = build_deps(settings)
     pool, saver = make_checkpointer(settings)
     service = RCAService(deps, saver)
@@ -37,6 +41,7 @@ def _default_service() -> tuple[RCAService, Callable[[], None]]:
     service.sweep_orphans()
 
     def close() -> None:
+        """Stop the run workers and close every pool."""
         service.shutdown()
         pool.close()
         deps.close()
@@ -44,11 +49,18 @@ def _default_service() -> tuple[RCAService, Callable[[], None]]:
     return service, close
 
 
-def create_app(service_factory: Callable[[], tuple[RCAService, Callable[[], None]]] | None = None):
+def create_app(
+    service_factory: Callable[[], tuple[RCAService, Callable[[], None]]] | None = None,
+) -> FastAPI:
+    """The FastAPI app with its routes, body limit and error mapping.
+
+    `service_factory` builds the service at startup and returns it with a close function.
+    """
     factory = service_factory or _default_service
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        """Create the service on startup and close it on shutdown."""
         service, close = factory()
         app.state.service = service
         try:
@@ -59,9 +71,14 @@ def create_app(service_factory: Callable[[], tuple[RCAService, Callable[[], None
     app = FastAPI(title="RCA Assistant", version="0.1.0", lifespan=lifespan)
 
     @app.middleware("http")
-    async def limit_body(request: Request, call_next):
+    async def limit_body(
+        request: Request, call_next: Callable[[Request], Awaitable[Response]]
+    ) -> Response:
+        """Answer 413 to bodies over 64 KB, declared or chunked."""
         declared = request.headers.get("content-length")
         if declared and declared.isdigit() and int(declared) > MAX_BODY_BYTES:
+            if int(declared) <= DRAIN_LIMIT_BYTES:
+                await request.body()  # read it, or the socket is reset before the 413 arrives
             return JSONResponse({"error": "request body larger than 64 KB"}, status_code=413)
         if request.method in ("POST", "PUT", "PATCH"):
             body = await request.body()  # also covers chunked bodies with no length header
@@ -71,26 +88,31 @@ def create_app(service_factory: Callable[[], tuple[RCAService, Callable[[], None
 
     @app.exception_handler(RequestValidationError)
     async def invalid(_: Request, exc: RequestValidationError) -> JSONResponse:
+        """422 with the first validation errors, never the request body."""
         errors = [{"loc": error.get("loc"), "msg": error.get("msg")} for error in exc.errors()]
         body = {"error": "invalid request", "details": errors[:10]}
         return JSONResponse(body, status_code=422)
 
     @app.exception_handler(NotFound)
     async def not_found(_: Request, exc: NotFound) -> JSONResponse:
+        """404 for an unknown incident or run."""
         return JSONResponse({"error": str(exc)}, status_code=404)
 
     @app.exception_handler(Conflict)
     async def conflict(_: Request, exc: Conflict) -> JSONResponse:
+        """409 when the request clashes with the current state."""
         return JSONResponse({"error": str(exc)}, status_code=409)
 
     @app.exception_handler(psycopg.OperationalError)
     @app.exception_handler(PoolTimeout)
     async def db_down(_: Request, exc: Exception) -> JSONResponse:
+        """503 while the database is unreachable."""
         log.warning("database unavailable: %s", type(exc).__name__)
         return JSONResponse({"error": "database unavailable, try again shortly"}, status_code=503)
 
     @app.exception_handler(Exception)
-    async def unexpected(_: Request, exc: Exception) -> JSONResponse:
+    async def unexpected(_: Request, __: Exception) -> JSONResponse:
+        """500 without a stack trace in the response; the trace goes to the log."""
         log.exception("unhandled error")
         return JSONResponse({"error": "internal error"}, status_code=500)
 

@@ -3,6 +3,9 @@
 Gemini accepts only part of JSON Schema, so LLM-facing schemas use plain strings, numbers, enums
 and lists of small objects, with no bounds. Bounds are enforced when the agent copies the result
 into the full domain model.
+
+The LLM-facing models are described in comments, not docstrings: Pydantic would put a docstring
+into the JSON schema sent to the model, changing the prompt and every cache key.
 """
 
 from typing import Any, Generic, Literal, TypeVar
@@ -16,12 +19,16 @@ Tier = Literal["default", "quality"]
 
 
 class Usage(BaseModel):
+    """Tokens one call used."""
+
     tokens_in: int = 0
     tokens_out: int = 0
     tokens_thinking: int = 0
 
 
 class ToolRequest(BaseModel):
+    """A tool call the model asked for."""
+
     name: str
     args: dict[str, Any] = Field(default_factory=dict)
 
@@ -34,7 +41,9 @@ class ToolDecl(BaseModel):
     parameters: dict[str, Any]
 
 
-class LLMResult(BaseModel, Generic[T]):  # noqa: UP046 (pydantic generic model)
+class LLMResult(BaseModel, Generic[T]):  # noqa: UP046 - pydantic generic model
+    """A gateway answer: the validated data or tool requests, usage and flags."""
+
     data: T | None = None
     tool_requests: list[ToolRequest] = Field(default_factory=list)
     usage: Usage = Field(default_factory=Usage)
@@ -46,6 +55,7 @@ class LLMResult(BaseModel, Generic[T]):  # noqa: UP046 (pydantic generic model)
 
 
 # ----------------------------------------------------------------------------- flat schemas
+# Short notes on the logs, suspects, specialist hints.
 class LogObservationsLLM(BaseModel):
     observations: list[str]
     suspected_services: list[str]
@@ -58,11 +68,17 @@ class ToolPlanLLM(BaseModel):
     note: str
 
 
+# One fix step: what, where, how, how to check it, and its source (empty when unknown).
 class FixStepLLM(BaseModel):
     action: str
     risk: Literal["low", "medium", "high"]
+    where: str
+    how: str
+    check: str
+    source_ref: str
 
 
+# One alternative cause.
 class AlternativeLLM(BaseModel):
     category: str
     origin_service: str
@@ -71,6 +87,7 @@ class AlternativeLLM(BaseModel):
     score: float
 
 
+# The report as the model drafts it.
 class RootCauseDraftLLM(BaseModel):
     root_cause_category: str
     origin_service: str
@@ -84,10 +101,12 @@ class RootCauseDraftLLM(BaseModel):
     escalate_to: str
 
 
+# A rewritten search query.
 class QueryRewriteLLM(BaseModel):
     query: str
 
 
+# The verifier's unsupported claims and verdict.
 class GroundingLLM(BaseModel):
     unsupported_claims: list[str]
     verdict: Literal["supported", "partially", "unsupported"]

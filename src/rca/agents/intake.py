@@ -12,6 +12,7 @@ from rca.taxonomy import ServiceId, Severity
 
 
 def analysis_window(reported_at: datetime, settings: Settings) -> TimeWindow:
+    """The window around `reported_at` that the agents look at (from config)."""
     return TimeWindow(
         start=reported_at - timedelta(minutes=settings.window_before_min),
         end=reported_at + timedelta(minutes=settings.window_after_min),
@@ -19,6 +20,7 @@ def analysis_window(reported_at: datetime, settings: Settings) -> TimeWindow:
 
 
 def widen(window: TimeWindow, settings: Settings) -> TimeWindow:
+    """The window padded on both sides, kept within the tools' maximum span."""
     padding = timedelta(minutes=settings.window_widen_min)
     start, end = window.start - padding, window.end + padding
     limit = timedelta(hours=settings.window_max_hours)

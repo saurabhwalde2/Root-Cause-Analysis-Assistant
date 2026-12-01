@@ -2,7 +2,7 @@
 
 **What it is.** A local assistant that takes an incident ticket, reads the logs around it, works out which service failed first, finds the matching known issue, postmortem or runbook, and proposes a root cause with cited evidence, a confidence score and fix steps. An engineer approves or corrects every answer; the assistant never runs a fix.
 
-**What was built in four days.** A bounded LangGraph workflow of specialised agents (log analysis, error correlation, on-demand cascade and change analysers, hybrid knowledge search, solution, verifier, human review), a FastAPI service, a Streamlit UI, and a PostgreSQL + pgvector store, all in Docker Compose. A deterministic synthetic dataset stands in for production: 154 k log lines over 72 h across 10 services, 40 labelled incidents, 52 knowledge-base documents. 548 automated tests, including a security suite.
+**What was built in four days.** A bounded LangGraph workflow of specialised agents (log analysis, error correlation, on-demand cascade and change analysers, hybrid knowledge search, solution, verifier, human review), a FastAPI service, a Streamlit UI, and a PostgreSQL + pgvector store, all in Docker Compose. A deterministic synthetic dataset stands in for production: 154 k log lines over 72 h across 10 services, 40 labelled incidents, 52 knowledge-base documents. 660 automated tests, including a security suite.
 
 ## Results (test split: 25 incidents, run once with a frozen configuration)
 
@@ -29,7 +29,7 @@ A model-judged sample of 10 scored 4.4/5 for correctness and 4.8/5 for staying w
 
 - **Real data.** The free tier lets Google use submitted content; real logs need a paid tier or a self-hosted model, plus a data-processing review.
 - **Messier logs.** Real logs have inconsistent error codes and missing traces; accuracy will be lower than here.
-- **Over-trust.** All four ambiguous test incidents were answered correctly but at 0.95 confidence and without review; the system cannot yet tell when two causes are plausible. That is the first thing to build in a pilot.
+- **Over-trust.** All four ambiguous test incidents were answered correctly but at 0.95 confidence and without review; a review rule added afterwards (a second change or a second fault in the logs) now sends 4 of the 6 ambiguous incidents to review on the recorded runs, but two show no second signal at all. Telling when two causes are plausible is the first thing to strengthen in a pilot.
 - **Single user, no authentication, localhost only.**
 
 ## Proposal: a 4–6 week pilot

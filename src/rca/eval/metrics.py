@@ -68,6 +68,7 @@ _PREFIX = 5  # "restore" matches "restoring", "republish" matches "republished"
 
 
 def _content_words(text: str) -> list[str]:
+    """The words of `text` that carry meaning: 3+ letters, no stop words."""
     lowered = text.lower()
     for phrase, joined in _PHRASES.items():
         lowered = lowered.replace(phrase, joined)

@@ -8,6 +8,7 @@ from pathlib import Path
 
 
 def _generate(out: Path, hash_seed: str) -> dict:
+    """Generate the small dataset in a fresh process with PYTHONHASHSEED set."""
     env = {**os.environ, "PYTHONHASHSEED": hash_seed}
     subprocess.run(
         [
