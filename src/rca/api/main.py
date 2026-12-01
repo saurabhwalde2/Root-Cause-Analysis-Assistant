@@ -39,7 +39,7 @@ def _default_service() -> tuple[RCAService, Callable[[], None]]:
     configure_logging(settings.log_level)
     deps = build_deps(settings)
     pool, saver = make_checkpointer(settings)
-    service = RCAService(deps, saver)
+    service = RCAService(deps, saver, workers=settings.run_workers)
     warm_up = getattr(deps.embedder, "warm_up", None)  # test embedders have none
     if warm_up:
         warm_up()

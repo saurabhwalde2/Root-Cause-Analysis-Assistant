@@ -89,8 +89,8 @@ def llm_configured(settings: Settings) -> bool:
 
 def build_deps(settings: Settings, use_llm: bool = True) -> Deps:
     """Wire everything from settings. The gateway is None if no key is set or use_llm=False."""
-    app_pool = make_pool(settings, "app", autocommit=True)
-    agent_pool = make_pool(settings, "agent_ro")
+    app_pool = make_pool(settings, "app", max_size=settings.db_pool_size, autocommit=True)
+    agent_pool = make_pool(settings, "agent_ro", max_size=settings.db_pool_size)
 
     def app_connection() -> AbstractContextManager[psycopg.Connection]:
         """A pooled rca_app connection."""

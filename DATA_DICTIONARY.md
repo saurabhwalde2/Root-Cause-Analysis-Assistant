@@ -62,7 +62,7 @@ About 70 % of changes are unrelated to any incident.
 | tool_calls | one tool call | `tool_name`, `args`, `rows_returned`, `allowed`, `duration_ms`, `error` |
 | llm_calls | one request sent to Gemini (cache hits flagged) | `task`, `model`, `attempt`, `cached`, `valid_first_try`, `repaired`, tokens, `latency_ms`, `wait_ms`, `usage_date_pt` (Pacific date: the quota day) |
 | rca_reports | the final report of a run | `root_cause_category`, `origin_service`, `confidence`, `needs_review`, `evidence`, `solution`, `report` (full JSON; each `recommended_fix` step has `order`, `action`, `risk`, and optional `where`, `how`, `check`, `source_ref`) |
-| human_reviews | one review | `decision` (`approved`/`corrected`/`rejected`), `corrected_category`, `corrected_origin`, `comments`, `reviewer` (`eval-auto` for harness approvals) |
+| human_reviews | one review | `decision` (`approved`/`corrected`/`rejected`), `corrected_category`, `corrected_origin`, `comments`, `reviewer` (`local-user` from the UI, `rca-eval` for harness approvals) |
 | llm_cache | one cached response | `cache_key` (sha256 of model, prompt version, inputs, schema, tools, thinking level), `response`, `hits` |
 
 ## kb

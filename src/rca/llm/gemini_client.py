@@ -38,7 +38,6 @@ class RawResponse:
     tokens_in: int = 0
     tokens_out: int = 0
     tokens_thinking: int = 0
-    finish_reason: str | None = None
     latency_ms: int = 0
 
 
@@ -105,16 +104,12 @@ class GeminiClient:
             raise LLMServerError(f"{exc.code} from {model}") from None
         usage = resp.usage_metadata
         calls = [(fc.name or "", dict(fc.args or {})) for fc in (resp.function_calls or [])]
-        finish = None
-        if resp.candidates and resp.candidates[0].finish_reason is not None:
-            finish = str(resp.candidates[0].finish_reason.value)
         return RawResponse(
             text=_text(resp),
             function_calls=calls,
             tokens_in=(usage.prompt_token_count or 0) if usage else 0,
             tokens_out=(usage.candidates_token_count or 0) if usage else 0,
             tokens_thinking=(usage.thoughts_token_count or 0) if usage else 0,
-            finish_reason=finish,
             latency_ms=int((time.perf_counter() - t0) * 1000),
         )
 

@@ -204,6 +204,22 @@ def test_oversized_prompt_is_refused_without_a_call() -> None:
     assert client.calls == []
 
 
+def test_the_response_schema_counts_toward_the_prompt_cap() -> None:
+    # "sys" + "evidence" is about 4 tokens; Answer's JSON schema adds about 50 more.
+    client = ScriptedClient(ok(GOOD))
+    gw, _, _ = gateway(client, llm_max_input_tokens=20)
+    with pytest.raises(PromptTooLarge):
+        call(gw)
+    assert client.calls == []
+
+
+def test_a_fallback_models_answer_is_not_cached_under_the_requested_model() -> None:
+    rl = LLMRateLimited("429")
+    gw, store, _ = gateway(ScriptedClient(rl, rl, rl, rl, ok(GOOD)))
+    assert call(gw).model == "m-fallback"
+    assert store.cache == {}
+
+
 def test_deadline_too_close_raises_before_calling() -> None:
     client = ScriptedClient(ok(GOOD))
     gw = GeminiGateway(

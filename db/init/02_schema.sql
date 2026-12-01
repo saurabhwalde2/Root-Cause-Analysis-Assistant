@@ -152,7 +152,7 @@ CREATE TABLE app.human_reviews (
   corrected_category text,
   corrected_origin   text,
   comments           text CHECK (length(comments) <= 2000),
-  reviewer           text NOT NULL DEFAULT 'local-user',   -- 'eval-auto' for harness approvals
+  reviewer           text NOT NULL DEFAULT 'local-user',   -- 'rca-eval' for harness approvals
   reviewed_at        timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX human_reviews_run ON app.human_reviews (run_id);

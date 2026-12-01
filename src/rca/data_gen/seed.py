@@ -27,6 +27,19 @@ from rca.rag.embedder import make_embedder
 from rca.rag.ingest import ingest_kb
 from rca.schemas.records import ChangeEvent, GroundTruth, Incident
 
+# The seed deletes every run, so their LangGraph checkpoints go too, or they would pile up
+# with each re-seed. The checkpointer creates these tables when the API first starts, so they
+# may not exist yet. checkpoint_migrations stays: it records the tables' schema version.
+CLEAR_CHECKPOINTS = """
+DO $$
+BEGIN
+  IF to_regclass('orchestration.checkpoints') IS NOT NULL THEN
+    TRUNCATE orchestration.checkpoints, orchestration.checkpoint_blobs,
+             orchestration.checkpoint_writes;
+  END IF;
+END $$
+"""
+
 COPY_LOGS = (
     "COPY app.log_events (ts, service_id, host, level, error_code, message, correlation_id, "
     "span_id, http_status, latency_ms, attrs, dataset_tag) FROM STDIN"
@@ -45,6 +58,7 @@ def load(data_dir: Path) -> dict[str, int]:
             "TRUNCATE app.services, app.log_events, app.change_events, app.incidents, "
             "app.llm_cache, eval.ground_truth, eval.results RESTART IDENTITY CASCADE"
         )
+        conn.execute(CLEAR_CHECKPOINTS)
         _load_services(conn, raw_dir / "services.jsonl")
         log_count = _load_logs(conn, raw_dir / "logs.jsonl", secret, masked)
         changes = _load_changes(conn, raw_dir / "change_events.jsonl", secret, masked)

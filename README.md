@@ -655,6 +655,7 @@ Values in `.env` override `config/rca.env`. In Docker, `docker-compose.yml` pass
 |---|---|---|
 | `RUN_DEADLINE_S` | `180` | wall-clock limit of one run, in seconds |
 | `RUN_ORPHAN_GRACE_S` | `60` | a run still `running` this long past its deadline lost its process and is closed as failed |
+| `RUN_WORKERS` | `2` | analyses the API runs at once; more wait in its queue |
 | `REVIEW_CONFIDENCE` | `0.6` | reports below this confidence go to human review |
 
 ### Log window and correlation (`config/rca.env`)
@@ -698,6 +699,8 @@ Values in `.env` override `config/rca.env`. In Docker, `docker-compose.yml` pass
 | `DB_HOST` | `127.0.0.1` | database host (Compose sets `db` inside containers) |
 | `DB_PORT` | `5433` | database port (Compose sets `5432` inside containers) |
 | `DB_WAIT_S` | `5` | longest wait for a pooled connection before the API answers 503 |
+| `DB_POOL_SIZE` | `5` | connections in each API pool (`rca_app` and `rca_agent_ro`) |
+| `CHECKPOINT_POOL_SIZE` | `4` | connections for the LangGraph checkpointer |
 | `LOG_LEVEL` | `INFO` | API log level; log lines are JSON |
 
 ### Used only by Compose or the UI

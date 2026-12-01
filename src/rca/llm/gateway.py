@@ -176,6 +176,17 @@ def estimate_tokens(*texts: str) -> int:
     return int(sum(len(text) for text in texts) / CHARS_PER_TOKEN) + 1
 
 
+def _input_tokens(request: _Request) -> int:
+    """Estimated input tokens of a request: its prompt text, plus the response schema and tool
+    declarations, which are sent with it and count against the same limits."""
+    sent_with_it = []
+    if request.json_schema is not None:
+        sent_with_it.append(json.dumps(request.json_schema))
+    if request.tools:
+        sent_with_it.append(json.dumps([tool.model_dump() for tool in request.tools]))
+    return estimate_tokens(request.system, *request.parts, *sent_with_it)
+
+
 class GeminiGateway:
     """The gateway: masking, limits, cache, retries, fallback and validation."""
 
@@ -292,7 +303,9 @@ class GeminiGateway:
             response, record, schema, request, used_model, max_calls, max_tokens, ledger
         )
         result.used_fallback_model = used_model != model
-        if self._settings.llm_cache_enabled and not result.repaired:
+        # The key names the requested model, so a fallback model's answer is not stored under
+        # it: a later hit would be recorded as the requested model's answer.
+        if self._settings.llm_cache_enabled and not result.repaired and used_model == model:
             self._store.cache_put(
                 key,
                 used_model,
@@ -309,7 +322,7 @@ class GeminiGateway:
     def _check_prompt(self, request: _Request) -> None:
         """Refuse a prompt over the per-prompt cap; keep a copy of it when payload logging is on."""
         limit = self._settings.llm_max_input_tokens
-        if estimate_tokens(request.system, *request.parts) > limit:
+        if _input_tokens(request) > limit:
             raise PromptTooLarge(f"{request.task}: prompt over {limit} tokens")
         if self._settings.llm_log_payloads:
             self.payload_log.append("\n".join([request.system, *request.parts]))
@@ -319,10 +332,7 @@ class GeminiGateway:
         if max_tokens is None:
             return
         left = max_tokens - ledger.spent.tokens
-        needed = (
-            estimate_tokens(request.system, *request.parts)
-            + self._settings.llm_output_allowance_tokens
-        )
+        needed = _input_tokens(request) + self._settings.llm_output_allowance_tokens
         if needed > left:
             raise BudgetExceeded(f"{request.task}: needs ~{needed} tokens, {left} left in the run")
 

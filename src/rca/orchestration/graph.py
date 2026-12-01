@@ -20,7 +20,7 @@ from rca import taxonomy
 from rca.config import Settings
 from rca.orchestration.nodes import NODES
 from rca.orchestration.routing import route_after_search, route_after_verify, select_specialists
-from rca.schemas import evidence, findings, incident, knowledge, report, state
+from rca.schemas import findings, incident, knowledge, report, state
 from rca.schemas.state import RCAState
 from rca.services.deps import Deps
 
@@ -29,7 +29,7 @@ RECURSION_LIMIT = 25
 
 def _checkpoint_types() -> list[tuple[str, str]]:
     """Every contract type that can appear in a checkpoint, allow-listed for deserialisation."""
-    modules = (state, findings, incident, knowledge, report, evidence, taxonomy)
+    modules = (state, findings, incident, knowledge, report, taxonomy)
     return [
         (module.__name__, name)
         for module in modules
@@ -43,7 +43,7 @@ def make_checkpointer(settings: Settings) -> tuple[ConnectionPool, PostgresSaver
     pool = ConnectionPool(
         settings.dsn("app"),
         min_size=1,
-        max_size=4,
+        max_size=settings.checkpoint_pool_size,
         kwargs={"autocommit": True, "prepare_threshold": 0, "row_factory": dict_row},
         check=ConnectionPool.check_connection,  # drop connections that died with a DB restart
         timeout=settings.db_wait_s,

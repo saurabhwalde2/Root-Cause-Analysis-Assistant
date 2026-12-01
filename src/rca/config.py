@@ -50,6 +50,7 @@ class Settings(BaseSettings):
     # --- run control ---
     run_deadline_s: int = 180
     run_orphan_grace_s: int = 60  # a run still 'running' this long past its deadline is dead
+    run_workers: int = 2  # analyses the API runs at once; more wait in its queue
     review_confidence: float = 0.6
 
     # --- incident window ---
@@ -88,6 +89,8 @@ class Settings(BaseSettings):
     db_host: str = "127.0.0.1"
     db_port: int = 5433
     db_wait_s: float = 5.0  # longest wait for a pooled connection before PoolTimeout (503)
+    db_pool_size: int = 5  # connections per pool: rca_app and rca_agent_ro each
+    checkpoint_pool_size: int = 4  # connections for the LangGraph checkpointer
 
     # --- app ---
     log_level: str = "INFO"

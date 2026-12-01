@@ -4,7 +4,6 @@ from datetime import datetime
 
 from pydantic import BaseModel, Field
 
-from rca.schemas.evidence import Evidence
 from rca.taxonomy import ServiceId
 
 
@@ -46,15 +45,6 @@ class KnowledgeResult(BaseModel):
     def shown_hits(self) -> list[KbHit]:
         """What the model is shown: the search hits, plus the Resolution chunk if there is one."""
         return [*self.hits, self.resolution] if self.resolution else list(self.hits)
-
-    def evidence(self) -> list[Evidence]:
-        """The search hits as evidence items for the report."""
-        return [
-            Evidence(
-                ref_id=hit.ref_id, kind="kb", snippet=hit.content[:400], score=round(hit.rrf, 4)
-            )
-            for hit in self.hits
-        ]
 
 
 class ChangeCandidate(BaseModel):

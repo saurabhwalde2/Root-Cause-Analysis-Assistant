@@ -70,6 +70,17 @@ All at the repo root, as §3.11 lays out. `docs/` keeps the spec (`source/`), th
 
 ## Change log
 
+### 2026-12-01: Code audit findings 13–18
+
+- **Dead code removed:** an unused evidence model, its helpers, a method that built it, and a response field nothing read.
+- **Three new settings** in `config/rca.env`: `RUN_WORKERS`, `DB_POOL_SIZE` and `CHECKPOINT_POOL_SIZE`. Their defaults are today's values.
+- **Re-seeding now also clears the saved workflow checkpoints** of the runs it deletes. 676 orphaned threads had built up. Nothing was re-seeded today.
+- **Token checks count the response schema and tool declarations**, which are sent with every prompt. Real prompts stay far under the cap (largest 2,665 of 8,000).
+- **Fallback-model answers are no longer cached** under the default model's key.
+- **The evaluation reviewer name is documented correctly** as `rca-eval`.
+
+Not changed: the response cache still has no expiry. The seed clears it, and the daily quota limits how fast it grows.
+
 ### 2026-12-01: Code audit findings 8–12
 
 - **Masking catches more secrets:** AWS and GitHub keys, `sk-proj-` keys, passwords in connection URLs, values after `password=` and similar keys, and short IPv6 addresses. An email written right after `log:` is masked too. The synthetic data masks exactly as before (checked on all 154,064 records), so no re-seed is needed.
