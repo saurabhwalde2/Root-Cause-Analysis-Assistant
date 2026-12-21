@@ -4,6 +4,8 @@ Status: final (Day 4), updated 2026-11-30. The test split ran once, at commit `1
 
 ## Dataset and split
 
+The demo database now holds the 15-day internal IT dataset (62 incidents, all in split `it`; incident numbers in the older IT results below belong to the 52-incident set; see [docs/IT_DATASET.md](docs/IT_DATASET.md) and the IT results below). The rest of this section and the earlier results are for the shop dataset, which can be seeded again with `DOMAIN=shop`.
+
 40 synthetic incidents: 10 known, 8 noisy, 10 cascading, 6 ambiguous, 6 unknown. They're split once, with a fixed seed and stratified by difficulty, into **dev (15)** for tuning and **test (25)** for the reported numbers. The split is stored in `eval.ground_truth.split`. The test split runs **once**, after the configuration is frozen, and the commit hash goes in the report.
 
 ## Metrics
@@ -25,7 +27,7 @@ Status: final (Day 4), updated 2026-11-30. The test split ran once, at commit `1
 | Schema validity | LLM outputs valid first try / after one repair | all LLM calls | ≥ 90 % / 100 % |
 | Latency | p50 / p95, cache off, excluding rate-limit waiting | perf run | ≤ 25 s / ≤ 60 s |
 | LLM calls per run | logical calls, including cache hits | all | mean ≤ 4, max ≤ 5 |
-| Tokens per run | input + output + thinking | all | ≤ 25 k |
+| Tokens per run | input + output + thinking | all | ≤ 18 k (25 k for runs before 2026-12-19) |
 | Judged solution score | LLM-as-judge rubric 1–5 on 10 cases, 5 spot-checked by hand | sample | ≥ 3.5 |
 | Calibration | observed accuracy per confidence bucket | all | reported, no target |
 
@@ -48,6 +50,85 @@ uv run python -m rca.eval.retrieval_check --split dev   # search + baseline, no 
 Reports go to `reports/`, which git ignores. The runs behind them stay in the database only until the next re-seed.
 
 ## Results
+
+### 2026-12-19: 15 days of IT data, and ten new problem types
+
+**The 15-day data (52 incidents, cache off).** `it-20261219T115140Z-llm` and `it-20261219T121022Z-nollm`, working tree on top of `f346ac3`, 226 requests, no fallback model.
+
+| Metric | Full system | No-LLM baseline |
+|---|---|---|
+| Top-1 (known + noisy + cascading) | 36/36 | 30/36 |
+| Top-1 incl. ambiguous | 43/44 | 37/44 |
+| Origin, all | 51/52 | 50/52 |
+| Unknowns left as UNKNOWN | 8/8 | 8/8 |
+| Fix-action coverage | 0.94 | 0.82 |
+| Recall@5 / MRR | 0.85 / 0.89 | 0.85 / 0.89 |
+| Latency p50 / p95, excl. rate-limit wait | 8.5 / 14.3 s | 2.9 / 4.1 s |
+| LLM calls per run, mean | 4.1 (target 4) | 0 |
+
+The one miss is INC-2004 (ambiguous, two faults at once): TLS_CERT_EXPIRED at 0.95 instead of AUTH_KEY_MISMATCH. It went to review.
+
+**Ten new problem types**, run in a separate database, first with the knowledge base as it was and then with their eight new known issues (KI-121 to KI-128). Two have no document on purpose. Per-incident results: `reports/eval_new_problem_types_20261219.txt`.
+
+| On the ten new incidents, with the model | Without the new documents | With them |
+|---|---|---|
+| Right cause (8 with a solution) | 0/8, all answered UNKNOWN | 7/8 |
+| Fix-action coverage (the same 8) | 0.44 | 1.00 |
+| Origin | 10/10 | 10/10 |
+| Hidden causes left as UNKNOWN | 2/2 | 2/2 |
+
+- **Documents are what adds coverage.** Without them the assistant found the failing service and said it did not know the cause; it invented nothing.
+- **The miss:** INC-2395, a DNS record removed by a config change, was answered DNS_FAILURE at 0.98 instead of BAD_CONFIG_DEPLOY, with both fix steps right. The two categories overlap here, but the confidence is too high.
+- **These cases are easy.** Each has its own error code, and the no-LLM baseline also gets all 8 right with the documents. They show coverage, not harder reasoning.
+- **Older cases:** the baseline on all 62 incidents (`it-20261219T122521Z-nollm`) is 45/52, still 7 misses, so no sign that the new documents mislead it. Adding incidents reshuffles the dataset, so this is not the same 52 incidents. The full system has not been run on all 62.
+
+
+### Internal IT dataset, harder version (2026-12-17)
+
+Four look-alike scenarios were added (docs/IT_DATASET.md): their error codes match a different known issue, and the real cause is in a code-less origin message, a change event or a side signal. 9 of the 52 incidents are look-alikes. Eval runs `it-20261216T233248Z-nollm` (all 52) and `it-20261216T233331Z-llm`. The model run **stopped at 42 incidents** when the daily quota ran out: the reseed had emptied the local request counter while Google had already counted the first IT run, so 544 requests were sent for 180 answers and 22 runs used the fallback model. Compare on the 42 both runs finished.
+
+| On the 42 incidents both finished | Full system | No-LLM baseline |
+|---|---|---|
+| Look-alikes, right category | 4/7 | 0/7 |
+| Other named causes, right category | 27/28 | 28/28 |
+| Unknown causes left as UNKNOWN | 7/7 | 7/7 |
+
+Over all 52, the baseline's top-1 fell from 42/44 to 36/44 and its origin accuracy from 50/52 to 49/52.
+
+What the harder run shows about the application:
+
+- **The model reads plain-language evidence that code matching cannot.** Both certificate look-alikes (RADIUS and directory) were right in all four runs, while the baseline chose the shared-secret or connection-pool document every time.
+- **Retrieval only finds a document through shared error codes or words in the query.** For the firewall inspection case, KI-120 never reached the top five (Recall@5 = 0 in both runs). The query is built from the codes (FW-5040, PROXY-5020) and the ticket title, and nothing added "TLS inspection" from the firewall's change event or its CPU warnings. The model then blamed the internet provider, once at 0.90 confidence, though it listed BAD_CONFIG_DEPLOY as an alternative.
+- **A right diagnosis can end as UNKNOWN.** In INC-2433 (DHCP partner down) the summary and both fix steps were right and came from KI-116, but the report cited only log lines, so the category fell to UNKNOWN. In INC-2162 (directory pool reset by a config change) the summary was right and cited KI-115, but the answer was UNKNOWN with DB_POOL_EXHAUSTION missing from the alternatives, apparently undecided between the pool and the config change. Both went to review.
+- **The quota guard did not survive a reseed** (fixed 2026-12-19: a reseed keeps today's count). The local daily counter restarts at zero, so the second run kept sending requests Google refused (544 sent for 180 answered) until the stop at 90 % finally triggered.
+- **Latency** p50 41 s and p95 110 s, over the 25 s / 60 s targets, mostly time spent on 429 retries and the fallback model (see the previous point).
+- **An injection hidden among code-less warnings is not counted.** Log analysis shows one sample message per (service, level, code) group, so a planted line inside a group of ordinary code-less warnings is never examined. It never reaches a prompt (TC-19 passes), but the injection count misses it, and TC-17 now fails on INC-2183 for that reason.
+
+### Internal IT dataset, first version (2026-12-17)
+
+`uv run rca-eval --split it` (eval run `it-20261216T225436Z-llm`) and `--no-llm` (`it-20261216T225322Z-nollm`) on all 52 IT incidents, working tree on top of `f346ac3`, same model, τ and budgets as before. 256 requests were sent for 218 logical requests; 2 runs used the fallback model.
+
+| Metric | Full system | No-LLM baseline | Target |
+|---|---|---|---|
+| Top-1 (known + noisy + cascading) | 36/36 | 36/36 | ≥ 70 % |
+| Top-1 incl. ambiguous | 43/44 | 42/44 | |
+| Origin, all | 51/52 | 50/52 | |
+| Abstention on unknowns | 8/8 | 8/8 | ≥ 60 % |
+| Fix-action coverage | 0.95 | 0.95 | ≥ 0.70 |
+| Recall@5 / MRR | 0.90 / 0.98 | 0.90 / 0.98 | ≥ 0.80 / ≥ 0.60 |
+| Unsupported claims per report | 0.00 | n/a | ≤ 0.2 |
+| Schema valid first try | 218/218 | n/a | ≥ 90 % |
+| Sent to review | 26/52 | 52/52 | |
+| Latency p50 / p95 | 21.4 / 34.7 s | 0.8 / 1.1 s | ≤ 25 / ≤ 60 s |
+| LLM calls per run, mean / max | 4.2 / 5 | 0 | ≤ 4 / ≤ 5 |
+
+What this run shows about the application:
+
+- The IT incidents are too easy to separate the model from the baseline. Every non-ambiguous incident has its own error code that points at one document, so code-boosted search alone gets them right. The model's measurable gain is one ambiguous incident (INC-2542) and 26 fewer reviews; its other value (readable reasoning, specific fix steps, a clock check suggested for an UNKNOWN case without inventing a source) shows only when the reports are read.
+- When two faults overlap, the louder one wins. INC-2480 (print spooler leak, with a concurrent MFA provider slowdown) was answered THIRD_PARTY_TIMEOUT at 0.85, with MEMORY_LEAK_OOM only as an alternative. The run was sent to review, so a person would catch it, but the confidence is too high for a wrong answer.
+- Confidence is bunched at the top: 40 of 52 reports are at 0.90 or more. All 40 were right here, so this is not yet a calibration fault, but the scale says little.
+- Mean model calls per run is 4.2, over the 4.0 target (hard limit 5 held). Latency p50 is close to its 25 s target, mostly time waiting on the rate limiter.
+- INC-2542's fix was merged into one paraphrased step ("verify and align the RADIUS shared secret on both sides"), which is correct but scores as a miss under the keyword rule.
 
 ### Day 2: retrieval and deterministic baseline, dev split (no LLM)
 
@@ -125,7 +206,7 @@ The averages land close (judge 4.0, hand 4.4 on these five) but single scores ar
 
 ### Second test run (2026-12-01)
 
-Run with the owner's approval, to measure the fixes made after Day 4 on the held-out split. Commit `36b38d5`, clean tree: `uv run rca-eval --split test --allow-rerun` (eval run `test-20261201T110612Z-llm`) and `--no-llm` (`test-20261201T111420Z-nollm`). Same model, τ and budgets as Day 4. Since Day 4, the solution sees the best document's Resolution section (prompt v3), the log wording is plain English, the competing-evidence review trigger exists, and the four workflow bugs from docs/IMPROVEMENT_REPORT.md are fixed. The cache was on, but no test prompt had been cached for this code, so 99 requests were sent for 96 logical requests.
+Run with the owner's approval, to measure the fixes made after Day 4 on the held-out split. Commit `36b38d5`, clean tree: `uv run rca-eval --split test --allow-rerun` (eval run `test-20261201T110612Z-llm`) and `--no-llm` (`test-20261201T111420Z-nollm`). Same model, τ and budgets as Day 4. Since Day 4, the solution sees the best document's Resolution section (prompt v3), the log wording is plain English, the competing-evidence review trigger exists, and the four workflow bugs from docs/history/IMPROVEMENT_REPORT.md are fixed. The cache was on, but no test prompt had been cached for this code, so 99 requests were sent for 96 logical requests.
 
 Fix coverage is now scored on each step's action, where and how (`eval/scoring.py`, since 2026-12-01). Scoring the action alone missed correct steps that name the service or the concrete change only in `where` or `how`. The action-only score is given next to it so that the result can be compared with Day 4.
 
@@ -222,6 +303,18 @@ The 14 known issues and 12 runbooks now write their Resolution as numbered steps
 Recall moves only at the fifth place, among postmortems that share an error code with longer Resolution chunks: three incidents gained a relevant document (INC-2235, INC-2323, INC-2864) and four lost one (INC-2217, INC-2599, INC-2795, INC-2842). MRR stays 1.00 and recall stays above the 0.80 target.
 
 **Live check of solution prompt v3** (`dev-20261129T201829Z-llm`, the first 5 dev incidents, cache cold for v3): 5/5 categories and origins right; every one of the 15 fix steps has where, how and check filled in, copied from the matched document's Resolution, and every `source_ref` is that document's Resolution chunk. 21 requests, all 21 answers schema-valid on the first try, no repairs, no fallback model; 4.2 calls per run (max 5); p50 / p95 7.6 s / 8.0 s excluding rate-limit wait. Not a frozen result: 5 dev incidents, uncommitted code.
+
+### Fact check on fix steps of the model's own (2026-12-17)
+
+`uv run rca-eval --split dev` on the working tree after batch 1 (eval run `dev-20261216T204546Z-llm`, commit `f346ac3` plus uncommitted changes, so not a frozen result), against the dev run earlier the same night (`dev-20261216T184524Z-llm`). The verifier now also checks UNKNOWN reports and fix steps without a document source (prompt `verifier` v2).
+
+- Top-1, top-3, origin, abstention, fix coverage, Recall@5, MRR and citation validity are unchanged: all at the earlier values.
+- The verifier's model check ran on 15 of 15 reports, up from 11; unsupported claims stayed at 0.00 per report.
+- Review rate is unchanged at 6 of 15 (known 1, noisy 1, ambiguous 2, unknown 2). No step was flagged: across the 15 reports only one step had no document source (INC-2736, an unknown case), and the check found it backed by the evidence. INC-2406 went to review for the existing reason, a category no retrieved document carries.
+- Calls per run stayed at 4.1 mean and 5 max; INC-2406 used 5 instead of 4.
+- This run had the cache on and the earlier one did not, so latency (13.7 s against 24.5 s at p50), tokens and the 51 requests sent are not comparable between the two.
+
+On this clean synthetic data the model rarely writes a step of its own, so the wider check costs almost nothing and changes no result. Its value is on real incidents with no matching document, which the dev split barely covers.
 
 ## Error analysis
 

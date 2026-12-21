@@ -24,8 +24,8 @@ Demo, eval and test runs are separated by `analysis_runs.run_mode`. Unless state
 | Rate-limit wait | `rate_limit_wait_ms` per run | reported separately; it's the main source of latency in eval batches |
 | Time per agent | mean `duration_ms` by `agent_name` | find the slowest node |
 | LLM calls per run | logical calls, including cache hits and calls that failed after reaching the model; the sum of the steps' calls, as the run budget counts them (until 2026-11-30 failed calls were left out) | mean ≤ 4, max ≤ 5 |
-| API requests per day | non-cached `llm_calls` rows by Pacific date | stop at 90 % of RPD |
-| Tokens per run | input + output + thinking | ≤ 25 k |
+| API requests per day | non-cached `llm_calls` rows by Pacific date | warning at 40 % of RPD, stop at 50 % |
+| Tokens per run | input + output + thinking | ≤ 18 k (25 k until 2026-12-19) |
 | Cache hit rate | cached ÷ all `llm_calls` | high during development and repeated evals |
 | Fallback-model rate | runs with ≥ 1 call on the fallback model | watch for quota trouble |
 | Deterministic-report rate | runs whose report came from the deterministic path | should be near 0 with a healthy key |

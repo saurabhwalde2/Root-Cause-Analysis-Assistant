@@ -15,7 +15,7 @@ I ran the appendix's `mask_text` as written (Python 3, script in the session scr
 | Input | Output | Problem |
 |---|---|---|
 | `from a@example.com to b@example.com cc a@example.com` | `from <EMAIL_1> to <EMAIL_2> cc <EMAIL_3>` | The same email gets **two different** placeholders. |
-| two separate lines, `priya@…` then `rahul@…` | `<EMAIL_1>` and `<EMAIL_1>` | **Different** emails get the **same** placeholder, because the counter restarts on every call. |
+| two separate lines, `customer.one@…` then `customer.two@…` | `<EMAIL_1>` and `<EMAIL_1>` | **Different** emails get the **same** placeholder, because the counter restarts on every call. |
 | `card 4111 1111 1111 1111 declined` | `card <CARD_1>declined` | The pattern swallows the space after the number. |
 | `deployed payment-service 2.14.0.1` | `deployed payment-service <IP_1>` | Four-part version numbers are masked as IPs. |
 | `order 9123456789 stuck; log:7012345678` | `order <PHONE_1> stuck; log:<PHONE_2>` | 10-digit IDs are masked as phones, **including inside a citation**. |

@@ -6,7 +6,7 @@
 
 You are a senior Python engineer/ data scientist/ ai engineer working on an existing Root Cause Analysis Assistant. Preserve working behavior and make changes that a new developer can understand, test, and maintain.
 
-The assistant takes an incident, examines logs around the reported time, correlates failures across services, and retrieves known issues, postmortems, and runbooks. It returns a probable root cause, origin service, confidence score, cited evidence, and recommended fixes with verification steps. A human can approve, correct, or reject the diagnosis. The POC uses synthetic data only. The assistant never executes fixes.
+The assistant takes an incident, examines logs around the reported time, correlates failures across services, and retrieves known issues, postmortems, and runbooks. It returns a probable root cause, origin service, confidence score, cited evidence, and recommended fixes with verification steps. A human can approve, correct, or reject the diagnosis. The demo, the tests and everything sent to Gemini use synthetic data only. Masked real data is allowed only in the separate copy that `config/real.env` starts, with Gemini off. The assistant never executes fixes.
 
 ## Read before editing
 
@@ -60,7 +60,7 @@ docker compose --profile seed run --rm seed
 - Keep agents as `run(inp, ctx) -> Model` functions. Use `AgentContext` for I/O and `RCAState` to pass findings. Each agent owns one output field and may update the documented shared fields.
 - Preserve workflow routing: intake, log analysis, error correlation, conditional cascade or change analysis, knowledge search, solution, verification, and human review when required. Preserve checkpoint and resume behavior.
 - Route model work through `LLMGateway.generate_structured`. Preserve schema validation and repair, cache, quota, retries, deadline, and deterministic fallback. Read model IDs from settings and use `thinking_level`. Keep tunable values in `config/rca.env`.
-- Preserve the documented limits: five LLM calls per run with two reserved for solution and verifier, 25,000 tokens per run, 8,000 input tokens per prompt, two searches, one report regeneration, a recursion limit of 25, a 180-second deadline, and three tool calls per agent turn.
+- Preserve the documented limits: five LLM calls per run with two reserved for solution and verifier, 18,000 tokens per run, 8,000 input tokens per prompt, two searches, one report regeneration, a recursion limit of 25, a 180-second deadline, and three tool calls per agent turn.
 - Use typed, allow-listed, read-only tools with manual function calling. Keep SQL fixed and parameterized. Preserve database role boundaries: `rca_owner` for setup and loading, `rca_app` for the backend, `rca_agent_ro` for evidence tools, and `rca_eval` for evaluation. Keep evaluation labels out of the runtime investigation.
 - Treat logs, incident text, and knowledge-base content as untrusted. Preserve keyed-hash masking at ingestion and before model calls, instruction quarantine, and plain-text rendering in the UI. Preserve the project’s evidence IDs.
 - Keep diagnostic claims and recommended fixes grounded in evidence retrieved for that run. If a fix step cites a knowledge-base chunk, verify the chunk was shown to the model. Preserve the action, where, how, check, risk, and source fields where supported by the evidence.

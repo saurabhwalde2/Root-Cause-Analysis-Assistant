@@ -7,12 +7,12 @@ The meaning of every table, column, code and label. The DDL is in [db/init/02_sc
 ### app.services
 | Column | Type | Meaning | Example | PII? | Source |
 |---|---|---|---|---|---|
-| service_id | text PK | service name | `payment-service` | no | `taxonomy.SERVICES` |
+| service_id | text PK | service name | `payment-service` | no | catalog file (`RCA_CATALOG`, default `src/rca/catalogs/demo.toml`) |
 | tier | text | `edge`, `core`, `data` or `external` | `core` | no | taxonomy |
 | owner_team | text | team to escalate to | `team-payments` | no | taxonomy |
 | depends_on | text[] | direct downstream dependencies | `{postgres-payments,ext-payment-provider}` | no | taxonomy |
 
-`ext-payment-provider` is a row with tier `external`. It emits no logs; its failures show up in payment-service.
+`ext-payment-provider` is a row with tier `external`. It emits no logs; its failures show up in payment-service. In the IT dataset the external rows are `isp-uplink`, `ext-mail-relay` and `ext-mfa-provider`. Only the services of the seeded system are loaded.
 
 ### app.log_events
 | Column | Type | Meaning | Example | PII? | Source |
@@ -28,18 +28,25 @@ The meaning of every table, column, code and label. The DDL is in [db/init/02_sc
 | span_id | text | span ID | `s-91ab02ce` | no | generator |
 | http_status | int | response status, if any | `503` | no | generator |
 | latency_ms | int | span duration | `5012` | no | generator |
-| attrs | jsonb | endpoint, version, and sometimes customer email / phone / client IP / user_id; masked | `{"endpoint":"/v1/charge","version":"2.14.0"}` | **yes** | generator → masking |
+| attrs | jsonb | endpoint, version, and sometimes customer email / phone / client IP / source IP / user_id; masked, also by field name | `{"endpoint":"/v1/charge","version":"2.14.0"}` | **yes** | generator → masking |
 | dataset_tag | text | opaque ID of the incident window the line falls in; null outside windows. **Not readable by `rca_app` or `rca_agent_ro`.** | `W-3fa2` | no | generator |
+| import_id | bigint FK | the import that loaded the line; null for demo data. Not readable by `rca_app` or `rca_agent_ro` (migration 0006) | `3` | no | `rca-import` |
+| source_key | text, unique | keyed hash of the export's event ID, or of the line and its occurrence in the file; stops a second import of it. Not readable by `rca_app` or `rca_agent_ro` (migration 0006) | `9f2c…-1` | no | `rca-import` |
+
+For imported lines, `correlation_id` and `span_id` are keyed hashes of the originals, `host` is masked, and `attrs` holds only `source_code`: the original error code, when it does not fit our form.
+
+### app.imports
+One row per file loaded by `rca-import`: `import_id`, `kind` (`logs`, `changes`, `incidents`), `source` (the mapping's system name), `file_sha256`, `rows_read`, `rows_loaded`, `rows_known` (already stored), `rows_refused`, `imported_at`. Only `rca_owner` writes it and `rca_eval` may read it. While it has rows, `rca-seed` refuses to run. Added by migration 0006.
 
 ### app.change_events
 | Column | Type | Meaning | Example |
 |---|---|---|---|
-| change_id | text PK | numbered in time order; cited as `chg:<id>` | `CHG-311` |
+| change_id | text PK | numbered in time order; cited as `chg:<id>`. An imported change keeps its own `CHG-` number unless another system already used it; then, or with any other ID, it gets a fixed number | `CHG-311` |
 | ts | timestamptz | when the change went live | |
 | service_id | text FK | changed service | `payment-service` |
 | change_type | text | `deploy` `config` `feature_flag` `key_rotation` `migration` | `deploy` |
 | version | text | new version for deploys; null otherwise | `2.14.0` |
-| details | jsonb | config diff, notes, author; masked | `{"config_diff":{"DB_POOL_MAX":["50","10"]}}` |
+| details | jsonb | config diff, notes, author; masked. Imported changes add `external_id` and `source` (the mapping's system name) | `{"config_diff":{"DB_POOL_MAX":["50","10"]}}` |
 
 About 70 % of changes are unrelated to any incident.
 
@@ -52,6 +59,43 @@ About 70 % of changes are unrelated to any incident.
 | severity | text | `SEV1`…`SEV4` | no |
 | window_start, window_end | timestamptz | set by intake_guard at analysis time | no |
 | affected_services | text[] | what the reporter saw failing | no |
+| status | text | `open` (default), `in_progress` or `resolved`; set by engineers in the UI, never by the assistant (migration 0002) | no |
+| status_version | int | +1 on every status change; a change sent with an older version is refused (409) | no |
+| external_ref | text, unique | `system:ticket number` of an imported incident, masked; null otherwise (migration 0006) | no |
+| status_changed_at | timestamptz | time of the latest status change; the dashboard's resolved time when `status = 'resolved'` | no |
+
+### app.incident_status_events
+One row per status change, written in the same transaction as the change. `rca_app` may read and insert, never update or delete. Added by migration 0002.
+
+| Column | Type | Meaning | PII? |
+|---|---|---|---|
+| event_id | bigint PK | identity | no |
+| incident_id | text FK | the incident (rows go with it) | no |
+| from_status, to_status | text | `open`, `in_progress` or `resolved` | no |
+| comment | text ≤ 2,000 | why; masked before it is stored | **masked** |
+| verified_check | text ≤ 500 | the check that showed recovery, usually one of the report's verification steps; masked | no |
+| changed_by | text ≤ 60 | the name typed in the UI; `Unnamed user` if left empty (`local-user` in older rows and for API calls without a name). A label, not a login | name only |
+| changed_at | timestamptz | when | no |
+
+### app.kb_drafts
+A fix saved from an incident marked `resolved`, proposed as a known problem. Added by migration 0003. An incident can have one `draft` or `approved` row at a time (unique index, migration 0007). `rca_app` may read and insert, and update only `status`, `decided_by` and `decided_at`, so a decision cannot rewrite the text. Only `rca-kb-learn`, as `rca_owner`, sets `published`.
+
+| Column | Type | Meaning | PII? |
+|---|---|---|---|
+| draft_id | bigint PK | identity; the published document is `LRN-` plus this number, four digits (`LRN-0007`). After a re-seed, numbering continues above the highest published `LRN-` document | no |
+| incident_id | text FK | the fixed incident (drafts go with it) | no |
+| title | text ≤ 200 | short title | no |
+| category, origin_service | text | optional root-cause category and starting service | no |
+| error_codes | text[] | up to 5 codes such as `CFG-4001`; drive the exact-match boost once published | no |
+| symptoms, cause | text ≤ 1,000 | what users saw; what caused it; masked | **masked** |
+| fix | text ≤ 2,000 | what fixed it; masked | **masked** |
+| verification | text ≤ 500 | how recovery was confirmed; masked | **masked** |
+| status | text | `draft` (waiting), `approved`, `rejected` or `published`; only a `draft` can be decided | no |
+| created_by, decided_by | text ≤ 60 | names typed in the UI; labels, not logins | name only |
+| created_at, decided_at, published_at | timestamptz | when | no |
+| published_doc_id | text | the `kb.documents` ID once published | no |
+
+An incident has at most one draft waiting or approved at a time (checked by the API).
 
 ## app: assistant runs
 
@@ -60,20 +104,22 @@ About 70 % of changes are unrelated to any incident.
 | analysis_runs | one run of the graph | `run_mode` (`demo`/`eval`/`test`), `status`, `model_name`, `llm_calls` (logical calls, cache hits included), `tokens_in/out/thinking`, `rate_limit_wait_ms`, `latency_ms` (analysis time: written when the run completes or pauses for review, never including the reviewer's time), `used_fallback`, `deterministic`, `error` |
 | agent_steps | one node execution | `agent_name`, `status` (`ok`/`fallback`/`skipped`/`error`), `output` (jsonb), `reason` (why a specialist ran), `llm_calls`, tokens, `duration_ms` |
 | tool_calls | one tool call | `tool_name`, `args`, `rows_returned`, `allowed`, `duration_ms`, `error` |
-| llm_calls | one request sent to Gemini (cache hits flagged) | `task`, `model`, `attempt`, `cached`, `valid_first_try`, `repaired`, tokens, `latency_ms`, `wait_ms`, `usage_date_pt` (Pacific date: the quota day) |
+| llm_calls | one request sent to Gemini (cache hits flagged) | `task`, `model`, `attempt`, `cached`, `valid_first_try`, `repaired`, tokens, `latency_ms`, `wait_ms`, `usage_date_pt` (Pacific date: the quota day). `rca_app` may read and insert only (migration 0005). A reload keeps today's uncached rows, without their run, so the daily quota stop still counts them |
 | rca_reports | the final report of a run | `root_cause_category`, `origin_service`, `confidence`, `needs_review`, `evidence`, `solution`, `report` (full JSON; each `recommended_fix` step has `order`, `action`, `risk`, and optional `where`, `how`, `check`, `source_ref`) |
-| human_reviews | one review | `decision` (`approved`/`corrected`/`rejected`), `corrected_category`, `corrected_origin`, `comments`, `reviewer` (`local-user` from the UI, `rca-eval` for harness approvals) |
-| llm_cache | one cached response | `cache_key` (sha256 of model, prompt version, inputs, schema, tools, thinking level), `response`, `hits` |
+| human_reviews | one review | `decision` (`approved`/`corrected`/`rejected`), `corrected_category`, `corrected_origin`, `comments`, `reviewer` (the name typed in the UI, `Unnamed user` if left empty; `local-user` in older rows and for API calls without a name; `rca-eval` for harness approvals) |
+| review_step_verdicts | one reviewer verdict on one fix step | `review_id` (rows go with the review), `step_order` (1–10, the report's step number), `verdict` (`good`/`wrong`/`not_tried`), `note` (≤ 500, masked). Key (`review_id`, `step_order`). Steps the reviewer did not judge have no row. `rca_app` may read and insert only. Added by migration 0003 |
+| llm_cache | one cached response | `cache_key` (sha256 of model, prompt version, inputs, schema, tools, thinking level), `response`, `hits`; `rca-purge` deletes rows older than 30 days |
+| schema_version | one applied schema change | `version` (int, key; 1 is the baseline `db/init/02_schema.sql`), `name` (migration file name), `applied_at`. Created and written only by `rca-migrate` as `rca_owner`; `rca_app` may only read it (migration 0008), to check at startup that the database is not behind the code. Added 2026-12-17 |
 
 ## kb
 
 | Table | Column | Meaning |
 |---|---|---|
 | documents | doc_id | `KI-007`, `PM-2025-031`, `RB-DB-02`, `DOC-003` |
-| | doc_type | `known_issue` `postmortem` `runbook` `other` |
+| | doc_type | `known_issue` `postmortem` `runbook` `other`, or `learned` for a fix published from `app.kb_drafts` (IDs `LRN-0001` …). Re-ingesting the curated documents never removes `learned` ones; evaluation searches leave them out |
 | | service_ids, error_codes | from front-matter; `error_codes` drives the exact-match boost |
 | | category | root-cause category, or null for general documents |
-| | content_sha256 | makes re-ingestion idempotent |
+| | content_sha256 | hash of the text, the embedding model and the chunk settings; a document is loaded again when any of them changes |
 | chunks | chunk_id | `<doc_id>#c<n>`; cited as `kb:<chunk_id>` |
 | | content | chunk text, prefixed with a context header |
 | | embedding | `vector(384)`, bge-small-en-v1.5, normalised |
@@ -96,7 +142,7 @@ Postmortems keep a one-line "what we did". The steps live in `src/rca/data_gen/k
 ### eval.ground_truth
 | Column | Meaning |
 |---|---|
-| split | `dev` (15, tuning) or `test` (25, reporting) |
+| split | `dev` (15, tuning) or `test` (25, reporting) for the shop dataset; `it` (all 52) for the internal IT dataset. Migration `0004_it_split.sql` added `it` to the check. |
 | scenario_type | scenario key, e.g. `db_pool_after_config_reset` |
 | difficulty | see below |
 | root_cause_category | the correct category (`UNKNOWN` for hidden causes) |
@@ -129,7 +175,7 @@ One row per (eval run, incident): `top1_correct`, `top3_correct`, `origin_correc
 
 ## Error-code catalogue
 
-Meanings match `taxonomy.py`. The example is a real line from the seed-42 dataset; numbers vary.
+Meanings match the demo catalog, `src/rca/catalogs/demo.toml`. The example is a real line from the seed-42 dataset; numbers vary.
 
 | Code | Service | Meaning | Example log message | Points to |
 |---|---|---|---|---|
@@ -179,7 +225,9 @@ blame downstream, and `tests/unit/test_log_wording.py` keeps it that way.
 
 ## Files and generator settings
 
-`rca-gen --seed <n> --scale small|medium --out <dir>` writes:
+`rca-gen --seed <n> --scale small|medium|large [--domain it|shop] --out <dir>` writes the internal IT dataset by default (`--domain it`). The tables below describe the shop dataset (`--domain shop`); the IT services, codes, scenarios, counts and KB are in [docs/IT_DATASET.md](docs/IT_DATASET.md). The manifest records the domain.
+
+It writes:
 
 | File | Contents |
 |---|---|
@@ -195,5 +243,6 @@ blame downstream, and `tests/unit/test_log_wording.py` keeps it that way.
 |---|---|---|---|---|---|
 | small | 10 | 5 | ~15.1 k | 8 | 45 min |
 | medium | 72 | 40 | ~154 k | 67 | 60 min |
+| large | 360 | 40 | ~780 k | 235 | 480 min |
 
-About 2 % of lines carry fake PII (example.com emails, test card numbers, +91 phones, JWTs, private IPs, user IDs). Five lines in five different incidents carry prompt-injection attempts (three at small scale).
+About 2 % of lines carry fake PII (neutral example.com emails such as `customer.one.42@example.com`, published test card numbers, made-up +91 phones, JWTs, private IPs, user IDs), so masking has something to prove; none of it belongs to a person. The files in `data/` were generated before 2026-12-16 and still hold the older name-style addresses; the next regeneration replaces them. The database stores only masked placeholders. Five lines in five different incidents carry prompt-injection attempts (three at small scale).

@@ -6,10 +6,11 @@ Status: final for the POC (Day 4). Every item in the pre-demo checklist was chec
 
 This POC uses the **free tier** of the Gemini API. Under the Gemini API Additional Terms, Google may use content submitted on unpaid services to improve its products, and human reviewers may read it. Therefore:
 
-- **Only synthetic data is used.** No real logs, tickets, customer data or internal documents.
+- **Only synthetic data is sent to Gemini**, and the demo holds nothing else. No real logs, tickets, customer data or internal documents.
+- **Real data for a trial** (since 2026-12-19) is allowed only in the separate copy that `config/real.env` starts: its own database, masked on import, Gemini off. It needs your organisation's permission, including how long the data may be kept. Nobody should paste unmasked lines into an AI assistant or a ticket.
 - PII-like values in the synthetic data (fake emails, test card numbers, phones, tokens) exist only to prove that masking works.
 - The Google Cloud project behind the key has **no billing account** linked, so usage stays on the free tier and costs nothing. *(Owner to confirm on AI Studio; see TASK.md D1.1.)*
-- Running on real data would need a paid tier (where content isn't used for training), or a self-hosted model, plus a data-processing review.
+- Sending real data to a model would need a paid tier (where content isn't used for training), or a self-hosted model, plus a data-processing review.
 
 ## Assets
 
@@ -35,8 +36,8 @@ Mapped by name, with the IDs of both editions. Checked on 2026-11-29 against the
 | Sensitive information disclosure | LLM02 | LLM02 | keyed-hash masking at ingestion and before every call, synthetic data, payloads recorded only in tests | `security/test_injection.py` (TC-19 audit), `unit/test_masking.py` |
 | Excessive agency | LLM03 | LLM06 | read-only tools, per-agent allow-list, ≤ 3 tool calls a turn, the assistant never runs a fix | `unit/test_tools_and_rag.py` (TC-11, TC-12), `unit/test_error_matrix.py` |
 | Supply chain | LLM04 | LLM03 | `uv.lock` with `--locked` builds, pinned base and database image tags, embedding model baked into the image (no runtime download), no new dependency without review (RULES 25) | Docker build fails on lockfile drift |
-| Data and model poisoning | LLM05 | LLM04 | the KB is written only by the seed job as `rca_owner`; agents read it through a read-only role; content hashes on documents; no fine-tuning | `integration/test_db_roles.py` |
-| Unbounded consumption | LLM06 | LLM10 | ≤ 5 calls and 25 k tokens per run, 180 s deadline, token bucket at 80 % of RPM, daily stop at 90 % of RPD, 64 KB request limit | `unit/test_gateway.py` (TC-15), `integration/test_graph_e2e.py` (TC-23) |
+| Data and model poisoning | LLM05 | LLM04 | the KB is written only as `rca_owner`, by the seed job and by `rca-kb-learn`, which publishes only drafts a person approved; the API role can save and decide drafts but cannot rewrite their text or write to `kb`; draft text is masked, joined onto one line so it cannot open document sections, and treated as untrusted like any KB chunk; evaluation searches leave learned documents out; agents read the KB through a read-only role; content hashes on documents; no fine-tuning | `integration/test_db_roles.py`, `integration/test_learned_fixes_db.py`, `unit/test_learned_docs.py` |
+| Unbounded consumption | LLM06 | LLM10 | ≤ 5 calls and 18 k tokens per run, 180 s deadline, token bucket at 80 % of RPM, daily stop at 50 % of RPD, a pause after 5 failures in a row, a switch that turns the model off (`LLM_ENABLED`), 64 KB request limit | `unit/test_gateway.py` (TC-15), `integration/test_graph_e2e.py` (TC-23) |
 | Misinformation | LLM07 | LLM09 | citations checked in code, a category must be grounded in a retrieved document, evidence-based confidence caps, abstention, review triggers | `unit/test_error_matrix.py` (TC-16), the evaluation |
 | Hidden context exposure | LLM08 | (LLM07, system prompt leakage) | system prompts and context hold no secrets, keys or credentials; the key lives only in the API container's environment; prompts are versioned in the repo and safe to read | `security/test_secrets.py` |
 | Vector and embedding weaknesses | LLM09 | LLM08 | local embeddings, KB written only by the seed job, retrieval through fixed parameterised SQL, retrieved text treated as untrusted | `integration/test_retriever_db.py`, `integration/test_db_roles.py` |
@@ -44,11 +45,11 @@ Mapped by name, with the IDs of both editions. Checked on 2026-11-29 against the
 
 ## Database roles
 
-See [ARCHITECTURE.md §7](ARCHITECTURE.md#7-data). The grant matrix is checked by `tests/integration/test_db_roles.py`: `rca_app` and `rca_agent_ro` cannot read `eval`, `rca_agent_ro` is read-only with a 5 s statement timeout and cannot see `dataset_tag`, nobody but the owner can delete.
+See [ARCHITECTURE.md §7](ARCHITECTURE.md#7-data). The grant matrix is checked by `tests/integration/test_db_roles.py`: `rca_app` and `rca_agent_ro` cannot read `eval`, `rca_agent_ro` is read-only with a 5 s statement timeout and cannot see `dataset_tag`, nobody but the owner can delete. Reviews and the records of model and tool calls are append-only for `rca_app` (migration 0005).
 
 ## Masking rules
 
-See [DESIGN.md §9](DESIGN.md#9-masking). One `PSEUDONYM_SECRET` keys both ingestion and gateway masking, so placeholders are stable everywhere. Changing the secret changes all of them.
+See [DESIGN.md §9](DESIGN.md#9-masking). One `PSEUDONYM_SECRET` keys both ingestion and gateway masking, so placeholders are stable everywhere. Changing the secret changes all of them. The API and the import refuse the example secret of `.env.example`, because anyone who knows it can test guesses against a placeholder.
 
 ## Pre-demo checklist
 
@@ -63,14 +64,18 @@ Checked on 2026-11-29.
 - [x] Allow-list: a tool outside an agent's list is refused and logged with `allowed = false` (TC-11).
 - [x] API fuzz: oversized body → 413; bad incident ID, unknown field, bad enum or date → 422; quotes and semicolons in free text accepted and stored as given; 200 random bodies, never a 500 (`security/test_api_fuzz.py`).
 - [x] `docker compose exec api id -u` returns 10001; the ui container holds no secrets.
-- [x] This file states the free-tier data-use terms and "synthetic data only".
+- [x] This file states the free-tier data-use terms and that only synthetic data goes to the model.
 
 ## Known limits
 
-- Quarantine is pattern-based. A paraphrased injection that avoids the patterns reaches the prompt as tagged, untrusted data; the remaining defences are the system-prompt rule, schema-bound output, read-only tools, the verifier's grounding rule and human review.
-- Masking is regex-based (no NER), tuned on the synthetic data's formats. Since 2026-12-01 it also catches AWS and GitHub keys, `sk-proj-` keys, credentials in connection URLs, values after `password=`-style keys and `::` IPv6 addresses. Names, street addresses and free-form secrets (a password after "key:" with no digit in it) still pass.
-- There is no authentication: the API and UI are for one person on localhost.
+- Quarantine is pattern-based. It reads a copy of the text without invisible characters and with look-alike wide letters unified, finds phrases split over lines, and knows the basic "ignore previous instructions" in Spanish, French, German and Hindi. Other wordings and languages, letters borrowed from another alphabet, and an instruction split across separate log entries still pass. An injection that avoids the patterns reaches the prompt as tagged, untrusted data; the remaining defences are the system-prompt rule, schema-bound output, read-only tools, the verifier's grounding rule and human review.
+- Masking is regex-based (no NER), tuned on the synthetic data's formats. Since 2026-12-01 it also catches AWS and GitHub keys, `sk-proj-` keys, credentials in connection URLs, values after `password=`-style keys and `::` IPv6 addresses. Since 2026-12-19 it also catches US phone numbers, Slack-style tokens, private keys, passwords with no digit after `password:`, public IPv4 addresses that do not look like versions, and values whose field name says what they are (`source_ip`, `db_password`). Since 2026-12-21 it also catches key names with a prefix or suffix (`DB_PASSWORD`), quoted secrets with spaces, `Authorization` headers, cookies, signed links, and GitLab, Stripe-style and newer GitHub keys (DESIGN.md §9). Names, street addresses, employee IDs and formats of your own organisation still pass. So do secrets written as plain prose (`password is ...`), short command options (`mysql -p...`, `curl -u user:...`) and the part of an unquoted password after a space, comma or semicolon. A number written like a US phone number is masked even if it is not one, and a masked destination address cannot be read back from a report.
+- Imported files (`rca-import`) are masked before they are stored, and its messages never quote a row. The files themselves stay unmasked in `imports/`: delete them when you no longer need them. The masking has not been checked on real exports yet.
+- Old data is deleted only when someone runs `rca-purge --apply` as `rca_owner`; nothing schedules it. It does not reach backups, export files, tickets typed in by hand or published learned fixes, so these can hold masked real data past the limit.
+- Rows loaded before a masking change keep their old masking until the next reload; text sent to the model always gets the current one.
+- There is no authentication: the API and UI are for one person on localhost. Every caller sees and can review every incident and run, and the name on a review is typed by the user, not checked. This is in scope for the POC (REQUIREMENTS.md, Out) and blocks any shared deployment: add authentication and per-user ownership first.
+- Abuse limits are in-process: `RUN_QUEUE_MAX` *(5)* runs queued or running, and `API_POST_PER_MIN` *(10)* POSTs a minute per client address (429 past either). Everyone using the UI shares one address, so they share that limit. Both refusals are logged as warnings, as are 40 % of the daily quota, the daily stop, and a pause starting or ending; there is no alert channel, so someone has to read the log. They hold for one API process; several processes would need a shared counter.
 
 ## Production backlog
 
-Secret manager and key rotation · paid tier or self-hosted model with a data-processing agreement · Presidio or a DLP API for PII detection · authentication, RBAC, SSO · row-level security per team · audit-log shipping · injection classifier and red-team suite (including the OWASP Agentic Top 10 2026) · network policies and mTLS · CI with static analysis (Bandit, Semgrep) and dependency scanning · DPDP Act compliance review · retention automation.
+Secret manager and key rotation · paid tier or self-hosted model with a data-processing agreement · Presidio or a DLP API for PII detection · authentication, RBAC, SSO · row-level security per team · audit-log shipping · injection classifier and red-team suite (including the OWASP Agentic Top 10 2026) · network policies and mTLS · CI with static analysis (Bandit, Semgrep) and dependency scanning · DPDP Act compliance review · scheduled retention (today `rca-purge` is run by hand).

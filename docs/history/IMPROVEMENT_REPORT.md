@@ -237,8 +237,8 @@ The weak spots are not in code quality. They are in **what the project can prove
 - **Crashed runs are never resumed:** checkpoints exist, but crashed runs are only marked failed.
   Offer "resume" for runs with a checkpoint.
 - **Window is fixed at −30/+10 min** (`agents/intake.py:14`), with a 30-minute change
-  lookback, so slow-burn failures are missed. Widen it automatically when the first error is at
-  the window edge.
+  lookback, so slow-burn failures are missed. **Done 2026-12-19:** it looks back up to 6 hours
+  when errors are already under way at the window's start. Older faults are flagged for review.
 - **Hard-coded formats:** the error-code regex `^[A-Z]{2,6}-\d{4}$` (`schemas/tools.py:44`),
   the trace-ID format `^c-[0-9a-f]{12}$` (line 51), and the change `details` keys
   (`agents/change.py:65-70`) all match the generator only. Make them configurable before a
@@ -327,11 +327,10 @@ The weak spots are not in code quality. They are in **what the project can prove
     `user:pass@` inside URLs
   - compressed IPv6 like `2001:db8::1` (line 46), and public IPv4 with no key word before it
     (line 61)
-  - Aadhaar and PAN numbers (relevant since the phone rule is India-specific), non-Indian
-    phone numbers, MAC addresses, and names
+  - non-Indian phone numbers, MAC addresses, and names
   - 13- or 19-digit cards written without separators (line 81)
-  - an email right after an evidence prefix: `log:alice@corp.com` stays unmasked, because the
-    protected span `[\w#.-]+` swallows `alice` (lines 20, 133)
+  - an email right after an evidence prefix: `log:customer.one@example.com` stays unmasked, because the
+    protected span `[\w#.-]+` swallows `customer.one` (lines 20, 133)
 - **Placeholders are only 6 hex characters (24 bits)** (line 90). With a few thousand distinct
   values in a window, two users or IPs can share a placeholder, and the analysis then merges them.
 - **Fix:**

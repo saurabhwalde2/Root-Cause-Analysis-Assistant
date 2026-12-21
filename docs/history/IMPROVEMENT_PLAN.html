@@ -1,0 +1,209 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RCA Assistant improvement plan</title>
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#f4f8fa,#07202b);--ink:light-dark(#0b2530,#e2f0f5);--card:light-dark(#ffffff,#0d3140);--soft:light-dark(#48626e,#a3c0cc);--line:light-dark(#c6dae2,#24505f);--new:light-dark(#0b6b5d,#6fd6c2);--newbg:light-dark(#e0f4ef,#0c3f3a);--bad:light-dark(#a82048,#ff9ab3);--link:light-dark(#0a5a86,#8ccdf0)}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 system-ui,"Segoe UI",sans-serif}
+main,header{max-width:1040px;margin:0 auto;padding:0 20px}
+header{padding-top:44px}
+h1{font-size:clamp(28px,4vw,40px);line-height:1.15;margin:0 0 12px;font-weight:600}
+h2{font-size:25px;line-height:1.25;margin:52px 0 12px;font-weight:600}
+h3{font-size:18px;margin:26px 0 6px;font-weight:600}
+p,li{max-width:74ch}
+p{margin:0 0 12px}
+.soft{color:var(--soft)}
+a{color:var(--link)}
+nav{border-block:1px solid var(--line);margin-top:22px;padding:12px 0;display:flex;flex-wrap:wrap;gap:6px 18px;font-size:15px}
+.scroll{overflow-x:auto;background:var(--card);border:1px solid var(--line);border-radius:8px;margin:14px 0}
+table{border-collapse:collapse;width:100%;font-size:15px;line-height:1.5}
+th,td{text-align:left;vertical-align:top;padding:10px 14px;border-top:1px solid var(--line);min-width:110px}
+thead th{border-top:0;color:var(--soft);font-weight:600}
+tbody th{font-weight:600}
+code{font:.9em/1.4 ui-monospace,Consolas,monospace;overflow-wrap:anywhere}
+.high{color:var(--bad);font-weight:600}
+.layer{border:1px solid var(--line);border-radius:8px;padding:12px 14px;background:var(--card)}
+.layer h3{margin:0 0 8px;font-size:15px}
+.boxes{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:8px}
+.box{border:1px solid var(--line);border-radius:6px;padding:8px 10px;font-size:14px;line-height:1.4}
+.box small{display:block;color:var(--soft);font-size:13px}
+.new{border:2px dashed var(--new);background:var(--newbg)}
+.down{text-align:center;color:var(--soft);line-height:26px}
+.flow li{margin-bottom:8px}
+.tag{color:var(--new);font-weight:600}
+footer{max-width:1040px;margin:48px auto 0;padding:18px 20px 40px;border-top:1px solid var(--line);font-size:14px;color:var(--soft)}
+@media print{nav{display:none}h2{break-after:avoid}tr{break-inside:avoid}}
+</style>
+</head>
+<body>
+<header>
+<h1>RCA Assistant improvement plan</h1>
+<p>The POC works well on its synthetic data. Before it meets real logs, fix two gaps that let an unchecked report finish without a human, tighten the privacy filters, and add login. Simulated approved fixes can come after that.</p>
+<p class="soft">19 December 2026. Nothing in this plan has been built yet.</p>
+<nav aria-label="Sections"><a href="#now">Current state</a><a href="#bugs">Bugs</a><a href="#risks">Risks</a><a href="#ai">AI improvements</a><a href="#limits">Usage limits</a><a href="#design">New design</a><a href="#impact">Impact of changes</a><a href="#order">Order of work</a><a href="#decide">Decisions</a></nav>
+</header>
+<main>
+
+<section id="now">
+<h2>Current state</h2>
+<p>All checks pass today: 919 tests passed, 5 were skipped because they need a different dataset, and Ruff found no problems. The latest evaluation used 52 IT incidents spread over 15 days.</p>
+<div class="scroll"><table>
+<thead><tr><th>Measure</th><th>With Gemini</th><th>Without Gemini</th></tr></thead>
+<tbody>
+<tr><th>Right cause, when a cause could be named</th><td>43 of 44</td><td>37 of 44</td></tr>
+<tr><th>Right starting service</th><td>51 of 52</td><td>50 of 52</td></tr>
+<tr><th>Unknown causes left as unknown</th><td>8 of 8</td><td>8 of 8</td></tr>
+<tr><th>Expected fix actions covered</th><td>94%</td><td>82%</td></tr>
+</tbody></table></div>
+<p>These scores come from generated incidents and documents written for them, so they don't predict accuracy on real incidents. A second test shows why the documents matter so much. On eight new problem types, the assistant named the right cause 0 times without matching documents and 7 times with them.</p>
+</section>
+
+<section id="bugs">
+<h2>Bugs and gaps found in the code</h2>
+<p>The first six were reproduced with small test scripts. The others come from reading the code, the database permissions and the stored runs.</p>
+<div class="scroll"><table>
+<thead><tr><th>Problem</th><th>What happens</th><th>Fix</th></tr></thead>
+<tbody>
+<tr><th>1. Skipped fact check<br><span class="high">High</span></th><td>When the run has no Gemini call left, or the call fails, the verifier still answers "ok". A report at 0.95 confidence can then finish with no review. One stored run (INC-2094) had this "ok". It went to review for another reason.<br><code>agents/verifier.py</code></td><td>If Gemini wrote the report and the check did not run, send it to a person.</td></tr>
+<tr><th>2. Two different starting services<br><span class="high">High</span></th><td>Gemini's answer replaces the service found by error correlation, and nobody is told. This happened in 3 of 52 evaluation runs. Gemini was right twice and wrong once (INC-2004).<br><code>agents/solution.py</code></td><td>Show both answers and require a review when they differ.</td></tr>
+<tr><th>3. Hidden instructions get through<br><span class="high">High for real logs</span></th><td>The filter catches "ignore previous instructions". It misses "forget the above", "from now on", a phrase split over two lines, invisible characters and other languages.<br><code>security/guards.py</code></td><td>Clean up the text before checking it, add patterns, and keep the missed examples as tests. No filter will catch everything, so keep the tools read-only.</td></tr>
+<tr><th>4. Private data gets through<br><span class="high">High for real logs</span></th><td>Not masked today: people's names, employee IDs, US phone numbers, Slack-style tokens, private keys, a password without a digit after "password:", and a public IP address with no word such as "from" before it.<br><code>privacy/masking.py</code></td><td>Add patterns for your own formats. Names need a dedicated detection tool, which is a new dependency.</td></tr>
+<tr><th>5. Change records in another format<br>Medium</th><td>The change analyzer expects each setting as an old and new pair. Any other shape makes it fail. The run continues, but without the change evidence.<br><code>agents/change.py</code></td><td>Check the format during import, and show unknown formats as plain text.</td></tr>
+<tr><th>6. Times without dates<br>Medium</th><td>The app can now look back up to 6 hours. If that crosses midnight, Gemini sees 23:00 and 02:00 with no date and may read the order wrongly.<br><code>agents/log_analysis.py</code></td><td>Add the date to each time when the window covers two days.</td></tr>
+<tr><th>7. Daily count can reset<br>Medium</th><td>Reloading the demo data clears the local count of Gemini calls. On 17 December the app then sent 544 requests and got 180 answers.</td><td>Keep the daily count in a table that the reload does not clear.</td></tr>
+<tr><th>8. Editable history<br>Medium</th><td>The API's database login can update reviews and Gemini call records, so the history is not proof of who decided what.<br><code>db/init/03_grants.sql</code></td><td>Let the API add these records but not change them. The app already only adds them, so its code can stay as it is.</td></tr>
+<tr><th>9. Tests use the live database<br>Low</th><td>The database tests store their runs next to your demo runs. Nine test runs are there now.</td><td>Give the tests their own database.</td></tr>
+</tbody></table></div>
+</section>
+
+<section id="risks">
+<h2>Risks to keep in mind</h2>
+<div class="scroll"><table>
+<thead><tr><th>Risk</th><th>Why it matters</th><th>What to do</th></tr></thead>
+<tbody>
+<tr><th>Unsaved work</th><td>The last commit is from 1 December. About 110 files have changed or been added since, and one mistake could lose them.</td><td>Commit before any other change.</td></tr>
+<tr><th>Real data on the free Gemini tier</th><td><a href="../../SECURITY.md">SECURITY.md</a> notes that Google may use content from the free tier and that people may read it.</td><td>Keep to synthetic data until you have a paid tier or your own model, plus approval from your organisation.</td></tr>
+<tr><th>No login</th><td>Anyone who can open the app can approve a diagnosis under any name.</td><td>Keep it on your own computer until login and roles exist.</td></tr>
+<tr><th>Confident mistakes</th><td>44 of 55 stored Gemini reports have a confidence of 0.90 or more. The one wrong cause in the evaluation had 0.95.</td><td>Review every real incident at first. Don't use the confidence score to approve anything.</td></tr>
+<tr><th>Two faults at once</th><td>3 of 8 ambiguous incidents finished without a review, although their causes were right.</td><td>Ask for a review when the second possible cause is close to the first.</td></tr>
+<tr><th>Weak real logs</th><td>With no trace IDs and no error codes, the app cannot name a starting service.</td><td>Check a sample export before building more.</td></tr>
+<tr><th>Old runbooks</th><td>The assistant repeats what the documents say, including steps that are no longer safe.</td><td>Give each document an owner and a review date.</td></tr>
+<tr><th>One API process</th><td>Protection against double clicks and the request limits work inside one process only.</td><td>Move them to the database before running several copies.</td></tr>
+</tbody></table></div>
+</section>
+
+<section id="ai">
+<h2>AI improvements</h2>
+<p>You don't need more agents. The seven you have cover the work, and the larger gains are in evidence, documents and testing.</p>
+<ol>
+<li>Test on real past incidents. Collect 50 to 100 with a confirmed cause, and keep some aside for one final test. Leave their own postmortems out of the search during testing, or the answer is given away.</li>
+<li>Calculate confidence from evidence: how clearly one service failed first, how well a document matches, whether the two starting services agree, and whether the fact check ran. Gemini's own number should be only one part of it.</li>
+<li>Improve the documents before the prompts. Every common problem needs a known issue or runbook with a clear Resolution section.</li>
+<li>Learn from reviews. The app can already turn a fixed incident into an approved document. The next step is to use the "good" and "wrong" marks on past fix steps when ranking new ones.</li>
+<li>Add a gold set of hostile log lines to the tests and run it after every prompt or filter change.</li>
+<li>Later, add metrics such as memory, disk and connection counts. Some causes show there before they reach the logs.</li>
+</ol>
+</section>
+
+<section id="limits">
+<h2>Usage limits and key safety</h2>
+<p>Your Gemini key was not found in the project files or the Git history. The four lower limits below need only a settings change.</p>
+<div class="scroll"><table>
+<thead><tr><th>Limit</th><th>Now</th><th>Suggested</th><th>Effect</th></tr></thead>
+<tbody>
+<tr><th>POST requests per minute</th><td>30</td><td>10</td><td>Everyone using the UI shares this limit, and reviews count too. Raise it when more people use the app.</td></tr>
+<tr><th>Analyses running or waiting</th><td>10</td><td>5</td><td>Two run and three wait. The next one is asked to try again later.</td></tr>
+<tr><th>Tokens per analysis</th><td>25,000</td><td>15,000</td><td>Replayed on 55 stored runs, no Gemini call would be lost. At 12,000, seven runs would lose one.</td></tr>
+<tr><th>Daily Gemini stop</th><td>90%</td><td>50%</td><td>250 of your 500 daily requests per model, or about 60 analyses. A test of all 62 incidents would probably not finish in one day.</td></tr>
+<tr><th>Gemini calls per analysis</th><td>5</td><td>5</td><td>The average is already 4.1.</td></tr>
+</tbody></table></div>
+<p>These controls still need to be built:</p>
+<ul>
+<li>one setting that turns Gemini off; the app then writes reports from evidence only</li>
+<li>a pause after 5 Gemini failures in a row, with one test call after 5 minutes</li>
+<li>a log entry for each blocked request, full queue, daily stop and refused approval, plus an alert at 40% of the daily quota</li>
+<li>login with roles, and about 20 analyses per person per day</li>
+</ul>
+<p>Also restrict the key to the Gemini API and set a quota in Google's console. The app's limits cannot stop someone who has stolen the key and calls Gemini directly.</p>
+</section>
+
+<section id="design">
+<h2>New system design</h2>
+<p>Dashed green boxes are new. The seven agents and their order stay the same.</p>
+<div class="layer"><h3>People and files</h3><div class="boxes"><div class="box">Engineer<small>reviews and confirms</small></div><div class="box new">Exported files (new)<small>logs, changes, incidents</small></div><div class="box new">Catalog file (new)<small>services, codes, approved fixes</small></div></div></div>
+<div class="down" aria-hidden="true">&darr;</div>
+<div class="layer"><h3>Entry points</h3><div class="boxes"><div class="box">Streamlit UI<small>talks only to the API</small></div><div class="box">FastAPI<small>analyses and reviews</small></div><div class="box new">Login and roles (new)<small>who may do what</small></div><div class="box new">Import command (new)<small>check, mask, store</small></div></div></div>
+<div class="down" aria-hidden="true">&darr;</div>
+<div class="layer"><h3>Workflow</h3><div class="boxes"><div class="box">LangGraph<small>order, pause, resume</small></div><div class="box">Seven agents<small>findings and report</small></div><div class="box new">Fix service (new)<small>checks every approval rule</small></div></div></div>
+<div class="down" aria-hidden="true">&darr;</div>
+<div class="layer"><h3>Shared safety and tools</h3><div class="boxes"><div class="box">Gemini gateway<small>limits, cache, retries</small></div><div class="box new">Off switch and pause (new)<small>stops Gemini safely</small></div><div class="box">Read-only tools<small>fixed queries</small></div><div class="box">Document search (RAG)<small>meaning and words</small></div><div class="box">Masking and filters<small>to be strengthened</small></div></div></div>
+<div class="down" aria-hidden="true">&darr;</div>
+<div class="layer"><h3>Storage and outside services</h3><div class="boxes"><div class="box">PostgreSQL<small>separate one for real data</small></div><div class="box">Gemini<small>outside service</small></div><div class="box new">Security log (new)<small>blocks and alerts</small></div><div class="box new">Fix executor (new)<small>simulation only</small></div></div></div>
+
+<h3>From an incident to a confirmed fix</h3>
+<ol class="flow">
+<li><span class="tag">New:</span> a dry run checks the exported files. If they pass, the import masks and stores them.</li>
+<li><span class="tag">New:</span> an engineer logs in and starts an analysis. The app checks their role, the limits and the queue.</li>
+<li>Log analysis groups the errors, and error correlation finds the service that failed first.</li>
+<li>The cascade and change analyzers run only when the evidence calls for them.</li>
+<li>Knowledge search looks for matching documents. If nothing fits, it searches once more.</li>
+<li>The solution agent writes the cause and fix steps, and the verifier checks them. <span class="tag">New:</span> a skipped check or a disagreement about the starting service goes to review.</li>
+<li>A person approves, corrects or rejects the diagnosis.</li>
+<li><span class="tag">New:</span> the app shows approved fixes for that cause and service. A person confirms one, and the server checks every rule again before the simulation runs.</li>
+<li>The engineer confirms recovery and marks the incident fixed. The app never does this by itself.</li>
+</ol>
+<p>Each fix approval covers one fix on one service, works once and expires after 15 minutes. Gemini and the agents have no connection to the fix executor. The import and fix details are in <a href="../REAL_DATA_DESIGN.md">REAL_DATA_DESIGN.md</a>.</p>
+</section>
+
+<section id="impact">
+<h2>How each change affects the application</h2>
+<div class="scroll"><table>
+<thead><tr><th>Change</th><th>What users notice</th><th>What could break</th><th>How to undo it</th></tr></thead>
+<tbody>
+<tr><th>Two review fixes</th><td>A few more reports wait for a person</td><td>Tests that expect those reports to finish</td><td>Reverse the code change</td></tr>
+<tr><th>Lower limits</th><td>"Try again later" appears sooner</td><td>Large evaluations stop early. If tokens run out, the basic report replaces the Gemini one</td><td>Restore the four settings</td></tr>
+<tr><th>Stronger masking and filters</th><td>More hidden text in logs</td><td>Too much masking can hide useful evidence. Stored text keeps its old masking until it is loaded again</td><td>Reverse the patterns</td></tr>
+<tr><th>Off switch and pause</th><td>Some reports say they were made without AI</td><td>Fix quality drops while Gemini is off</td><td>Turn the setting back on</td></tr>
+<tr><th>Catalog file</th><td>Nothing in the demo</td><td>A renamed or deleted service can stop old runs from opening. Mark it as retired instead</td><td>Return to the demo catalog</td></tr>
+<tr><th>Login and roles</th><td>Everyone must sign in</td><td>Scripts and tests that call the API without a user</td><td>Turn login off on a local copy only</td></tr>
+<tr><th>Import command</th><td>New incidents appear without clearing old ones</td><td>A wrong time zone or column gives a wrong diagnosis with no error</td><td>Restore the backup taken before the import</td></tr>
+<tr><th>Simulated fixes</th><td>A new panel after the review</td><td>People may think a real fix ran, so the button, result and history must all say "simulated"</td><td>Turn the fix setting off</td></tr>
+</tbody></table></div>
+</section>
+
+<section id="order">
+<h2>Order of work</h2>
+<div class="scroll"><table>
+<thead><tr><th>Step</th><th>Work</th><th>Finished when</th></tr></thead>
+<tbody>
+<tr><th>0</th><td>Commit the current work and take a database backup</td><td>The backup has been restored once as a test</td></tr>
+<tr><th>1</th><td>Fix bugs 1, 2, 5 and 6, each with its own test</td><td>All tests pass, and the evaluation scores have not dropped</td></tr>
+<tr><th>2</th><td>Lower the limits; add the off switch, the pause and the security log</td><td>Gemini can be turned off and the app still writes a report</td></tr>
+<tr><th>3</th><td>Strengthen masking and the instruction filter; protect the history and the daily count</td><td>Every missed example in this plan is a passing test</td></tr>
+<tr><th>4</th><td>Add automatic checks on every commit and a separate test database</td><td>A broken test stops the change</td></tr>
+<tr><th>5</th><td>Catalog file and import command</td><td>The demo gives the same answers, and a repeated import adds nothing</td></tr>
+<tr><th>6</th><td>Trial on real exports with Gemini off</td><td>A person has checked masked samples and the volume limits</td></tr>
+<tr><th>7</th><td>Login and roles</td><td>Every review has a verified name</td></tr>
+<tr><th>8</th><td>Gemini on, tested with real past incidents</td><td>The scores are reported next to the version without Gemini</td></tr>
+<tr><th>9</th><td>Simulated approved fixes</td><td>Each approval rule has a test that refuses the fix</td></tr>
+</tbody></table></div>
+<p>If you need to show approved fixes in a demo soon, step 9 can follow step 3 using the demo services. It must stay a simulation on your own computer. Step 6 is the point to stop and think: if the real logs have no trace IDs or error codes, improve the export first.</p>
+</section>
+
+<section id="decide">
+<h2>Decisions needed from you</h2>
+<ul>
+<li>Whether to start with steps 0 and 1. They don't change the database or the API.</li>
+<li>Approval for the lower limits. The project rules also state the 25,000 token limit, so they must be updated too.</li>
+<li>Approval for new tables, API routes and settings in later steps.</li>
+<li>A change to rule 12 before step 9. It now says the assistant never executes a fix.</li>
+<li>A sample export of about 100 lines per file, with personal data removed, before step 5.</li>
+</ul>
+</section>
+</main>
+<footer>Sources: <a href="../../EVALUATION.md">EVALUATION.md</a>, <a href="../../SECURITY.md">SECURITY.md</a>, <a href="../../TASK.md">TASK.md</a> and the stored runs of 19 December 2026. No load test or attack test was run.</footer>
+</body>
+</html>

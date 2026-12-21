@@ -34,8 +34,8 @@ Most of an incident's downtime goes on finding the cause, not fixing it. Enginee
 | ID | Requirement |
 |---|---|
 | NFR-1 | Runs locally with Docker Compose; one command each to start the database, load data and start the app. |
-| NFR-2 | p50 ≤ 25 s and p95 ≤ 60 s per analysis (excluding rate-limit waiting); ≤ 5 LLM calls and ≤ 25 k tokens per run; 180 s deadline. |
-| NFR-3 | No PII in LLM payloads; synthetic data only; ₹0 spend. |
+| NFR-2 | p50 ≤ 25 s and p95 ≤ 60 s per analysis (excluding rate-limit waiting); ≤ 5 LLM calls and ≤ 18 k tokens per run; 180 s deadline. |
+| NFR-3 | No PII in LLM payloads; only synthetic data goes to the LLM; ₹0 spend. Masked real data is allowed only in the separate copy (`config/real.env`), with the LLM off. |
 | NFR-4 | Read-only, allow-listed agent tools; least-privilege database roles; ports bound to 127.0.0.1; non-root containers. |
 | NFR-5 | Structured, validated outputs; every run ends completed, awaiting_review or failed with a reason. |
 | NFR-6 | Reproducible: the dataset is byte-identical from a seed; evaluation reports record the commit, model and settings. |
@@ -66,6 +66,6 @@ Results are reported as counts next to percentages ("19/25"). They're an upper b
 ## Constraints and assumptions
 
 - Four focused days, one engineer, one laptop (Windows 11, Docker Desktop, ≥ 16 GB RAM).
-- Gemini free tier: quotas per project and model, resetting at midnight Pacific (13:30 IST). Content may be used by Google, so all data is synthetic.
+- Gemini free tier: quotas per project and model, resetting at midnight Pacific (13:30 IST). Content may be used by Google, so only synthetic data is sent to it.
 - The Google Cloud project behind the key has no billing account linked.
 - Logs arrive as a batch, not a stream.

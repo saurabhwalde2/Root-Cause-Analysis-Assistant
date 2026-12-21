@@ -24,7 +24,7 @@ Non-negotiable rules for anyone changing this code, human or AI assistant. If a 
 
 ## Budgets and limits
 
-15. Per run: ≤ 5 LLM calls (2 reserved for solution and verifier), ≤ 25 k tokens, ≤ 2 search attempts, ≤ 1 regeneration, recursion limit 25, 180 s deadline. Per prompt: ≤ 8 k input tokens. Per agent turn: ≤ 3 tool calls.
+15. Per run: ≤ 5 LLM calls (2 reserved for solution and verifier), ≤ 18 k tokens, ≤ 2 search attempts, ≤ 1 regeneration, recursion limit 25, 180 s deadline. Per prompt: ≤ 8 k input tokens. Per agent turn: ≤ 3 tool calls.
 16. Don't set Gemini temperature, top_p or top_k. Use `thinking_level`.
 17. Model IDs come from settings. Never hard-code a model name.
 18. Tunable numbers live in `config/rca.env`, not in code.

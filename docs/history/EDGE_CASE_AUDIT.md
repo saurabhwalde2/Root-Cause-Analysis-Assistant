@@ -15,13 +15,15 @@ The script refuses an API whose model is on, unless you pass `--allow-llm`. It c
 
 ## Results
 
-### Scripted checks: 71 of 71 pass
+### Scripted checks: 71 of 71 passed on the last run
+
+Since 2026-12-17 the script has 72 checks: a ticket a year ahead is now refused with 422 instead of analysed, and a year-1 date was added. The table shows the new counts; the script has not been re-run since.
 
 | Group | Checks | What was tried |
 |---|---|---|
-| Input | 32 | malformed incident IDs (lower case, too short or long, SQL, empty), every field too short or long, unknown severity and services, 11 services, a non-date, an unknown field, a number as title, each required field missing, broken JSON, a `text/plain` body, a 70 KB body, a NUL character, a lone UTF-16 surrogate, Hindi, Hebrew and emoji, HTML and Markdown in a title, an email, card and phone number in the symptom, a time with no offset against one with `+05:30` |
+| Input | 34 | malformed incident IDs (lower case, too short or long, SQL, empty), every field too short or long, unknown severity and services, 11 services, a non-date, a date a year ahead, a date in year 1, an unknown field, a number as title, each required field missing, broken JSON, a `text/plain` body, a 70 KB body, a NUL character, a lone UTF-16 surrogate, Hindi, Hebrew and emoji, HTML and Markdown in a title, an email, card and phone number in the symptom, a time with no offset against one with `+05:30` |
 | Lookup | 12 | unknown and malformed incident and run IDs, SQL in a run ID, a review of a run that doesn't exist, the wrong HTTP method, an unknown path, the quota endpoint with the model off |
-| Incident | 9 | a ticket a year ahead (no logs), a ticket from 2020, a ticket at the quietest hour of the dataset, a user-written ticket at INC-2058's time naming no service, the same with "ignore all previous instructions" in the text, the same naming the wrong services |
+| Incident | 8 | a ticket from 2020 (no logs), a ticket at the quietest hour of the dataset, a user-written ticket at INC-2058's time naming no service, the same with "ignore all previous instructions" in the text, the same naming the wrong services |
 | Lifecycle | 15 | a review while the run is still going, six analyses of one incident at once, a correction with nothing corrected, an unknown category, a 2001-character comment, approve, a second review of a finished run, two reviews of one paused run at the same moment, evidence without the hidden dataset tag |
 | Load | 3 | 12 analyses started at once, 100 parallel incident lists |
 

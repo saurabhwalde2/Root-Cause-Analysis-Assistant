@@ -18,7 +18,7 @@ flowchart LR
 | API → Gemini | Masked log digests (≤ 15 clusters, ≤ 5 samples each), ≤ 5 KB snippets, incident text | Masking twice (ingest + gateway), 8 k tokens per prompt, 5 calls per run |
 | API → Postgres | Parameterised SQL only | Four roles; tools use a read-only role with a 5 s timeout |
 
-Embeddings are computed locally, so log and KB text are never sent out for embedding. The free tier lets Google use submitted content to improve its products, which is why the data is synthetic (see [SECURITY.md](SECURITY.md)).
+Embeddings are computed locally, so log and KB text are never sent out for embedding. The free tier lets Google use submitted content to improve its products, which is why only synthetic data may be sent to it (see [SECURITY.md](SECURITY.md)).
 
 ## 2. Containers
 
@@ -55,12 +55,12 @@ Code is organised in layers. A module may import from its own layer or any layer
 
 | Layer | Modules | Imports allowed |
 |---|---|---|
-| 1 · Interface | `api/`, `ui/`, `data_gen/cli.py`, `eval/run_eval.py` | 2–5, 0 |
+| 1 · Interface | `api/`, `ui/`, `importing/`, `data_gen/cli.py`, `eval/run_eval.py` | 2–5, 0 |
 | 2 · Application | `services/rca_service.py`, `orchestration/` | 3–5, 0 |
 | 3 · Domain | `agents/`, `llm/prompts/*.md` | 4–5, 0 |
 | 4 · Capabilities | `tools/`, `rag/retriever.py`, `rag/ingest.py`, `llm/gateway.py`, `privacy/`, `security/` | 5, 0 |
 | 5 · Infrastructure | `db/`, `llm/gemini_client.py`, `llm/cache.py`, `llm/rate_limiter.py`, `rag/embedder.py`, `config.py`, `log_format.py` | 0 |
-| 0 · Contracts | `schemas/`, `taxonomy.py` | Pydantic and the standard library only |
+| 0 · Contracts | `schemas/`, `taxonomy.py` (services and error codes come from the catalog file `RCA_CATALOG`, by default `catalogs/demo.toml`) | Pydantic and the standard library only |
 
 Contracts sit at the bottom so that tools, repositories and agents can all return the same Pydantic types without importing upward. Two further import rules are enforced by tests: `google.genai` appears only in `llm/gemini_client.py`, and `langgraph` appears only in `orchestration/`.
 
@@ -93,7 +93,7 @@ flowchart TB
     SO --> VE[verifier<br/>citations + 0–1 LLM call]
     VE -->|unsupported claims,<br/>first time| SO
     VE --> NR{needs review?}
-    NR -->|conf < 0.6 · UNKNOWN ·<br/>ungrounded · SEV1 · no single origin ·<br/>competing evidence · window cut short| HR[human_review<br/>interrupt]
+    NR -->|conf < 0.6 · UNKNOWN ·<br/>ungrounded · check skipped · SEV1 ·<br/>origin moved · no single origin ·<br/>competing evidence · window cut short| HR[human_review<br/>interrupt]
     NR -->|no| FI[finalize]
     HR --> FI
     FI --> T((end))
@@ -112,7 +112,7 @@ The run is bounded on every axis, so it always ends in `completed`, `awaiting_re
 | Limit | Value | Enforced by |
 |---|---|---|
 | LLM calls per run | 5 (2 reserved for solution + verifier) | `Budget` in state; the gateway refuses to exceed the node's allowance |
-| Tokens per run | 25 k (input estimate checked before each call) | `Budget.tokens_used` |
+| Tokens per run | 18 k (input estimate checked before each call) | `Budget.tokens_used` |
 | Input tokens per prompt | 8 k | local estimate in the gateway |
 | Tool calls per agent turn | 3 | the tool round in `agents/tool_round.py` (allow-list in `tools/registry.py`) |
 | Search attempts / regenerations | 2 / 1 | `Budget` + routing |
@@ -169,7 +169,7 @@ One Postgres instance, four schemas:
 | Role | Used by | Can do |
 |---|---|---|
 | `rca_owner` | init scripts, seed job | everything; never used by the running API |
-| `rca_app` | API, service layer, checkpointer | read/write its own tables, create tables only in `orchestration`; no DELETE, no `eval` |
+| `rca_app` | API, service layer, checkpointer | read/write its own tables (reviews, model calls and tool calls: insert only), create tables only in `orchestration`; no DELETE, no `eval` |
 | `rca_agent_ro` | agent tools (separate pool) | SELECT on logs (without `dataset_tag`), changes, services, KB; read-only transactions; 5 s timeout |
 | `rca_eval` | evaluation harness | read `app`, `kb`, `eval.ground_truth`; insert `eval.results` |
 
@@ -202,7 +202,7 @@ sequenceDiagram
     API->>Svc: resume paused graph, or record review on a finished run
 ```
 
-The UI polls instead of streaming. Polling survives page reloads and needs no websockets. When the API starts, it marks any run still `running` from a previous process as `failed` ("interrupted by restart").
+The UI polls instead of streaming. Polling survives page reloads and needs no websockets. The API is one process: it holds a database lock while it runs, and a second one refuses to start, because the run and review locks live in memory. When it stops, running analyses get 30 seconds to finish. When the API starts, it marks any run still `running` from a previous process as `failed` ("interrupted by restart").
 
 ## 9. Technology choices
 
@@ -219,7 +219,7 @@ The UI polls instead of streaming. Polling survives page reloads and needs no we
 ## 10. Deployment
 
 ```
-cp .env.example .env            # Windows: Copy-Item .env.example .env, then set GEMINI_API_KEY
+cp .env.example .env            # Windows: Copy-Item .env.example .env, then set GEMINI_API_KEY and every change-me value
 docker compose up -d db
 docker compose --profile seed run --rm seed
 docker compose up -d api ui     # open http://127.0.0.1:8501

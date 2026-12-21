@@ -163,7 +163,7 @@ td:first-child{white-space:nowrap;font-weight:500}
 </ul>
 <h3>Limits on every run</h3>
 <ul>
-<li>At most 5 model calls, 25,000 tokens and 8,000 input tokens per prompt.</li>
+<li>At most 5 model calls, 18,000 tokens and 8,000 input tokens per prompt.</li>
 <li>One query expansion and one regeneration; a graph step limit of 25.</li>
 <li>A 180-second deadline, checked before every model attempt and every rate-limit wait.</li>
 <li>No model, no quota or no time left: each step takes its deterministic path, and the run still ends with a report.</li>
@@ -254,7 +254,7 @@ td:first-child{white-space:nowrap;font-weight:500}
 <li><b>Size</b><span>≤ 8,000 input tokens, estimated locally</span></li>
 <li><b>Cache</b><span>an identical earlier request is answered from Postgres</span></li>
 <li><b>Budget</b><span>tokens left in the run, calls left for the step</span></li>
-<li><b>Quota and rate</b><span>daily stop at 90 %, 80 % of the per-minute limit, never past the deadline</span></li>
+<li><b>Quota and rate</b><span>daily stop at 50 %, 80 % of the per-minute limit, never past the deadline</span></li>
 <li><b>Send</b><span>retries with backoff, then the fallback model</span></li>
 <li><b>Validate</b><span>Pydantic schema; one repair, then the deterministic path</span></li>
 </ol>

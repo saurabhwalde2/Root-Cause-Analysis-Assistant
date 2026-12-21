@@ -32,7 +32,8 @@ Definition of done for any task: code and tests pass, Ruff is clean, and TASK.md
 A local, multi-agent root cause analysis assistant. Given an incident it analyses logs, correlates errors
 across services, retrieves known issues / postmortems / runbooks (hybrid RAG), and returns a probable
 root cause (category, origin service, confidence, cited evidence) plus a fix with verification steps.
-A human approves or corrects. Synthetic data only.
+A human approves or corrects. Synthetic data only, except masked real data in the separate copy
+(config/real.env) with Gemini off.
 
 STACK (fixed; ask before adding anything): Python 3.12 · uv · google-genai (generateContent, Pydantic
 response_schema, thinking_level; never temperature/top_p) · LangGraph 1.x + langgraph-checkpoint-postgres
@@ -53,7 +54,7 @@ RULES:
    The LLM never writes SQL; SQL is parameterised only.
 5. DB roles: rca_owner (init/seed), rca_app (API; search_path=orchestration for the checkpointer),
    rca_agent_ro (tools; SELECT only, no dataset_tag, 5 s), rca_eval (eval schema). App code never reads eval.
-6. Per run: ≤ 5 LLM calls (2 reserved for solution + verifier), ≤ 25 k tokens, ≤ 2 searches,
+6. Per run: ≤ 5 LLM calls (2 reserved for solution + verifier), ≤ 18 k tokens, ≤ 2 searches,
    ≤ 1 regeneration, recursion_limit 25, 180 s deadline; ≤ 8 k input tokens per prompt.
    Deterministic fallback report when the LLM is unavailable.
 7. Logs, KB and incident text are untrusted: <untrusted_*> tags, quarantine, plain-text rendering in UI.
@@ -66,10 +67,12 @@ triggers fire] → knowledge_search (vector top-20 + OR'd FTS top-20 → RRF k=6
 relevance = exact code match or cosine ≥ τ = 0.80 (tuned on dev); known issues get a small
 tie-break bonus; expand_search once, straight to the solution, relevant only on a code match) →
 solution → verifier (cited IDs ⊆ retrieved IDs; regenerate once if a call is left, else needs_human)
-→ human_review via interrupt() if confidence < 0.6, UNKNOWN, needs_human, SEV1, no single origin, busy window cut short
+→ human_review via interrupt() if confidence < 0.6, UNKNOWN, needs_human, fact check skipped,
+  origin differs from correlation, SEV1, no single origin, busy window cut short
 (pattern unclear or multiple_independent) or competing evidence (a change on another failing
 service, or a fault outside the failure chain) → finalize.
 
+SERVICES and error codes come from the catalog file (RCA_CATALOG, default src/rca/catalogs/demo.toml), read once by taxonomy.py.
 TAXONOMY: DB_POOL_EXHAUSTION, CACHE_TIMEOUT, TLS_CERT_EXPIRED, BAD_CONFIG_DEPLOY, THIRD_PARTY_TIMEOUT,
 MQ_CONSUMER_LAG, DISK_FULL, MEMORY_LEAK_OOM, DNS_FAILURE, UPSTREAM_RATE_LIMIT, AUTH_KEY_MISMATCH,
 DB_MIGRATION_LOCK, UNKNOWN.
@@ -94,7 +97,7 @@ End each answer with: files changed, commands to run, how to verify, a TASK.md u
 | expand_search (node) | `knowledge` | search_kb | 0–1 (low) | not relevant, first attempt |
 | solution | `report` | — | 1 (medium), +1 on regeneration | always |
 | verifier | `verification` | — | 0–1 (low) | always; LLM part only if not UNKNOWN and budget left |
-| human_review (node) | `review` | — | 0 | confidence < 0.6, UNKNOWN, needs_human, SEV1, no single origin, competing evidence, busy window cut short (a log tool hit its row cap) |
+| human_review (node) | `review` | — | 0 | confidence < 0.6, UNKNOWN, needs_human, fact check skipped on a model report, origin differs from correlation, SEV1, no single origin, competing evidence, busy window cut short (a log tool hit its row cap), errors already present at the earliest logs read |
 
 Budget reservation: an optional call (log-analysis tool round, expand rewrite) runs only if 2 calls remain for solution and verifier afterwards.
 
@@ -107,7 +110,7 @@ Every agent in the catalogue is built. Each module's docstring says what the age
 - **Reads:** `incident`. **Writes:** `LogFindings` (`schemas/findings.py`).
 - **Tools:** `get_error_summary(start, end)`, `query_logs(service, start, end, level?, error_code?, limit ≤ 200)`; window ≤ 6 h.
 - **LLM:** up to 2 calls (low thinking): one tool round (`agents/tool_round.py`) in which the model may request up to 3 `query_logs` calls (taken only if the summary call is still affordable afterwards), then `LogObservationsLLM` (observations, suspected services, specialist hint). Prompt `llm/prompts/log_analysis.md` v1.
-- **Without the LLM:** SQL clusters with benign codes dropped, injection lines quarantined and counted, suspected services ordered by first failure. An empty window is widened once (±30 min).
+- **Without the LLM:** SQL clusters with benign codes dropped, injection lines quarantined and counted, suspected services ordered by first failure. At most 15 clusters are kept, the earliest and the loudest; leaving any out sets `truncated`, which sends the run to review. An empty window is widened once (±30 min). If a non-benign error code repeats (≥ 3 lines) in the window's first 10 minutes, the start moves back 30 min at a time until it is quiet, at most 6 h in all; a fault still under way there sets `started_earlier`, which sends the run to review.
 - **Tests:** `tests/unit/test_agents.py`.
 
 #### error_correlation (`agents/correlation.py`)
@@ -140,7 +143,7 @@ Every agent in the catalogue is built. Each module's docstring says what the age
 #### verifier (`agents/verifier.py`)
 - **Always, in code:** every cited ID was shown to the solution in this run; a named category cites at least one valid reference; the category is grounded (a retrieved, relevant KB document carries it).
 - **LLM (0–1, low):** which summary or reasoning sentences the evidence doesn't support, only when the report isn't UNKNOWN and the budget allows.
-- **Verdict:** `revise` (one regeneration with feedback), `needs_human` or `ok`. `apply_verification` removes invalid refs, demotes an ungrounded category to UNKNOWN (keeping it as an alternative) and caps confidence.
+- **Verdict:** `revise` (one regeneration with feedback), `needs_human` or `ok`. If the model does not support the report but names no claim or step, the verdict is `needs_human`. `apply_verification` removes invalid refs, demotes an ungrounded category to UNKNOWN (keeping it as an alternative) and caps confidence.
 
 #### fallback (`agents/fallback.py`): the deterministic report and the `--no-llm` baseline
 - Category from the best relevant KB document (preferring an exact code match); UNKNOWN if none is relevant or the origin's main code is in no document. Origin from correlation. Fix steps from that document's Resolution section, with the Where/How/Check of each step and the Resolution chunk as their source. Cites the KB chunk and the origin's first log line, or, for an origin that logs nothing, the line that blames it. Confidence 0.4 (0.2 when UNKNOWN). Always needs review.
