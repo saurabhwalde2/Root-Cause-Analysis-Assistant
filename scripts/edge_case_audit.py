@@ -3,10 +3,11 @@
     uv run python scripts/edge_case_audit.py --api http://127.0.0.1:8001
 
 Point it at an API started without a model key (GEMINI_API_KEY=replace-me) so it spends no
-quota; it refuses an API whose /health says the LLM is on unless --allow-llm is given. It
-creates custom incidents (IDs INC-9xxxxx) and runs, and prints one line per check with what
+quota, and with API_POST_PER_MIN=0: the audit sends far more than 30 POSTs a minute. It
+refuses an API whose /health says the LLM is on unless --allow-llm is given. It creates custom
+incidents (IDs INC-9xxxxx) and runs, and prints one line per check with what
 was expected and what happened. Infrastructure cases (database down, API restarts) are run by
-hand and recorded in docs/EDGE_CASE_AUDIT.md.
+hand and recorded in docs/history/EDGE_CASE_AUDIT.md.
 """
 
 import argparse
@@ -130,6 +131,10 @@ class Audit:
             "unknown service": {"affected_services": ["billing-service"]},
             "11 affected services": {"affected_services": ["api-gateway"] * 11},
             "reported_at not a date": {"reported_at": "yesterday"},
+            "reported_at a year ahead": {
+                "reported_at": (datetime.now(UTC) + timedelta(days=365)).isoformat()
+            },
+            "reported_at in year 1": {"reported_at": "0001-01-01T00:00:00Z"},
             "unknown extra field": {"priority": "high"},
             "title is a number": {"title": 12345},
         }
@@ -181,14 +186,14 @@ class Audit:
         self.expect_status(group, "HTML and Markdown in the title (stored as text)", response, 201)
 
         response, body = self.create(
-            symptom="Reported by priya.42@example.com, card 4111 1111 1111 1111, "
+            symptom="Reported by customer.42@example.com, card 4111 1111 1111 1111, "
             "phone +91 98765 43210"
         )
         if self.expect_status(group, "PII in the symptom", response, 201):
             stored = response.json()["symptom"]
             leaked = [
                 v
-                for v in ("priya.42@example.com", "4111 1111 1111 1111", "98765 43210")
+                for v in ("customer.42@example.com", "4111 1111 1111 1111", "98765 43210")
                 if v in stored
             ]
             self.record(group, "PII masked before storing", not leaked, stored)
@@ -252,16 +257,6 @@ class Audit:
         """Tickets a real user might file: no logs, a quiet hour, a copy of a real incident."""
         group = "incident"
         reference = self.seeded("INC-2058")
-
-        far_future = self.incident(
-            reported_at=(datetime.now(UTC) + timedelta(days=365)).isoformat()
-        )
-        self._run_custom(
-            group,
-            "ticket with no logs in its window (a year ahead)",
-            far_future,
-            expect_unknown=True,
-        )
 
         before_data = self.incident(reported_at="2020-01-01T00:00:00Z")
         self._run_custom(

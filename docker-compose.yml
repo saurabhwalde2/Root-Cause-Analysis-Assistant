@@ -11,6 +11,17 @@ x-app-image: &app-image
   build: { context: ., dockerfile: docker/app.Dockerfile, target: runtime }
   image: rca-app:local
 
+# Without a limit, container logs grow until the disk is full.
+x-logs: &logs
+  driver: json-file
+  options: { max-size: "10m", max-file: "5" }
+
+# api and ui run as an ordinary user and need no special rights.
+x-locked-down: &locked-down
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  logging: *logs
+
 x-in-docker-db: &in-docker-db
   DB_HOST: db
   DB_PORT: "5432"
@@ -30,6 +41,8 @@ services:
       - pgdata:/var/lib/postgresql              # PG18 images keep data under /var/lib/postgresql/18/
       - ./db/init:/docker-entrypoint-initdb.d:ro  # runs only on first start (empty volume)
     shm_size: 256mb
+    mem_limit: 3g
+    logging: *logs
     restart: unless-stopped
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
@@ -48,14 +61,36 @@ services:
       PSEUDONYM_SECRET: ${PSEUDONYM_SECRET:?set PSEUDONYM_SECRET in .env}
       SEED: ${SEED:-42}
       SCALE: ${SCALE:-medium}
-    command: ["sh", "-c", "rca-gen --seed $$SEED --scale $$SCALE --out /tmp/data && rca-seed --data /tmp/data"]
+      DOMAIN: ${DOMAIN:-it}  # "it" (internal IT services) or "shop"
+    # rca-migrate records the schema version, so later migrations know where this database starts.
+    command: ["sh", "-c", "rca-gen --seed $$SEED --scale $$SCALE --domain $$DOMAIN --out /tmp/data && rca-seed --data /tmp/data && rca-migrate"]
+    depends_on: { db: { condition: service_healthy } }
+
+  # Loads exported files from ./imports (rca-import); see config/real.env for where to run it.
+  import:
+    <<: *app-image
+    profiles: ["import"]
+    env_file: [config/rca.env]
+    environment:
+      <<: *in-docker-db
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      PSEUDONYM_SECRET: ${PSEUDONYM_SECRET:?set PSEUDONYM_SECRET in .env}
+      RCA_CATALOG: ${RCA_CATALOG:-}
+    volumes:
+      - ./config:/app/config:ro
+      - ./imports:/app/imports:ro
+    entrypoint: ["rca-import"]
+    command: ["--help"]
     depends_on: { db: { condition: service_healthy } }
 
   # The API: the only service that talks to the database and to Gemini.
   # Without a real GEMINI_API_KEY it runs deterministically (evidence-only reports).
+  # API_ENV_FILE is read last: config/real.env uses it to switch the model off.
   api:
-    <<: *app-image
-    env_file: [config/rca.env]
+    <<: [*app-image, *locked-down]
+    mem_limit: 2g               # about 310 MB in use after start, with the embedding model
+    stop_grace_period: 45s      # lets running analyses finish (SHUTDOWN_WAIT_S is 30)
+    env_file: [config/rca.env, "${API_ENV_FILE:-config/rca.env}"]
     environment:
       <<: *in-docker-db
       RCA_APP_PASSWORD: ${RCA_APP_PASSWORD}
@@ -63,10 +98,11 @@ services:
       PSEUDONYM_SECRET: ${PSEUDONYM_SECRET:?set PSEUDONYM_SECRET in .env}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-replace-me}
       LLM_MODEL_DEFAULT: ${LLM_MODEL_DEFAULT:-gemini-3.5-flash-lite}
-      LLM_MODEL_QUALITY: ${LLM_MODEL_QUALITY:-gemini-3.8-flash}
       LLM_MODEL_FALLBACK: ${LLM_MODEL_FALLBACK:-gemini-3.1-flash-lite}
       LLM_RPM: ${LLM_RPM:?set LLM_RPM in .env}
       LLM_RPD: ${LLM_RPD:?set LLM_RPD in .env}
+      RCA_CATALOG: ${RCA_CATALOG:-}  # empty: the demo catalog
+    volumes: ["./config:/app/config:ro"]
     ports: ["127.0.0.1:8000:8000"]
     restart: unless-stopped
     depends_on: { db: { condition: service_healthy } }
@@ -79,9 +115,18 @@ services:
 
   # The UI talks to the API only: no database credentials, no API key.
   ui:
-    <<: *app-image
+    <<: [*app-image, *locked-down]
+    mem_limit: 1g
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8501/_stcore/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      start_period: 30s
+      retries: 5
     environment:
       API_BASE_URL: http://api:8000
+      RCA_CATALOG: ${RCA_CATALOG:-}
+    volumes: ["./config:/app/config:ro"]
     command:
       - streamlit
       - run
@@ -106,8 +151,9 @@ services:
     restart: unless-stopped
     depends_on: { api: { condition: service_healthy } }
 
-  # Runs the suite against the Docker database. It needs every role (the grant-matrix tests
-  # connect as each one) but no Gemini key: tests use scripted fakes.
+  # Runs the suite against its own database, rca_test, which tests/conftest.py builds on first use;
+  # the demo database is never touched. It needs every role (the grant-matrix tests connect as
+  # each one) but no Gemini key: tests use scripted fakes.
   test:
     build: { context: ., dockerfile: docker/app.Dockerfile, target: test }
     image: rca-app:test
@@ -124,6 +170,7 @@ services:
       - ./tests:/app/tests:ro
       - ./scripts:/app/scripts:ro
       - ./config:/app/config:ro
+      - ./db:/app/db:ro
       - ./.env.example:/app/.env.example:ro
     depends_on: { db: { condition: service_healthy } }
 

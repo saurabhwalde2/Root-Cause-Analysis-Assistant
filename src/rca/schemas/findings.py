@@ -41,7 +41,10 @@ class LogFindings(BaseModel):
     suspected_services: list[ServiceId] = Field(default_factory=list)
     requested_specialists: list[Literal["cascade", "change"]] = Field(default_factory=list)
     injection_flags: int = 0
-    truncated: bool = False  # the window held more error clusters than the log tool returns
+    # The instruction-like lines hidden from the model, so a person can read them as stored.
+    quarantined_log_ids: list[int] = Field(default_factory=list)
+    truncated: bool = False  # some error clusters or messages were left out
+    started_earlier: bool = False  # errors were under way at the earliest start we may read
 
 
 class Hypothesis(BaseModel):

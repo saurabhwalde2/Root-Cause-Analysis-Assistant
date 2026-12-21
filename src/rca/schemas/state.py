@@ -8,7 +8,7 @@ can run in the same step).
 import operator
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from rca.schemas.findings import CorrelationReport, LogFindings
 from rca.schemas.incident import IncidentInput
@@ -23,7 +23,7 @@ class Budget(BaseModel):
     llm_calls_used: int = 0
     max_llm_calls: int = 5
     tokens_used: int = 0
-    max_tokens: int = 25_000
+    max_tokens: int = 18_000
     search_attempts: int = 0
     max_search_attempts: int = 2  # initial + one expansion
     regenerations: int = 0
@@ -52,18 +52,37 @@ class VerificationResult(BaseModel):
     category_grounded: bool = True
     has_evidence: bool = True
     unsupported_claims: list[str] = Field(default_factory=list)
+    unsupported_steps: list[int] = Field(default_factory=list)  # fix step numbers
     llm_checked: bool = False
     notes: list[str] = Field(default_factory=list)
 
 
+class StepVerdict(BaseModel):
+    """A reviewer's view of one suggested fix step, by its number in the report."""
+
+    order: int = Field(ge=1, le=10)
+    verdict: Literal["good", "wrong", "not_tried"]
+    note: str | None = Field(default=None, max_length=500)
+
+
 class HumanReview(BaseModel):
-    """A reviewer's decision, with corrections if any."""
+    """A reviewer's decision, with corrections and per-step verdicts if any."""
 
     decision: Literal["approved", "corrected", "rejected"]
     corrected_category: RootCauseCategory | None = None
     corrected_origin: ServiceId | None = None
     comments: str | None = Field(default=None, max_length=2000)
     reviewer: str = "local-user"
+    step_verdicts: list[StepVerdict] = Field(default_factory=list, max_length=10)
+
+    @model_validator(mode="after")
+    def _one_verdict_per_step(self) -> "HumanReview":
+        """Each step is judged at most once, and the list is kept in step order."""
+        orders = [verdict.order for verdict in self.step_verdicts]
+        if len(orders) != len(set(orders)):
+            raise ValueError("each fix step can have only one verdict")
+        self.step_verdicts.sort(key=lambda verdict: verdict.order)
+        return self
 
 
 class StepError(BaseModel):

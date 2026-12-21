@@ -62,7 +62,7 @@ class ServiceGraphArgs(_Args):
 class DeployEventsArgs(_Windowed):
     """Deploys, config changes, key rotations and migrations in a window."""
 
-    services: list[ServiceId] = Field(default_factory=list, max_length=10)
+    services: list[ServiceId] = Field(default_factory=list)
 
 
 class SearchKbArgs(_Args):

@@ -5,6 +5,7 @@ The API holds two pools: `app` (rca_app, read/write on its own tables) and `agen
 one-off jobs, which open a single connection with `connect()`.
 """
 
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Literal
@@ -16,6 +17,11 @@ from psycopg_pool import ConnectionPool
 from rca.config import Settings
 
 Role = Literal["owner", "app", "agent_ro", "eval"]
+API_LOCK = 0x726361  # "rca": the advisory lock an API process holds on its database
+
+
+class AlreadyRunning(RuntimeError):
+    """Another API process is using this database."""
 
 
 def _configure(conn: psycopg.Connection) -> None:
@@ -43,6 +49,27 @@ def make_pool(
     )
     pool.open(wait=True, timeout=10)
     return pool
+
+
+def claim_database(settings: Settings, wait_s: float = 10.0) -> psycopg.Connection:
+    """Make this the only API process on the database; close the connection to let go.
+
+    Its run and review locks and its limits live in memory, so a second process could analyse
+    or review the same incident twice. Waits up to `wait_s` for a process that is stopping,
+    then raises AlreadyRunning.
+    """
+    # shortcut: a database restart drops the lock unnoticed; use shared locks for more processes.
+    conn = psycopg.connect(settings.dsn("app"), autocommit=True, connect_timeout=5)
+    give_up_at = time.monotonic() + wait_s
+    while not conn.execute("SELECT pg_try_advisory_lock(%s)", (API_LOCK,)).fetchone()[0]:
+        if time.monotonic() >= give_up_at:
+            conn.close()
+            raise AlreadyRunning(
+                f"another API process is using the database {settings.postgres_db!r}; "
+                "stop it first, only one may run"
+            )
+        time.sleep(0.2)
+    return conn
 
 
 @contextmanager

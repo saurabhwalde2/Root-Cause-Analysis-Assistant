@@ -1,6 +1,13 @@
 """The UI's wording helpers: escaping, references in plain words, sentence starts."""
 
-from rca.ui.text import category_name, label_safe, reference, sentence_start, split_refs
+from rca.ui.text import (
+    agreed_diagnosis,
+    category_name,
+    label_safe,
+    reference,
+    sentence_start,
+    split_refs,
+)
 
 REFERENCES = {
     "kb:KI-001#c3": {
@@ -56,7 +63,8 @@ def test_sentence_start_leaves_service_ids_alone() -> None:
 
 
 def test_every_category_has_a_plain_name() -> None:
-    assert category_name("AUTH_KEY_MISMATCH") == "Login tokens signed with an unknown key"
+    assert category_name("AUTH_KEY_MISMATCH") == "A key or secret does not match"
+    assert category_name("ADDRESS_POOL_EXHAUSTED") == "No free network addresses or ports left"
     assert category_name(None) == "Cause not found in the knowledge base"
 
 
@@ -93,3 +101,16 @@ def test_a_correction_sends_only_what_the_reviewer_changed() -> None:
     }
     no_origin = {"root_cause_category": "UNKNOWN", "origin_service": None}
     assert correction_fields(no_origin, "UNKNOWN", None) == {}  # nothing chosen, nothing sent
+
+
+def test_the_latest_review_decides_the_agreed_diagnosis() -> None:
+    report = {"root_cause_category": "DISK_FULL", "origin_service": "file-server"}
+    correction = {"decision": "corrected", "corrected_origin": "directory-service"}
+    assert agreed_diagnosis({"report": report}) == ("DISK_FULL", "file-server", False)
+    assert agreed_diagnosis({"report": report, "reviews": [correction]}) == (
+        "DISK_FULL",
+        "directory-service",
+        True,
+    )
+    approved_later = {"report": report, "reviews": [correction, {"decision": "approved"}]}
+    assert agreed_diagnosis(approved_later) == ("DISK_FULL", "file-server", False)

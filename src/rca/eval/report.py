@@ -144,7 +144,7 @@ def _overall(results: list[IncidentResult], meta: EvalMeta) -> list[str]:
             "Tokens per run, mean / max",
             f"{_number(mean(tokens), 0)} / {max(tokens, default=0)}",
             "all",
-            "≤ 25 000",
+            "≤ 18 000",
         ),
     ]
     lines = ["| Metric | Result | Over | Target |", "|---|---|---|---|"]

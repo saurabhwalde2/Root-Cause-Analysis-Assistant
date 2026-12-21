@@ -15,6 +15,19 @@ CREATE TABLE app.services (
   depends_on text[] NOT NULL DEFAULT '{}'
 );
 
+-- One row per file loaded by rca-import (migration 0006).
+CREATE TABLE app.imports (
+  import_id    bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  kind         text NOT NULL CHECK (kind IN ('logs', 'changes', 'incidents')),
+  source       text NOT NULL,
+  file_sha256  text NOT NULL,
+  rows_read    int NOT NULL DEFAULT 0,
+  rows_loaded  int NOT NULL DEFAULT 0,
+  rows_known   int NOT NULL DEFAULT 0,
+  rows_refused int NOT NULL DEFAULT 0,
+  imported_at  timestamptz NOT NULL DEFAULT now()
+);
+
 CREATE TABLE app.log_events (
   log_id         bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   ts             timestamptz NOT NULL,
@@ -28,8 +41,12 @@ CREATE TABLE app.log_events (
   http_status    int,
   latency_ms     int,
   attrs          jsonb NOT NULL DEFAULT '{}',
-  dataset_tag    text
+  dataset_tag    text,
+  import_id      bigint REFERENCES app.imports,
+  source_key     text             -- keyed hash that tells a line imported twice
 );
+CREATE UNIQUE INDEX log_events_source_key ON app.log_events (source_key)
+  WHERE source_key IS NOT NULL;
 CREATE INDEX log_events_service_ts ON app.log_events (service_id, ts);
 CREATE INDEX log_events_ts         ON app.log_events (ts);
 CREATE INDEX log_events_corr       ON app.log_events (correlation_id) WHERE correlation_id IS NOT NULL;
@@ -55,8 +72,26 @@ CREATE TABLE app.incidents (
   symptom           text NOT NULL CHECK (length(symptom) <= 2000),
   window_start      timestamptz,
   window_end        timestamptz,
-  affected_services text[] NOT NULL DEFAULT '{}'
+  affected_services text[] NOT NULL DEFAULT '{}',
+  -- Set by engineers, not by the assistant: has the incident been fixed? (migration 0002)
+  status            text NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'in_progress', 'resolved')),
+  status_version    int NOT NULL DEFAULT 0,       -- +1 per change; a stale update is refused
+  status_changed_at timestamptz,
+  external_ref      text          -- system and ticket number of an imported incident
 );
+CREATE UNIQUE INDEX incidents_external_ref ON app.incidents (external_ref);
+
+CREATE TABLE app.incident_status_events (
+  event_id       bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  incident_id    text NOT NULL REFERENCES app.incidents ON DELETE CASCADE,
+  from_status    text NOT NULL CHECK (from_status IN ('open', 'in_progress', 'resolved')),
+  to_status      text NOT NULL CHECK (to_status IN ('open', 'in_progress', 'resolved')),
+  comment        text CHECK (length(comment) <= 2000),
+  verified_check text CHECK (length(verified_check) <= 500),
+  changed_by     text NOT NULL CHECK (length(changed_by) <= 60),
+  changed_at     timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX incident_status_events_incident ON app.incident_status_events (incident_id, changed_at);
 
 -- ---------------------------------------------------------------- app: assistant runs
 CREATE TABLE app.analysis_runs (
@@ -157,6 +192,42 @@ CREATE TABLE app.human_reviews (
 );
 CREATE INDEX human_reviews_run ON app.human_reviews (run_id);
 
+-- A reviewer's verdict on each suggested fix step (migration 0003).
+CREATE TABLE app.review_step_verdicts (
+  review_id  bigint NOT NULL REFERENCES app.human_reviews ON DELETE CASCADE,
+  step_order int NOT NULL CHECK (step_order BETWEEN 1 AND 10),
+  verdict    text NOT NULL CHECK (verdict IN ('good', 'wrong', 'not_tried')),
+  note       text CHECK (length(note) <= 500),
+  PRIMARY KEY (review_id, step_order)
+);
+
+-- Known problems written from fixed incidents. Only rca-kb-learn, as the owner, turns an
+-- approved draft into a kb document of type 'learned' (migration 0003).
+CREATE TABLE app.kb_drafts (
+  draft_id         bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  incident_id      text NOT NULL REFERENCES app.incidents ON DELETE CASCADE,
+  title            text NOT NULL CHECK (length(title) <= 200),
+  category         text,
+  origin_service   text,
+  error_codes      text[] NOT NULL DEFAULT '{}',
+  symptoms         text NOT NULL CHECK (length(symptoms) <= 1000),
+  cause            text NOT NULL CHECK (length(cause) <= 1000),
+  fix              text NOT NULL CHECK (length(fix) <= 2000),
+  verification     text CHECK (length(verification) <= 500),
+  status           text NOT NULL DEFAULT 'draft'
+                     CHECK (status IN ('draft', 'approved', 'rejected', 'published')),
+  created_by       text NOT NULL CHECK (length(created_by) <= 60),
+  created_at       timestamptz NOT NULL DEFAULT now(),
+  decided_by       text CHECK (length(decided_by) <= 60),
+  decided_at       timestamptz,
+  published_doc_id text,
+  published_at     timestamptz
+);
+CREATE INDEX kb_drafts_status ON app.kb_drafts (status, created_at);
+-- One draft per incident may be waiting or approved at a time.
+CREATE UNIQUE INDEX kb_drafts_one_open ON app.kb_drafts (incident_id)
+  WHERE status IN ('draft', 'approved');
+
 -- Key: sha256(model, prompt version, system, masked user parts, schema, tools, thinking level).
 CREATE TABLE app.llm_cache (
   cache_key  text PRIMARY KEY,
@@ -171,7 +242,8 @@ CREATE TABLE app.llm_cache (
 -- ---------------------------------------------------------------- kb
 CREATE TABLE kb.documents (
   doc_id         text PRIMARY KEY,
-  doc_type       text NOT NULL CHECK (doc_type IN ('known_issue','postmortem','runbook','other')),
+  doc_type       text NOT NULL
+                   CHECK (doc_type IN ('known_issue','postmortem','runbook','other','learned')),
   title          text NOT NULL,
   service_ids    text[] NOT NULL DEFAULT '{}',
   error_codes    text[] NOT NULL DEFAULT '{}',
@@ -197,7 +269,7 @@ CREATE INDEX chunks_tsv_gin        ON kb.chunks USING gin (tsv);
 -- ---------------------------------------------------------------- eval
 CREATE TABLE eval.ground_truth (
   incident_id           text PRIMARY KEY,       -- logical link only: no FK across the trust boundary
-  split                 text NOT NULL CHECK (split IN ('dev','test')),
+  split                 text NOT NULL CHECK (split IN ('dev','test','it')),
   scenario_type         text NOT NULL,
   difficulty            text NOT NULL
                         CHECK (difficulty IN ('known','noisy','cascading','ambiguous','unknown')),

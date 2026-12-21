@@ -18,8 +18,11 @@ def render(run: dict) -> None:
     documents = {ref: info for ref, info in references.items() if info["kind"] == "document"}
     changes = {ref: info for ref, info in references.items() if info["kind"] == "change"}
 
-    st.subheader("Log lines", anchor=False)
-    st.caption("Masked: emails, card numbers and similar are replaced before storage.")
+    st.subheader("System log lines it relied on", anchor=False)
+    st.caption(
+        "Logs are the messages systems write as they run. Personal details such as emails and "
+        "card numbers are hidden."
+    )
     if logs:
         rows = sorted(logs.items(), key=lambda item: item[1]["ts"])
         st.dataframe(
@@ -38,9 +41,9 @@ def render(run: dict) -> None:
             width="stretch",
         )
     else:
-        st.text("No log lines were cited.")
+        st.text("The report does not point to any log lines.")
 
-    st.subheader("Documents", anchor=False)
+    st.subheader("Known problems and guides it used", anchor=False)
     if documents:
         st.dataframe(
             [
@@ -57,10 +60,10 @@ def render(run: dict) -> None:
             width="stretch",
         )
     else:
-        st.text("No document was cited.")
+        st.text("The report does not point to any known problem or guide.")
 
     if changes:
-        st.subheader("Changes", anchor=False)
+        st.subheader("Recent changes to the systems", anchor=False)
         st.dataframe(
             [
                 {
@@ -87,7 +90,7 @@ def _search_results(run: dict) -> None:
         knowledge = (step.get("output") or {}).get("knowledge")
         if not knowledge:
             continue
-        with st.expander("Everything the knowledge search returned"):
+        with st.expander("Everything the search found"):
             st.text(f"Search text: {knowledge['query_text']}")
             st.dataframe(
                 [
@@ -106,7 +109,7 @@ def _search_results(run: dict) -> None:
 
 
 def _quarantined(run: dict) -> None:
-    """Cited lines are fetched from the API as stored, so a quarantined line shows as written."""
+    """The lines hidden from the model, fetched from the API as stored, so they show as written."""
     flagged = sum(
         ((step.get("output") or {}).get("log_findings") or {}).get("injection_flags", 0)
         for step in run["steps"]
@@ -118,5 +121,16 @@ def _quarantined(run: dict) -> None:
         f"{flagged} log line(s) in this window looked like instructions to the model. They were "
         "hidden from it; humans see them as stored."
     )
-    if response is not None and response.status_code == 200 and response.json():
-        st.dataframe(response.json(), hide_index=True, width="stretch")
+    if response is None or response.status_code != 200:
+        st.text("The lines could not be loaded just now.")
+        return
+    lines = response.json()
+    hidden = [
+        {key: value for key, value in line.items() if key != "quarantined"}
+        for line in lines
+        if line.get("quarantined")
+    ]
+    if hidden:
+        st.dataframe(hidden, hide_index=True, width="stretch")
+    else:
+        st.text("The lines are listed only for analyses run after 2026-12-17; analyse it again.")

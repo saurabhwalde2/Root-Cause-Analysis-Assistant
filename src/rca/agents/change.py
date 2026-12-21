@@ -63,9 +63,20 @@ def _describe(change: dict[str, Any]) -> str:
     version = f" {change['version']}" if change.get("version") else ""
     parts = [f"{change['change_type']}{version}"]
     if "config_diff" in details:
-        diffs = [f"{key}: {old} -> {new}" for key, (old, new) in details["config_diff"].items()]
-        parts.append("config " + ", ".join(diffs))
+        parts.append(f"config {_config_text(details['config_diff'])}")
     for key in ("notes", "migration", "flag", "key_set"):
         if key in details:
             parts.append(f"{key} {details[key]}")
     return "; ".join(parts)[:300]
+
+
+def _config_text(diff: Any) -> str:
+    """Settings as "name: old -> new"; a value that is not an [old, new] pair is shown as it is."""
+    if not isinstance(diff, dict):
+        return str(diff)
+    return ", ".join(
+        f"{key}: {value[0]} -> {value[1]}"
+        if isinstance(value, list) and len(value) == 2
+        else f"{key}: {value}"
+        for key, value in diff.items()
+    )

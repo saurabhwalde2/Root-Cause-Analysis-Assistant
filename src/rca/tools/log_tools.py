@@ -10,7 +10,7 @@ from typing import Any
 
 import psycopg
 from psycopg.rows import class_row, dict_row
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from rca.schemas.tools import (
     DeployEventsArgs,
@@ -27,6 +27,10 @@ MESSAGE_LIMIT = 300  # characters of a log message passed on to agents and promp
 CLUSTER_LIMIT = 40
 SPAN_LIMIT = 5000
 DEPLOY_LIMIT = 50
+# Distinct warning and error messages returned so each can be checked for injected
+# instructions; the busiest seeded window has under 100. Passing the cap sets `truncated`, so a
+# person reviews the report.
+MESSAGE_SCAN_LIMIT = 2000
 # Filtered or ranked in SQL, before a cap applies, so background noise cannot use up the cap.
 BENIGN_CODES = sorted(code for code, entry in ERROR_CODES.items() if entry.benign)
 
@@ -59,6 +63,14 @@ class ClusterRow(BaseModel):
     benign: bool = False
 
 
+class MessageRow(BaseModel):
+    """One distinct warning or error message in a window: its earliest line and line count."""
+
+    log_id: int
+    message: str
+    count: int
+
+
 class LatencyRow(BaseModel):
     """A service's p95 latency before the window and inside it."""
 
@@ -74,7 +86,12 @@ class ErrorSummary(BaseModel):
     error_events: int
     clusters: list[ClusterRow]
     latency: list[LatencyRow]
-    truncated: bool = False  # more than CLUSTER_LIMIT non-benign clusters: the earliest are kept
+    # Every distinct WARN/ERROR/FATAL message, so instruction-like lines are found even when
+    # they are not their cluster's sample.
+    messages: list[MessageRow] = Field(default_factory=list)
+    # More than CLUSTER_LIMIT non-benign clusters or MESSAGE_SCAN_LIMIT distinct messages: the
+    # earliest are kept.
+    truncated: bool = False
 
 
 class FailingSpan(BaseModel):
@@ -105,7 +122,8 @@ def get_error_summary(
     """Cluster WARN/ERROR/FATAL lines by (service, level, error code), plus latency shifts.
 
     A service's normal latency is its p95 over the `baseline_min` minutes before the window.
-    At most CLUSTER_LIMIT clusters come back, oldest first; benign ones are the first to go.
+    At most CLUSTER_LIMIT clusters come back, oldest first. Benign ones are the first to go; of
+    the rest, the earliest and the loudest are kept.
     """
     total_events, error_events = conn.execute(
         "SELECT count(*), count(*) FILTER (WHERE level IN ('ERROR', 'FATAL')) "
@@ -116,14 +134,20 @@ def get_error_summary(
     with conn.cursor(row_factory=class_row(ClusterRow)) as cursor:
         clusters = cursor.execute(
             """
-            SELECT service_id AS service, level, error_code, count(*) AS count,
-                   min(ts) AS first_seen, max(ts) AS last_seen,
-                   (array_agg(log_id ORDER BY ts))[1:5] AS sample_log_ids,
-                   left((array_agg(message ORDER BY ts))[1], %(message_limit)s) AS sample_message
-            FROM app.log_events
-            WHERE ts BETWEEN %(start)s AND %(end)s AND level IN ('WARN', 'ERROR', 'FATAL')
-            GROUP BY service_id, level, error_code
-            ORDER BY (error_code = ANY(%(benign)s::text[])) IS TRUE, min(ts)
+            SELECT * FROM (
+              SELECT service_id AS service, level, error_code, count(*) AS count,
+                     min(ts) AS first_seen, max(ts) AS last_seen,
+                     (array_agg(log_id ORDER BY ts))[1:5] AS sample_log_ids,
+                     left((array_agg(message ORDER BY ts))[1], %(message_limit)s)
+                       AS sample_message,
+                     (error_code = ANY(%(benign)s::text[])) IS TRUE AS benign
+              FROM app.log_events
+              WHERE ts BETWEEN %(start)s AND %(end)s AND level IN ('WARN', 'ERROR', 'FATAL')
+              GROUP BY service_id, level, error_code) clusters
+            ORDER BY benign,
+                     least(row_number() OVER (PARTITION BY benign ORDER BY first_seen),
+                           row_number() OVER (PARTITION BY benign ORDER BY count DESC)),
+                     first_seen
             LIMIT %(limit)s
             """,
             {
@@ -134,11 +158,29 @@ def get_error_summary(
                 "limit": CLUSTER_LIMIT + 1,  # one extra row shows whether the cap was hit
             },
         ).fetchall()
-    for cluster in clusters:
-        cluster.benign = cluster.error_code in BENIGN_CODES
     # Benign clusters sort last, so a dropped row that is benign means nothing relevant was lost.
     truncated = len(clusters) > CLUSTER_LIMIT and not clusters[CLUSTER_LIMIT].benign
     clusters = sorted(clusters[:CLUSTER_LIMIT], key=lambda cluster: cluster.first_seen)
+
+    with conn.cursor(row_factory=class_row(MessageRow)) as cursor:
+        messages = cursor.execute(
+            """
+            SELECT (array_agg(log_id ORDER BY ts))[1] AS log_id,
+                   left(message, %(message_limit)s) AS message, count(*) AS count
+            FROM app.log_events
+            WHERE ts BETWEEN %(start)s AND %(end)s AND level IN ('WARN', 'ERROR', 'FATAL')
+            GROUP BY message
+            ORDER BY min(ts)
+            LIMIT %(limit)s
+            """,
+            {
+                "start": args.start,
+                "end": args.end,
+                "message_limit": MESSAGE_LIMIT,
+                "limit": MESSAGE_SCAN_LIMIT + 1,
+            },
+        ).fetchall()
+    truncated = truncated or len(messages) > MESSAGE_SCAN_LIMIT
 
     with conn.cursor(row_factory=class_row(LatencyRow)) as cursor:
         latency = cursor.execute(
@@ -167,6 +209,7 @@ def get_error_summary(
         error_events=error_events,
         clusters=clusters,
         latency=latency,
+        messages=messages[:MESSAGE_SCAN_LIMIT],
         truncated=truncated,
     )
 

@@ -59,7 +59,7 @@ class GroundTruth(_Record):
     """The label of one incident; loaded only into the eval schema."""
 
     incident_id: str = Field(pattern=INCIDENT_ID_PATTERN)
-    split: Literal["dev", "test"]
+    split: Literal["dev", "test", "it"]  # "it": the internal IT dataset
     scenario_type: str
     difficulty: Difficulty
     root_cause_category: RootCauseCategory

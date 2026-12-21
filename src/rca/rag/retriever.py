@@ -5,6 +5,11 @@ default AND semantics would require every term). Chunks whose document lists one
 error codes get a fixed boost, because embeddings blur exact codes such as PAY-4012. Known
 issues get a small extra bonus so that, among documents sharing a code, the curated answer
 ranks above historical postmortems.
+
+The boost outweighs any text rank, so when code matches fill every slot, the last one goes to
+the best document that matches on text alone: a cause described in words (a certificate that
+expired, a firewall setting) would otherwise never be seen next to the documents for its
+symptoms' codes.
 """
 
 import re
@@ -18,11 +23,13 @@ from rca.schemas.knowledge import KbHit
 _SQL = """
 WITH v AS (
   SELECT chunk_id, row_number() OVER (ORDER BY embedding <=> %(qvec)s::vector) AS r
-  FROM kb.chunks ORDER BY embedding <=> %(qvec)s::vector LIMIT %(cand)s),
+  FROM kb.chunks WHERE %(learned)s OR chunk_id NOT LIKE 'LRN-%%'
+  ORDER BY embedding <=> %(qvec)s::vector LIMIT %(cand)s),
 f AS (
   SELECT chunk_id, row_number() OVER (ORDER BY ts_rank_cd(tsv, q) DESC) AS r
   FROM kb.chunks, websearch_to_tsquery('english', %(qtext)s) AS q
-  WHERE tsv @@ q ORDER BY ts_rank_cd(tsv, q) DESC LIMIT %(cand)s)
+  WHERE tsv @@ q AND (%(learned)s OR chunk_id NOT LIKE 'LRN-%%')
+  ORDER BY ts_rank_cd(tsv, q) DESC LIMIT %(cand)s)
 SELECT c.chunk_id, c.doc_id, d.doc_type, d.title, d.category, c.content,
        1 - (c.embedding <=> %(qvec)s::vector) AS cosine,
        COALESCE(1.0 / (%(k)s + v.r), 0) + COALESCE(1.0 / (%(k)s + f.r), 0)
@@ -51,6 +58,7 @@ class RetrievalParams:
     code_boost: float = 0.02
     known_issue_bonus: float = 0.005  # curated answers outrank postmortems that share a code
     ef_search: int = 100
+    include_learned: bool = True  # documents learned from approved fixes (IDs start LRN-)
 
 
 def or_query(text: str, codes: list[str]) -> str:
@@ -71,7 +79,10 @@ def hybrid_search(
     codes: list[str],
     params: RetrievalParams,
 ) -> list[KbHit]:
-    """Return up to `top_k` fused hits, at most `max_per_doc` chunks per document."""
+    """Return up to `top_k` fused hits, at most `max_per_doc` chunks per document.
+
+    If every hit matches a code, the last is swapped for the best text-only hit, if any.
+    """
     query_vector = to_vector_literal(embedder.embed_query(query))
     with conn.transaction():
         conn.execute("SELECT set_config('hnsw.ef_search', %s, true)", (str(params.ef_search),))
@@ -85,28 +96,38 @@ def hybrid_search(
                 "k": params.rrf_k,
                 "boost": params.code_boost,
                 "ki_bonus": params.known_issue_bonus,
+                "learned": params.include_learned,
             },
         ).fetchall()
     hits: list[KbHit] = []
     per_doc: dict[str, int] = {}
-    for chunk_id, doc_id, doc_type, title, category, content, cosine, rrf, match, doc_codes in rows:
+    for row in rows:
+        doc_id = row[1]
         if per_doc.get(doc_id, 0) >= params.max_per_doc:
             continue
         per_doc[doc_id] = per_doc.get(doc_id, 0) + 1
-        hits.append(
-            KbHit(
-                chunk_id=chunk_id,
-                doc_id=doc_id,
-                doc_type=doc_type,
-                title=title,
-                category=category,
-                content=content,
-                cosine=round(float(cosine), 4),
-                rrf=round(float(rrf), 5),
-                code_match=bool(match),
-                doc_codes=list(doc_codes),
-            )
-        )
+        hits.append(_hit(row))
         if len(hits) == params.top_k:
             break
+    if len(hits) == params.top_k and all(hit.code_match for hit in hits):
+        text_only = next((row for row in rows if not row[8]), None)
+        if text_only is not None:
+            hits[-1] = _hit(text_only)
     return hits
+
+
+def _hit(row: tuple) -> KbHit:
+    """A KbHit from one row of the fused search."""
+    chunk_id, doc_id, doc_type, title, category, content, cosine, rrf, match, doc_codes = row
+    return KbHit(
+        chunk_id=chunk_id,
+        doc_id=doc_id,
+        doc_type=doc_type,
+        title=title,
+        category=category,
+        content=content,
+        cosine=round(float(cosine), 4),
+        rrf=round(float(rrf), 5),
+        code_match=bool(match),
+        doc_codes=list(doc_codes),
+    )

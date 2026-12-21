@@ -7,7 +7,7 @@ is not affordable or fails, the deterministic report is returned instead.
 
 from rca.agents.context import FALLBACK_ERRORS, AgentContext
 from rca.agents.fallback import build as fallback_report
-from rca.agents.log_analysis import digest, incident_block
+from rca.agents.log_analysis import digest, incident_block, time_format
 from rca.agents.prompts import load_prompt
 from rca.schemas.findings import CorrelationReport, Hypothesis, LogFindings
 from rca.schemas.incident import IncidentInput
@@ -15,7 +15,13 @@ from rca.schemas.knowledge import ChangeReport, KnowledgeResult
 from rca.schemas.llm import RootCauseDraftLLM
 from rca.schemas.report import FixStep, RootCauseReport
 from rca.security.guards import untrusted
-from rca.taxonomy import SERVICES, RootCauseCategory, parse_category, parse_service
+from rca.taxonomy import (
+    SERVICES,
+    RootCauseCategory,
+    active_services,
+    parse_category,
+    parse_service,
+)
 
 AGENT = "solution"
 CAP_NO_KB = 0.5  # no knowledge-base document passed the relevance gate
@@ -58,7 +64,8 @@ def run(
         reason = type(exc).__name__
         return fallback_report(incident, findings, correlation, knowledge, ctx, reason)
     citable_docs = {hit.ref_id for hit in knowledge.shown_hits}
-    report = to_report(result.data, correlation, citable_docs)
+    citable = set(citable_refs(findings, correlation, knowledge, change))
+    report = to_report(result.data, correlation, citable_docs, citable)
     report.confidence = apply_caps(report.confidence, correlation, knowledge)
     return report
 
@@ -95,7 +102,7 @@ def prompt_parts(
         incident_block(incident),
         untrusted("log_digest", digest(findings)),
         _correlation_block(correlation),
-        _timeline_block(correlation),
+        _timeline_block(correlation, time_format(findings)),
     ]
     if findings.observations:
         parts.append("<observations>\n" + "\n".join(findings.observations) + "\n</observations>")
@@ -105,7 +112,9 @@ def prompt_parts(
         parts.append(untrusted("evidence", f'id="{hit.ref_id}" {hit.content}'))
     parts.extend(_knowledge_warnings(knowledge))
 
-    services = "; ".join(f"{sid.value} (owner {info.owner_team})" for sid, info in SERVICES.items())
+    services = "; ".join(
+        f"{service.value} (owner {SERVICES[service].owner_team})" for service in active_services()
+    )
     parts.append("Categories: " + ", ".join(category.value for category in RootCauseCategory))
     parts.append("Services: " + services)
     refs = citable_refs(findings, correlation, knowledge, change)
@@ -123,10 +132,10 @@ def _correlation_block(correlation: CorrelationReport) -> str:
     return f"<correlation>\n{summary}\n{hypotheses}\n</correlation>"
 
 
-def _timeline_block(correlation: CorrelationReport) -> str:
+def _timeline_block(correlation: CorrelationReport, clock: str) -> str:
     """Each service's first failure, with its log reference, as a prompt section."""
     lines = [
-        f"- {entry.ts:%H:%M:%S.%f}"[:-3] + f" {entry.service.value} {entry.signal} [{entry.ref_id}]"
+        f"- {entry.ts:{clock}.%f}"[:-3] + f" {entry.service.value} {entry.signal} [{entry.ref_id}]"
         for entry in correlation.timeline
     ]
     return "<timeline>\n" + "\n".join(lines) + "\n</timeline>"
@@ -181,11 +190,13 @@ def to_report(
     draft: RootCauseDraftLLM,
     correlation: CorrelationReport,
     citable_docs: set[str] | None = None,
+    citable: set[str] | None = None,
 ) -> RootCauseReport:
     """Map the flat draft onto the domain report, enforcing every bound in code.
 
     A fix step's source is kept only if it is one of the knowledge-base chunks shown to the
-    model (`citable_docs`); anything else is dropped rather than shown as a source.
+    model (`citable_docs`), and an alternative's supporting reference only if the model was
+    shown it (`citable`); anything else is dropped rather than shown as a source.
     """
     origin = parse_service(draft.origin_service) or correlation.origin_service
     category = parse_category(draft.root_cause_category)
@@ -195,7 +206,12 @@ def to_report(
             statement=alternative.statement[:300],
             category=parse_category(alternative.category),
             origin_service=parse_service(alternative.origin_service),
-            supporting_refs=alternative.supporting_refs[:5],
+            # The verifier checks only the main answer's references, so these are checked here.
+            supporting_refs=[
+                ref.strip()
+                for ref in alternative.supporting_refs
+                if citable is not None and ref.strip() in citable
+            ][:5],
             score=_clamp(alternative.score),
         )
         for alternative in draft.alternative_hypotheses[:2]
@@ -257,5 +273,5 @@ def _known_source(ref: str, citable_docs: set[str] | None) -> str | None:
 
 
 def _clamp(value: float) -> float:
-    """`value` limited to the range 0 to 1."""
-    return min(max(value, 0.0), 1.0)
+    """`value` limited to the range 0 to 1; NaN, which JSON from the model can hold, becomes 0."""
+    return min(max(0.0, value), 1.0)  # in this order: max(nan, 0.0) would keep the NaN

@@ -17,6 +17,8 @@ from psycopg_pool import ConnectionPool
 
 from rca.agents.context import AgentContext
 from rca.config import Settings
+from rca.db.catalog import check_catalog
+from rca.db.migrate import check_schema
 from rca.db.pool import make_pool
 from rca.db.repositories import Repository
 from rca.llm.gateway import GeminiGateway, LLMGateway
@@ -82,14 +84,29 @@ class Deps:
 
 
 def llm_configured(settings: Settings) -> bool:
-    """True if a real Gemini key has been put in .env (not the placeholder)."""
+    """True if LLM_ENABLED is on and .env holds a real Gemini key (not the placeholder)."""
+    if not settings.llm_enabled:
+        return False
     key = settings.gemini_api_key.get_secret_value() if settings.gemini_api_key else ""
     return bool(key) and key != "replace-me"
 
 
 def build_deps(settings: Settings, use_llm: bool = True) -> Deps:
-    """Wire everything from settings. The gateway is None if no key is set or use_llm=False."""
+    """Wire everything from settings. The gateway is None if the model is off or use_llm=False.
+
+    Raises MigrationError if the database is behind the code, CatalogError if it belongs to
+    another service catalog, and ConfigError if a secret is missing. The masking secret is read
+    here so that a bad one stops the start, not the first review comment.
+    """
+    secret = settings.require("pseudonym_secret").encode()
     app_pool = make_pool(settings, "app", max_size=settings.db_pool_size, autocommit=True)
+    try:
+        with app_pool.connection() as conn:
+            check_schema(conn)
+            check_catalog(conn)
+    except Exception:
+        app_pool.close()
+        raise
     agent_pool = make_pool(settings, "agent_ro", max_size=settings.db_pool_size)
 
     def app_connection() -> AbstractContextManager[psycopg.Connection]:
@@ -100,7 +117,6 @@ def build_deps(settings: Settings, use_llm: bool = True) -> Deps:
     gateway = None
     if use_llm and llm_configured(settings):
         client = GeminiClient(settings.require("gemini_api_key"), settings.llm_timeout_s)
-        secret = settings.require("pseudonym_secret").encode()
         gateway = GeminiGateway(client, settings, repo, secret)
     return Deps(
         settings=settings,

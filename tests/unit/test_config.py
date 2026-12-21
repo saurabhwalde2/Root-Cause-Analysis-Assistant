@@ -4,9 +4,11 @@ import re
 from pathlib import Path
 
 import pytest
-from pydantic import SecretStr
+from pydantic import SecretStr, ValidationError
 
-from rca.config import ConfigError, Settings
+from rca.config import ConfigError, Settings, get_settings
+from rca.schemas.state import Budget
+from rca.services.deps import build_deps, llm_configured
 
 ROOT = Path(__file__).resolve().parents[2]
 # Names that hold secrets. "_TOKEN$" catches BEARER_TOKEN but not budgets like MAX_TOKENS.
@@ -56,3 +58,127 @@ def test_dsn_quotes_awkward_passwords() -> None:
     dsn = s.dsn("app")
     assert "user=rca_app" in dsn
     assert "p@ss word" in dsn
+
+
+def test_the_switch_turns_the_model_off_even_with_a_key() -> None:
+    with_key = Settings(_env_file=None, gemini_api_key=SecretStr("k"))
+    assert llm_configured(with_key)
+    assert not llm_configured(with_key.model_copy(update={"llm_enabled": False}))
+
+
+def test_the_real_data_copy_loads_its_own_off_switch() -> None:
+    real_env = (ROOT / "config" / "real.env").read_text(encoding="utf-8").splitlines()
+    assert "LLM_ENABLED=false" in real_env
+    assert "API_ENV_FILE=config/real.env" in real_env
+    compose = ROOT / "docker-compose.yml"
+    if not compose.exists():
+        pytest.skip("docker-compose.yml is not in the Docker image")
+    # An env_file value cannot be overridden from the shell, unlike a ${VARIABLE}.
+    api = compose.read_text(encoding="utf-8").split("\n  api:\n")[1].split("\n  ui:\n")[0]
+    assert 'env_file: [config/rca.env, "${API_ENV_FILE:-config/rca.env}"]' in api
+    assert "LLM_ENABLED:" not in api  # `environment` would win over both files
+
+
+def test_config_file_and_code_defaults_agree_on_the_limits() -> None:
+    from_file = Settings(_env_file=ROOT / "config" / "rca.env")
+    for name in (
+        "api_post_per_min",
+        "run_queue_max",
+        "llm_max_tokens_per_run",
+        "llm_rpd_stop_fraction",
+        "llm_rpd_warn_fraction",
+        "llm_pause_after_failures",
+        "llm_pause_s",
+    ):
+        assert getattr(from_file, name) == Settings.model_fields[name].default, name
+    assert from_file.llm_max_tokens_per_run == Budget().max_tokens == 18_000
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("review_confidence", 0),  # would switch off review of unsure reports
+        ("review_confidence", 0.59),
+        ("review_confidence", 6),
+        ("review_confidence", "nan"),
+        ("llm_rpm", 0),  # divided by zero
+        ("llm_rpd", 0),
+        ("llm_rpm_target_fraction", 0),
+        ("llm_rpd_stop_fraction", 5),  # would allow five times the daily limit
+        ("run_workers", 0),
+        ("run_deadline_s", 0),
+        ("run_queue_max", -1),
+        ("window_max_hours", 0),
+        ("window_before_min", 400),  # more than the log tools read, so every run would fail
+        ("chunk_overlap", 1200),
+        ("rag_relevance_threshold", 0),
+        ("db_pool_size", 0),
+        ("db_port", 0),
+    ],
+)
+def test_settings_that_would_break_or_weaken_the_app_are_refused(name: str, value: object) -> None:
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, **{name: value})
+
+
+def test_values_that_are_meant_to_be_allowed_still_are() -> None:
+    allowed = {
+        "review_confidence": 0.9,
+        "llm_pause_after_failures": 0,  # off
+        "api_post_per_min": 0,  # off
+        "run_queue_max": 0,  # takes no new runs
+        "window_after_min": 0,
+    }
+    settings = Settings(_env_file=None, **allowed)
+    assert {name: getattr(settings, name) for name in allowed} == allowed
+
+
+def test_a_bad_setting_is_named_without_showing_any_value(monkeypatch) -> None:
+    monkeypatch.setenv("REVIEW_CONFIDENCE", "0.123")
+    monkeypatch.setenv("WINDOW_BEFORE_MIN", "400")
+    monkeypatch.setenv("RCA_APP_PASSWORD", "hidden-value")
+    get_settings.cache_clear()
+    try:
+        with pytest.raises(ConfigError, match="REVIEW_CONFIDENCE") as failed:
+            get_settings()
+        monkeypatch.delenv("REVIEW_CONFIDENCE")
+        with pytest.raises(ConfigError, match="WINDOW_BEFORE_MIN") as window:
+            get_settings()
+    finally:
+        monkeypatch.undo()
+        get_settings.cache_clear()
+    for text in (str(failed.value), str(window.value)):
+        assert "hidden-value" not in text and "0.123" not in text
+    assert failed.value.__suppress_context__
+
+
+def test_example_values_are_refused_as_secrets() -> None:
+    lines = (ROOT / ".env.example").read_text(encoding="utf-8").splitlines()
+    values = dict(line.split("#")[0].strip().split("=", 1) for line in lines if "=" in line[:40])
+    # Given directly: in Docker, real passwords in the environment would win over the file.
+    example = Settings(_env_file=None, **{name.lower(): value for name, value in values.items()})
+    secrets = [n for n, f in Settings.model_fields.items() if f.annotation == (SecretStr | None)]
+    for name in secrets:
+        with pytest.raises(ConfigError, match=name.upper()) as refused:
+            example.require(name)
+        assert getattr(example, name).get_secret_value() not in str(refused.value)
+
+
+def test_the_app_does_not_start_with_the_example_masking_secret() -> None:
+    settings = Settings(
+        _env_file=None,
+        llm_enabled=False,  # the real-data copy: nothing else reads the secret at startup
+        pseudonym_secret=SecretStr("change-me-to-a-long-random-string"),
+        rca_app_password=SecretStr("p"),
+        db_port=1,
+    )
+    with pytest.raises(ConfigError, match="PSEUDONYM_SECRET"):
+        build_deps(settings)
+
+
+def test_the_github_checks_do_not_use_the_example_passwords() -> None:
+    workflow = ROOT / ".github" / "workflows" / "checks.yml"
+    if not workflow.exists():
+        pytest.skip("the workflow is not in the Docker image")
+    # With them every database test would be skipped, and the checks would still pass.
+    assert "s/change-me-/ci-only-/" in workflow.read_text(encoding="utf-8")

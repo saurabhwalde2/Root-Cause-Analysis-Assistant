@@ -51,6 +51,10 @@ class QuotaExhausted(LLMError):
     """The daily request quota has reached its stop fraction."""
 
 
+class LLMPaused(LLMError):
+    """The model failed several times in a row and is being left alone for a while."""
+
+
 class LLMRateLimited(LLMError):
     """429 from the provider; `retry_after_s` when it says how long to wait."""
 
@@ -70,6 +74,10 @@ class LLMServerError(LLMError):
 
 class LLMRequestRejected(LLMError):
     """4xx other than 429 (bad key, bad request): retrying will not help."""
+
+
+class LLMModelNotFound(LLMRequestRejected):
+    """404: the provider does not offer this model (any more); another model may work."""
 
 
 class LLMBadOutput(LLMError):

@@ -1,6 +1,6 @@
 """API request bodies. Unknown fields are rejected; IDs are pattern-checked; free text is free."""
 
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, model_validator
@@ -15,6 +15,15 @@ def _drop_nul(value: Any) -> Any:
 
 
 FreeText = Annotated[str, BeforeValidator(_drop_nul)]
+# Who made a review or a status change, as typed in the UI. Not a login: just a label, kept
+# short and plain so it cannot carry markup or a pasted payload.
+PersonName = Annotated[str, Field(min_length=1, max_length=60, pattern=r"^[A-Za-z0-9 ._-]+$")]
+IncidentStatus = Literal["open", "in_progress", "resolved"]
+
+# A custom incident's report time must be a date the system can work with: older dates and far
+# future ones overflow when the analysis window or the dashboard trend shifts them.
+EARLIEST_REPORT = datetime(2000, 1, 1, tzinfo=UTC)
+MAX_REPORT_AHEAD = timedelta(days=1)
 
 
 class _Body(BaseModel):
@@ -29,13 +38,23 @@ class AnalyzeRequest(_Body):
     incident_id: str = Field(pattern=INCIDENT_ID_PATTERN)
 
 
+class StepVerdictBody(_Body):
+    """One fix step's verdict in a review: good, wrong or not tried, with an optional note."""
+
+    order: int = Field(ge=1, le=10)
+    verdict: Literal["good", "wrong", "not_tried"]
+    note: FreeText | None = Field(default=None, max_length=500)
+
+
 class ReviewRequest(_Body):
-    """Body of POST /runs/{id}/review."""
+    """Body of POST /runs/{id}/review. `step_verdicts` is optional; older clients omit it."""
 
     decision: Literal["approved", "corrected", "rejected"]
     corrected_category: RootCauseCategory | None = None
     corrected_origin: ServiceId | None = None
     comments: FreeText | None = Field(default=None, max_length=2000)
+    reviewer: PersonName = "local-user"
+    step_verdicts: list[StepVerdictBody] = Field(default_factory=list, max_length=10)
 
     @model_validator(mode="after")
     def _correction_says_what_is_right(self) -> "ReviewRequest":
@@ -45,7 +64,51 @@ class ReviewRequest(_Body):
             raise ValueError("a correction needs corrected_category or corrected_origin")
         if self.decision != "corrected" and corrects:
             raise ValueError("corrected_category and corrected_origin go with 'corrected' only")
+        orders = [verdict.order for verdict in self.step_verdicts]
+        if len(orders) != len(set(orders)):
+            raise ValueError("each fix step can have only one verdict")
         return self
+
+
+ErrorCode = Annotated[str, Field(pattern=r"^[A-Z]{2,6}-\d{4}$")]
+
+
+class KbDraftCreate(_Body):
+    """Body of POST /incidents/{id}/kb-drafts: a known problem written from a fixed incident.
+
+    It reaches the knowledge base only after a person approves it and rca-kb-learn publishes it.
+    """
+
+    title: FreeText = Field(min_length=3, max_length=200)
+    category: RootCauseCategory | None = None
+    origin_service: ServiceId | None = None
+    error_codes: list[ErrorCode] = Field(default_factory=list, max_length=5)
+    symptoms: FreeText = Field(min_length=3, max_length=1000)
+    cause: FreeText = Field(min_length=3, max_length=1000)
+    fix: FreeText = Field(min_length=3, max_length=2000)
+    verification: FreeText | None = Field(default=None, max_length=500)
+    created_by: PersonName = "local-user"
+
+
+class KbDraftDecision(_Body):
+    """Body of POST /kb-drafts/{id}/decision: approve a draft for publishing, or reject it."""
+
+    decision: Literal["approve", "reject"]
+    decided_by: PersonName = "local-user"
+
+
+class StatusChange(_Body):
+    """Body of POST /incidents/{id}/status: an engineer moves the incident to a new status.
+
+    `version` is the status_version the engineer last saw; the change is refused if the
+    incident has changed since. `verified_check` names the check that showed it was fixed.
+    """
+
+    status: IncidentStatus
+    version: int = Field(ge=0)
+    comment: FreeText | None = Field(default=None, max_length=2000)
+    verified_check: FreeText | None = Field(default=None, max_length=500)
+    changed_by: PersonName = "local-user"
 
 
 class IncidentCreate(_Body):
@@ -57,3 +120,14 @@ class IncidentCreate(_Body):
     severity: Severity
     reported_at: datetime
     affected_services: list[ServiceId] = Field(default_factory=list, max_length=10)
+
+    @model_validator(mode="after")
+    def _plausible_report_time(self) -> "IncidentCreate":
+        """Reject a report time before 2000 or more than a day ahead (a time with no offset
+        is read as UTC, as the database does)."""
+        moment = self.reported_at
+        if moment.tzinfo is None:
+            moment = moment.replace(tzinfo=UTC)
+        if not EARLIEST_REPORT <= moment <= datetime.now(UTC) + MAX_REPORT_AHEAD:
+            raise ValueError("reported_at must be between 2000-01-01 and one day from now")
+        return self

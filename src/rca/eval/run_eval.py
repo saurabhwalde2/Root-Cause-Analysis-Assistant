@@ -4,6 +4,7 @@
     uv run rca-eval --split dev                  # tuning
     uv run rca-eval --split test                 # once, after freezing (clean commit only)
     uv run rca-eval --split test --no-llm        # the deterministic baseline
+    uv run rca-eval --split it                   # the internal IT dataset
 
 Incidents run one at a time through `RCAService` (the same path as the API), in run mode
 `eval`. A run that pauses for review is scored first, then approved automatically, recorded as
@@ -31,7 +32,7 @@ from rca.eval.scoring import IncidentResult, score_run
 from rca.llm.gateway import LLMGateway
 from rca.orchestration.graph import make_checkpointer
 from rca.schemas.state import HumanReview
-from rca.services.deps import build_deps
+from rca.services.deps import build_deps, llm_configured
 from rca.services.rca_service import RCAService
 
 REPORTS_DIR = Path("reports")
@@ -41,7 +42,7 @@ REVIEWER = "rca-eval"
 def main(argv: list[str] | None = None) -> None:
     """Entry point for `rca-eval`: run a split, score it, store and write the report."""
     parser = argparse.ArgumentParser(prog="rca-eval", description=__doc__.split("\n")[0])
-    parser.add_argument("--split", choices=("dev", "test"), required=True)
+    parser.add_argument("--split", choices=("dev", "test", "it"), required=True)
     parser.add_argument("--limit", type=int, default=0, help="only the first N incidents")
     parser.add_argument("--no-llm", action="store_true", help="the deterministic baseline")
     parser.add_argument(
@@ -51,8 +52,16 @@ def main(argv: list[str] | None = None) -> None:
         "--judge", type=int, default=0, metavar="N", help="LLM-judge a sample of N incidents"
     )
     args = parser.parse_args(argv)
-    settings = get_settings()
+    # Documents learned from fixed incidents may come from evaluation incidents and would
+    # hand the answers back, so evaluation searches the curated knowledge base only.
+    # The pause after failures is off too: it would score a run of evidence-only reports as the
+    # model's.
+    settings = get_settings().model_copy(
+        update={"rag_include_learned": False, "llm_pause_after_failures": 0}
+    )
     use_llm = not args.no_llm
+    if use_llm and not llm_configured(settings):
+        raise SystemExit("the model is off (LLM_ENABLED or GEMINI_API_KEY); use --no-llm")
 
     commit = _commit()
     if args.split == "test" and use_llm:

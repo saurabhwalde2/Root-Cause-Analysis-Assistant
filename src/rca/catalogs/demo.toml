@@ -1,0 +1,573 @@
+# The services and error codes of the two simulated systems: the online shop and internal IT.
+# The default catalog. Set RCA_CATALOG to use another file; the format is in docs/REAL_DATA_DESIGN.md.
+
+# ---------------------------------------------------------------- services
+
+[[services]]
+id = "api-gateway"
+tier = "edge"
+owner_team = "team-edge"
+depends_on = ["auth-service", "order-service"]
+domain = "shop"
+
+[[services]]
+id = "auth-service"
+tier = "core"
+owner_team = "team-identity"
+depends_on = ["redis-cache"]
+domain = "shop"
+
+[[services]]
+id = "order-service"
+tier = "core"
+owner_team = "team-orders"
+depends_on = ["payment-service", "inventory-service", "kafka-broker"]
+domain = "shop"
+
+[[services]]
+id = "payment-service"
+tier = "core"
+owner_team = "team-payments"
+depends_on = ["postgres-payments", "ext-payment-provider"]
+domain = "shop"
+
+[[services]]
+id = "inventory-service"
+tier = "core"
+owner_team = "team-inventory"
+depends_on = ["redis-cache"]
+domain = "shop"
+
+[[services]]
+id = "notification-service"
+tier = "core"
+owner_team = "team-notifications"
+depends_on = ["kafka-broker"]
+domain = "shop"
+one_below = "kafka-broker"  # it consumes from the broker; nothing calls it
+
+[[services]]
+id = "redis-cache"
+tier = "data"
+owner_team = "team-platform"
+depends_on = []
+domain = "shop"
+
+[[services]]
+id = "postgres-payments"
+tier = "data"
+owner_team = "team-dba"
+depends_on = []
+domain = "shop"
+
+[[services]]
+id = "kafka-broker"
+tier = "data"
+owner_team = "team-platform"
+depends_on = []
+domain = "shop"
+
+[[services]]
+id = "ext-payment-provider"
+tier = "external"
+owner_team = "vendor-payments"
+depends_on = []
+emits_logs = false
+domain = "shop"
+
+[[services]]
+id = "vpn-gateway"
+tier = "edge"
+owner_team = "team-network"
+depends_on = ["sso-idp"]
+domain = "it"
+
+[[services]]
+id = "wifi-controller"
+tier = "edge"
+owner_team = "team-network"
+depends_on = ["radius-server", "dhcp-server"]
+domain = "it"
+
+[[services]]
+id = "web-proxy"
+tier = "edge"
+owner_team = "team-network"
+depends_on = ["dns-resolver", "firewall"]
+domain = "it"
+
+[[services]]
+id = "mail-gateway"
+tier = "edge"
+owner_team = "team-email"
+depends_on = ["directory-service", "dns-resolver", "ext-mail-relay"]
+domain = "it"
+
+[[services]]
+id = "file-server"
+tier = "edge"
+owner_team = "team-endpoint"
+depends_on = ["directory-service"]
+domain = "it"
+
+[[services]]
+id = "print-server"
+tier = "edge"
+owner_team = "team-endpoint"
+depends_on = ["directory-service"]
+domain = "it"
+
+[[services]]
+id = "sso-idp"
+tier = "core"
+owner_team = "team-identity"
+depends_on = ["directory-service", "mfa-service", "endpoint-mgmt"]
+domain = "it"
+
+[[services]]
+id = "radius-server"
+tier = "core"
+owner_team = "team-identity"
+depends_on = ["directory-service"]
+domain = "it"
+
+[[services]]
+id = "mfa-service"
+tier = "core"
+owner_team = "team-security"
+depends_on = ["ext-mfa-provider"]
+domain = "it"
+
+[[services]]
+id = "firewall"
+tier = "core"
+owner_team = "team-security"
+depends_on = ["isp-uplink"]
+domain = "it"
+
+[[services]]
+id = "endpoint-mgmt"
+tier = "core"
+owner_team = "team-endpoint"
+depends_on = []
+domain = "it"
+
+[[services]]
+id = "directory-service"
+tier = "data"
+owner_team = "team-identity"
+depends_on = []
+domain = "it"
+
+[[services]]
+id = "dns-resolver"
+tier = "data"
+owner_team = "team-network"
+depends_on = []
+domain = "it"
+
+[[services]]
+id = "dhcp-server"
+tier = "data"
+owner_team = "team-network"
+depends_on = []
+domain = "it"
+
+[[services]]
+id = "isp-uplink"
+tier = "external"
+owner_team = "vendor-isp"
+depends_on = []
+emits_logs = false
+domain = "it"
+
+[[services]]
+id = "ext-mail-relay"
+tier = "external"
+owner_team = "vendor-mail"
+depends_on = []
+emits_logs = false
+domain = "it"
+
+[[services]]
+id = "ext-mfa-provider"
+tier = "external"
+owner_team = "vendor-mfa"
+depends_on = []
+emits_logs = false
+domain = "it"
+
+# ---------------------------------------------------------------- error codes
+
+[[error_codes]]
+code = "GW-5020"
+service = "api-gateway"
+meaning = "a service behind the gateway returned an error (HTTP 502)"
+
+[[error_codes]]
+code = "GW-5030"
+service = "api-gateway"
+meaning = "a service behind the gateway is not available (HTTP 503)"
+
+[[error_codes]]
+code = "GW-4011"
+service = "api-gateway"
+meaning = "request refused because the login was not accepted (HTTP 401)"
+
+[[error_codes]]
+code = "GW-4290"
+service = "api-gateway"
+meaning = "a client sent too many requests (HTTP 429)"
+benign = true
+
+[[error_codes]]
+code = "AUTH-4010"
+service = "auth-service"
+meaning = "login token signature could not be verified"
+
+[[error_codes]]
+code = "AUTH-4011"
+service = "auth-service"
+meaning = "login token is not valid yet"
+
+[[error_codes]]
+code = "AUTH-4012"
+service = "auth-service"
+meaning = "wrong username or password"
+benign = true
+
+[[error_codes]]
+code = "NET-5300"
+service = "auth-service"
+meaning = "DNS lookup of a host name failed"
+
+[[error_codes]]
+code = "ORD-5001"
+service = "order-service"
+meaning = "order could not be built because a value was empty"
+
+[[error_codes]]
+code = "ORD-5003"
+service = "order-service"
+meaning = "a call to another service timed out"
+
+[[error_codes]]
+code = "ORD-5110"
+service = "order-service"
+meaning = "order event could not be published"
+
+[[error_codes]]
+code = "ORD-4040"
+service = "order-service"
+meaning = "order not found"
+benign = true
+
+[[error_codes]]
+code = "CFG-4001"
+service = "order-service"
+meaning = "a required configuration key is missing"
+
+[[error_codes]]
+code = "PAY-4012"
+service = "payment-service"
+meaning = "no free database connection in time"
+
+[[error_codes]]
+code = "PAY-4290"
+service = "payment-service"
+meaning = "payment provider refused the request (HTTP 429)"
+
+[[error_codes]]
+code = "PAY-5004"
+service = "payment-service"
+meaning = "database query timed out"
+points_to = "postgres-payments"
+
+[[error_codes]]
+code = "PAY-5041"
+service = "payment-service"
+meaning = "payment provider did not respond in time"
+points_to = "ext-payment-provider"
+
+[[error_codes]]
+code = "TLS-4950"
+service = "payment-service"
+meaning = "secure (TLS) connection could not be set up"
+
+[[error_codes]]
+code = "INV-5031"
+service = "inventory-service"
+meaning = "reading from the cache timed out"
+
+[[error_codes]]
+code = "SYS-1370"
+service = "inventory-service"
+meaning = "container killed because it ran out of memory"
+
+[[error_codes]]
+code = "NOTIF-4301"
+service = "notification-service"
+meaning = "message consumer has fallen too far behind"
+
+[[error_codes]]
+code = "KAFKA-1001"
+service = "kafka-broker"
+meaning = "broker disk is full"
+
+[[error_codes]]
+code = "REDIS-2001"
+service = "redis-cache"
+meaning = "cache command was slow (warning)"
+
+[[error_codes]]
+code = "DB-5301"
+service = "postgres-payments"
+meaning = "query gave up waiting for a table lock"
+
+[[error_codes]]
+code = "DB-2001"
+service = "postgres-payments"
+meaning = "database query was slow (warning)"
+benign = true
+
+[[error_codes]]
+code = "VPN-4950"
+service = "vpn-gateway"
+meaning = "VPN server certificate has expired"
+
+[[error_codes]]
+code = "VPN-4011"
+service = "vpn-gateway"
+meaning = "VPN sign-in rejected by the sign-in service"
+
+[[error_codes]]
+code = "VPN-5030"
+service = "vpn-gateway"
+meaning = "a service behind the VPN gateway failed"
+
+[[error_codes]]
+code = "VPN-5041"
+service = "vpn-gateway"
+meaning = "a VPN tunnel stalled and missed a keepalive"
+
+[[error_codes]]
+code = "WIFI-4011"
+service = "wifi-controller"
+meaning = "Wi-Fi (802.1X) authentication did not succeed"
+
+[[error_codes]]
+code = "WIFI-5030"
+service = "wifi-controller"
+meaning = "a Wi-Fi client got no network address"
+
+[[error_codes]]
+code = "WIFI-5041"
+service = "wifi-controller"
+meaning = "a Wi-Fi client waited too long to send"
+
+[[error_codes]]
+code = "VPN-5001"
+service = "vpn-gateway"
+meaning = "no free address in the VPN address pool"
+
+[[error_codes]]
+code = "PROXY-1370"
+service = "web-proxy"
+meaning = "proxy worker stopped: out of memory"
+
+[[error_codes]]
+code = "PROXY-5050"
+service = "web-proxy"
+meaning = "the proxy could not open an outgoing connection"
+
+[[error_codes]]
+code = "SSO-5030"
+service = "sso-idp"
+meaning = "a service behind the sign-in service failed"
+
+[[error_codes]]
+code = "SSO-5031"
+service = "sso-idp"
+meaning = "reading from the session cache timed out"
+
+[[error_codes]]
+code = "MFA-4010"
+service = "mfa-service"
+meaning = "the MFA push provider rejected our API key"
+
+[[error_codes]]
+code = "EPM-5301"
+service = "endpoint-mgmt"
+meaning = "device query gave up waiting for a table lock"
+
+[[error_codes]]
+code = "DIR-1001"
+service = "directory-service"
+meaning = "directory log volume is full"
+
+[[error_codes]]
+code = "DNS-3000"
+service = "dns-resolver"
+meaning = "an internal name does not exist in the zone"
+
+[[error_codes]]
+code = "PROXY-5020"
+service = "web-proxy"
+meaning = "a service behind the proxy returned an error"
+
+[[error_codes]]
+code = "PROXY-5040"
+service = "web-proxy"
+meaning = "a service behind the proxy did not answer"
+
+[[error_codes]]
+code = "PROXY-4030"
+service = "web-proxy"
+meaning = "site blocked by the URL category policy"
+benign = true
+
+[[error_codes]]
+code = "CFG-4101"
+service = "web-proxy"
+meaning = "the proxy rule set has no rule for a site"
+
+[[error_codes]]
+code = "MAIL-4301"
+service = "mail-gateway"
+meaning = "mail queue has grown past its alert level"
+
+[[error_codes]]
+code = "MAIL-5300"
+service = "mail-gateway"
+meaning = "mail server (MX) lookup failed"
+
+[[error_codes]]
+code = "MAIL-5041"
+service = "mail-gateway"
+meaning = "outside mail relay did not respond in time"
+points_to = "ext-mail-relay"
+
+[[error_codes]]
+code = "MAIL-4500"
+service = "mail-gateway"
+meaning = "message rejected as spam"
+benign = true
+
+[[error_codes]]
+code = "FS-1001"
+service = "file-server"
+meaning = "file share volume is full"
+
+[[error_codes]]
+code = "FS-5012"
+service = "file-server"
+meaning = "directory lookup for a file share failed"
+
+[[error_codes]]
+code = "FS-5040"
+service = "file-server"
+meaning = "a file request took far too long to finish"
+
+[[error_codes]]
+code = "PRN-1370"
+service = "print-server"
+meaning = "print spooler stopped: out of memory"
+
+[[error_codes]]
+code = "PRN-3001"
+service = "print-server"
+meaning = "printer is out of paper"
+benign = true
+
+[[error_codes]]
+code = "SSO-4010"
+service = "sso-idp"
+meaning = "sign-in response signed with an untrusted key"
+
+[[error_codes]]
+code = "SSO-4290"
+service = "sso-idp"
+meaning = "sign-ins throttled by smart lockout"
+
+[[error_codes]]
+code = "SSO-4031"
+service = "sso-idp"
+meaning = "sign-in blocked: device not compliant"
+
+[[error_codes]]
+code = "SSO-5041"
+service = "sso-idp"
+meaning = "second-factor (MFA) check did not answer"
+
+[[error_codes]]
+code = "SSO-5012"
+service = "sso-idp"
+meaning = "directory lookup during sign-in failed"
+
+[[error_codes]]
+code = "SSO-4012"
+service = "sso-idp"
+meaning = "wrong username or password"
+benign = true
+
+[[error_codes]]
+code = "RAD-4010"
+service = "radius-server"
+meaning = "RADIUS request dropped: shared secret mismatch"
+
+[[error_codes]]
+code = "RAD-4011"
+service = "radius-server"
+meaning = "client certificate is not valid yet"
+
+[[error_codes]]
+code = "RAD-5012"
+service = "radius-server"
+meaning = "directory lookup for a Wi-Fi login failed"
+
+[[error_codes]]
+code = "MFA-5041"
+service = "mfa-service"
+meaning = "MFA push provider did not respond in time"
+points_to = "ext-mfa-provider"
+
+[[error_codes]]
+code = "MFA-4290"
+service = "mfa-service"
+meaning = "MFA push provider refused requests (HTTP 429)"
+
+[[error_codes]]
+code = "FW-4030"
+service = "firewall"
+meaning = "connection denied by a firewall rule"
+
+[[error_codes]]
+code = "FW-5040"
+service = "firewall"
+meaning = "internet uplink did not pass traffic in time"
+points_to = "isp-uplink"
+
+[[error_codes]]
+code = "EPM-4001"
+service = "endpoint-mgmt"
+meaning = "compliance policy checks an unknown setting"
+
+[[error_codes]]
+code = "DIR-5012"
+service = "directory-service"
+meaning = "no free directory (LDAP) connection"
+
+[[error_codes]]
+code = "DIR-4775"
+service = "directory-service"
+meaning = "account locked after failed sign-ins"
+
+[[error_codes]]
+code = "DNS-5300"
+service = "dns-resolver"
+meaning = "upstream DNS forwarder did not answer"
+
+[[error_codes]]
+code = "DHCP-5001"
+service = "dhcp-server"
+meaning = "no free address left in a DHCP scope"

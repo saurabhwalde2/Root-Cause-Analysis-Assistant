@@ -6,7 +6,7 @@ import httpx
 import pytest
 from google.genai import errors as genai_errors
 
-from rca.errors import LLMRequestRejected, LLMServerError, LLMTimeout
+from rca.errors import LLMModelNotFound, LLMRequestRejected, LLMServerError, LLMTimeout
 from rca.llm.gemini_client import GeminiClient
 
 
@@ -34,9 +34,10 @@ def call(client: GeminiClient) -> None:
         (httpx.ReadTimeout("slow"), LLMTimeout),  # a timeout is a TransportError too
         (genai_errors.ServerError(503, {}), LLMServerError),
         (genai_errors.ClientError(400, {}), LLMRequestRejected),
+        (genai_errors.ClientError(404, {}), LLMModelNotFound),
         (genai_errors.APIError(302, {}), LLMServerError),
     ],
-    ids=["connect", "reset", "timeout", "5xx", "4xx", "other-status"],
+    ids=["connect", "reset", "timeout", "5xx", "4xx", "404", "other-status"],
 )
 def test_sdk_and_network_errors_become_rca_errors(raised, expected) -> None:
     with pytest.raises(expected):

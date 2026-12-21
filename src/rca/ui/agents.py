@@ -19,22 +19,22 @@ from rca.ui.text import (
 )
 
 AGENT_NAMES = {
-    "intake_guard": "Ticket intake",
-    "log_analysis": "Log analyst",
-    "error_correlation": "Correlation analyst",
-    "cascade_analyzer": "Cascade analyst",
-    "change_analyzer": "Change analyst",
-    "knowledge_search": "Knowledge search",
-    "expand_search": "Second search",
-    "solution": "Report writer",
-    "verifier": "Fact checker",
-    "human_review": "Human review",
-    "finalize": "Finish",
+    "intake_guard": "Read the ticket",
+    "log_analysis": "Read the logs",
+    "error_correlation": "Found where it failed first",
+    "cascade_analyzer": "Traced how it spread",
+    "change_analyzer": "Looked for recent changes",
+    "knowledge_search": "Searched known problems",
+    "expand_search": "Searched again, more widely",
+    "solution": "Wrote the report",
+    "verifier": "Checked the report against the evidence",
+    "human_review": "A person checked it",
+    "finalize": "Finished",
 }
 STATUS_NOTES = {
-    "fallback": "Used its rule-based path instead of the model.",
-    "skipped": "Skipped.",
-    "error": "Failed.",
+    "fallback": "Done without the AI model, using fixed rules.",
+    "skipped": "Not needed this time.",
+    "error": "This step hit an error; the rest carried on.",
 }
 
 
@@ -292,6 +292,8 @@ def _verification(result: dict, references: dict) -> tuple[str, Callable[[], Non
             st.text(f"Unsupported: {claim}")
         if result["verdict"] == "ok":
             st.text("Nothing to fix.")
+        if not result.get("llm_checked"):
+            st.text("The AI check of each claim did not run.")
 
     return finding, body
 

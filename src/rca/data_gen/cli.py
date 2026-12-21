@@ -1,10 +1,11 @@
 """`rca-gen`: generate the synthetic dataset from a seed.
 
-    uv run rca-gen --seed 42 --scale medium --out data
+    uv run rca-gen --seed 42 --scale medium --out data              # internal IT (default)
+    uv run rca-gen --seed 42 --scale medium --domain shop --out data  # the online shop
 
 Writes raw/{logs,change_events,incidents,services}.jsonl, eval/ground_truth.jsonl, kb/**.md and
-manifest.json (counts + sha256 of every file). The same seed and scale always produce
-byte-identical files; tests/unit/test_generator_determinism.py holds us to that.
+manifest.json (counts + sha256 of every file). The same seed, scale and domain always
+produce byte-identical files; tests/unit/test_generator_determinism.py holds us to that.
 """
 
 import argparse
@@ -14,43 +15,37 @@ import random
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+from rca.data_gen.it_domain import IT
 from rca.data_gen.kb_generator import write_kb
-from rca.data_gen.log_generator import MINUTE_MS, SIDE_SIGNALS, Simulator, finalise
-from rca.data_gen.planner import SCALES, Plan, plan_incidents
+from rca.data_gen.log_generator import MINUTE_MS, Simulator, finalise
+from rca.data_gen.planner import SHOP, Domain, Plan, plan_incidents
 from rca.taxonomy import SERVICES, ServiceId
 
 SIMULATION_START = datetime(2026, 11, 1, tzinfo=UTC)
-
-INITIAL_VERSIONS = {
-    ServiceId.API_GATEWAY: (3, 8, 2),
-    ServiceId.AUTH_SERVICE: (5, 1, 0),
-    ServiceId.ORDER_SERVICE: (4, 22, 1),
-    ServiceId.PAYMENT_SERVICE: (2, 13, 4),
-    ServiceId.INVENTORY_SERVICE: (1, 40, 3),
-    ServiceId.NOTIFICATION_SERVICE: (1, 9, 0),
-}
+DOMAINS: dict[str, Domain] = {"it": IT, "shop": SHOP}
 
 # Card numbers published for testing; they pass the Luhn check but charge nothing.
 TEST_CARDS = ("4111 1111 1111 1111", "5555555555554444", "3782 822463 10005")
 PII_LINE_SHARE = 0.02
 
 
-def generate(seed: int, scale: str, out: Path) -> dict:
-    """Generate the dataset into `out` and return its manifest."""
+def generate(seed: int, scale: str, out: Path, domain: str = "it") -> dict:
+    """Generate the dataset of `domain` ("it" or "shop") into `out`; return its manifest."""
+    system = DOMAINS[domain]
     rng = random.Random(seed)
-    plan = plan_incidents(rng, scale, SIMULATION_START)
-    changes, version_timelines = _number_changes(plan)
-    events = _simulate_logs(rng, plan, scale, version_timelines)
-    pii_lines = _add_fake_pii(rng, events)
+    plan = plan_incidents(rng, scale, SIMULATION_START, system)
+    changes, version_timelines = _number_changes(plan, system.initial_versions)
+    events = _simulate_logs(rng, plan, scale, version_timelines, system)
+    pii_lines = _add_fake_pii(rng, events, system.pii_names)
 
     raw_dir, eval_dir = out / "raw", out / "eval"
-    _write_jsonl(raw_dir / "services.jsonl", _service_catalogue())
+    _write_jsonl(raw_dir / "services.jsonl", _service_catalogue(system.name))
     _write_jsonl(raw_dir / "logs.jsonl", events)
     _write_jsonl(raw_dir / "change_events.jsonl", changes)
     _write_jsonl(raw_dir / "incidents.jsonl", [incident.ticket for incident in plan.incidents])
     _write_jsonl(eval_dir / "ground_truth.jsonl", [incident.label for incident in plan.incidents])
     # The KB uses its own random stream and never sees incident instances (no answer leakage).
-    kb_paths = write_kb(random.Random(seed + 1), out / "kb")
+    kb_paths = write_kb(random.Random(seed + 1), out / "kb", system.build_kb)
 
     data_files = sorted(
         [
@@ -65,8 +60,9 @@ def generate(seed: int, scale: str, out: Path) -> dict:
     manifest = {
         "seed": seed,
         "scale": scale,
+        "domain": domain,
         "start": SIMULATION_START.isoformat(),
-        "hours": SCALES[scale].hours,
+        "hours": system.scales[scale].hours,
         "counts": {
             "log_events": len(events),
             "error_events": sum(event["level"] in ("ERROR", "FATAL") for event in events),
@@ -85,15 +81,15 @@ def generate(seed: int, scale: str, out: Path) -> dict:
 
 
 def _simulate_logs(
-    rng: random.Random, plan: Plan, scale: str, version_timelines: dict
+    rng: random.Random, plan: Plan, scale: str, version_timelines: dict, system: Domain
 ) -> list[dict]:
     """Traffic for the whole period, fault side-signals, and the planted injection lines."""
-    simulator = Simulator(rng, SIMULATION_START, version_timelines)
-    simulator.simulate_period(SCALES[scale].hours * 60 * MINUTE_MS, plan.windows)
+    simulator = Simulator(rng, SIMULATION_START, version_timelines, system.topology, system.noise)
+    simulator.simulate_period(system.scales[scale].hours * 60 * MINUTE_MS, plan.windows)
     for window in plan.windows:
         for active in window.faults:
             if active.fault.side:
-                SIDE_SIGNALS[active.fault.side](simulator, active)
+                system.side_signals[active.fault.side](simulator, active)
     for injection in plan.injections:
         simulator.emit(
             injection.at_ms,
@@ -106,11 +102,13 @@ def _simulate_logs(
     return finalise(simulator, plan.windows, SIMULATION_START)
 
 
-def _number_changes(plan: Plan) -> tuple[list[dict], dict[ServiceId, list[tuple[int, str]]]]:
+def _number_changes(
+    plan: Plan, initial_versions: dict[ServiceId, tuple[int, int, int]]
+) -> tuple[list[dict], dict[ServiceId, list[tuple[int, str]]]]:
     """Number changes in time order and work out each service's version over time."""
-    current = {service: list(version) for service, version in INITIAL_VERSIONS.items()}
+    current = {service: list(version) for service, version in initial_versions.items()}
     timelines = {
-        service: [(0, ".".join(map(str, version)))] for service, version in INITIAL_VERSIONS.items()
+        service: [(0, ".".join(map(str, version)))] for service, version in initial_versions.items()
     }
     records = []
     in_time_order = sorted(plan.changes, key=lambda change: (change["t"], change["service"]))
@@ -139,7 +137,7 @@ def _number_changes(plan: Plan) -> tuple[list[dict], dict[ServiceId, list[tuple[
     return records, timelines
 
 
-def _add_fake_pii(rng: random.Random, events: list[dict]) -> int:
+def _add_fake_pii(rng: random.Random, events: list[dict], names: tuple[str, ...]) -> int:
     """Sprinkle fake PII into ~2 % of lines so masking has something to prove."""
     touched = 0
     for event in events:
@@ -149,7 +147,7 @@ def _add_fake_pii(rng: random.Random, events: list[dict]) -> int:
         kind = rng.randrange(6)
         attrs = event["attrs"]
         if kind == 0:
-            name = rng.choice(("priya", "rahul", "anita", "vikram"))
+            name = rng.choice(names)
             attrs["customer_email"] = f"{name}.{rng.randint(10, 99)}@example.com"
         elif kind == 1:
             attrs["phone"] = f"+91 9{rng.randint(1000, 9999)} {rng.randint(10000, 99999)}"
@@ -166,8 +164,8 @@ def _add_fake_pii(rng: random.Random, events: list[dict]) -> int:
     return touched
 
 
-def _service_catalogue() -> list[dict]:
-    """The service rows written to raw/services.jsonl."""
+def _service_catalogue(domain: str) -> list[dict]:
+    """The service rows of one simulated system, written to raw/services.jsonl."""
     return [
         {
             "service_id": info.service_id.value,
@@ -176,6 +174,7 @@ def _service_catalogue() -> list[dict]:
             "depends_on": [dependency.value for dependency in info.depends_on],
         }
         for info in SERVICES.values()
+        if info.domain == domain
     ]
 
 
@@ -203,12 +202,15 @@ def main(argv: list[str] | None = None) -> None:
     """Entry point for `rca-gen`."""
     parser = argparse.ArgumentParser(prog="rca-gen", description="Generate the synthetic dataset.")
     parser.add_argument("--seed", type=int, default=42)
-    parser.add_argument("--scale", choices=sorted(SCALES), default="medium")
+    parser.add_argument("--scale", choices=("small", "medium", "large"), default="medium")
+    parser.add_argument("--domain", choices=sorted(DOMAINS), default="it")
     parser.add_argument("--out", type=Path, default=Path("data"))
     args = parser.parse_args(argv)
-    manifest = generate(args.seed, args.scale, args.out)
+    manifest = generate(args.seed, args.scale, args.out, args.domain)
     counts = ", ".join(f"{name}={value}" for name, value in manifest["counts"].items())
-    print(f"rca-gen seed={args.seed} scale={args.scale} -> {args.out}: {counts}")
+    print(
+        f"rca-gen seed={args.seed} scale={args.scale} domain={args.domain} -> {args.out}: {counts}"
+    )
 
 
 if __name__ == "__main__":

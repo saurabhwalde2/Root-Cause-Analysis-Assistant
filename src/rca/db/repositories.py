@@ -2,14 +2,17 @@
 
 All SQL is fixed and parameterised. Each method borrows an autocommit connection from the
 `connect` factory (a pool), so a failing run never leaves a half-written transaction behind.
+Writes that must land together go inside `transaction()`: every method called in the block on
+the same thread shares one connection, and the block commits once at the end.
 Reads return plain dicts keyed by column name (or by the column's SQL alias).
 """
 
 import dataclasses
 import json
+import threading
 import uuid
-from collections.abc import Callable
-from contextlib import AbstractContextManager
+from collections.abc import Callable, Iterator
+from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
 from typing import Any
 
@@ -46,16 +49,45 @@ class Repository:
     def __init__(self, connect: Connect) -> None:
         """Keep the connection factory (a pool's `connection`)."""
         self._connect = connect
+        # One Repository serves every run worker, so the open transaction is per thread.
+        self._local = threading.local()
+
+    @contextmanager
+    def transaction(self) -> Iterator[None]:
+        """Run the repository calls made in the block on this thread as one transaction.
+
+        Commits when the block ends and rolls back if it raises. A nested call joins the
+        transaction already open.
+        """
+        if getattr(self._local, "conn", None) is not None:
+            yield
+            return
+        with self._connect() as conn, conn.transaction():
+            self._local.conn = conn
+            try:
+                yield
+            finally:
+                self._local.conn = None
+
+    @contextmanager
+    def _connection(self) -> Iterator[psycopg.Connection]:
+        """The open transaction's connection on this thread, else a fresh pooled one."""
+        conn = getattr(self._local, "conn", None)
+        if conn is not None:
+            yield conn
+            return
+        with self._connect() as conn:
+            yield conn
 
     def _exec(self, sql: str, params: Any = None) -> list[tuple]:
         """Run one statement; return its rows as tuples (empty for statements without rows)."""
-        with self._connect() as conn:
+        with self._connection() as conn:
             cursor = conn.execute(sql, params)
             return cursor.fetchall() if cursor.description else []
 
     def _dicts(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
         """Run one query; return its rows as dicts keyed by column name."""
-        with self._connect() as conn, conn.cursor(row_factory=dict_row) as cursor:
+        with self._connection() as conn, conn.cursor(row_factory=dict_row) as cursor:
             return cursor.execute(sql, params).fetchall()
 
     def ping(self) -> None:
@@ -254,13 +286,34 @@ class Repository:
         origin: str | None,
         comments: str | None,
         reviewer: str,
+        step_verdicts: list[dict] | None = None,
     ) -> None:
-        """Record a human review of a run."""
-        self._exec(
-            "INSERT INTO app.human_reviews (run_id, decision, corrected_category, "
-            "corrected_origin, comments, reviewer) VALUES (%s, %s, %s, %s, %s, %s)",
-            (run_id, decision, category, origin, comments, reviewer),
+        """Record a human review of a run, with its per-step verdicts, in one transaction.
+
+        Each verdict is a dict with `order`, `verdict` and `note`.
+        """
+        with self.transaction():
+            rows = self._exec(
+                "INSERT INTO app.human_reviews (run_id, decision, corrected_category, "
+                "corrected_origin, comments, reviewer) VALUES (%s, %s, %s, %s, %s, %s) "
+                "RETURNING review_id",
+                (run_id, decision, category, origin, comments, reviewer),
+            )
+            for verdict in step_verdicts or []:
+                self._exec(
+                    "INSERT INTO app.review_step_verdicts (review_id, step_order, verdict, note) "
+                    "VALUES (%s, %s, %s, %s)",
+                    (rows[0][0], verdict["order"], verdict["verdict"], verdict.get("note")),
+                )
+
+    def has_review_step(self, run_id: str) -> bool:
+        """True if the run's human_review step is stored, i.e. its review was recorded."""
+        rows = self._exec(
+            "SELECT 1 FROM app.agent_steps WHERE run_id = %s AND agent_name = 'human_review' "
+            "LIMIT 1",
+            (run_id,),
         )
+        return bool(rows)
 
     def sweep_orphans(self, older_than_s: int) -> int:
         """Fail runs left 'running' by a previous process (e.g. the API restarted mid-run)."""
@@ -283,21 +336,147 @@ class Repository:
         return bool(rows)
 
     # ------------------------------------------------------------------ reads for the API
-    def list_incidents(self) -> list[dict]:
-        """Every incident, oldest first."""
+    def list_incidents(self, limit: int | None = None, offset: int = 0) -> list[dict]:
+        """Incidents oldest first: `limit` of them after skipping `offset` (all if no limit)."""
         return self._dicts(
-            "SELECT incident_id, title, severity, reported_at, affected_services "
-            "FROM app.incidents ORDER BY reported_at"
+            "SELECT incident_id, title, symptom, severity, reported_at, affected_services, status "
+            "FROM app.incidents ORDER BY reported_at, incident_id LIMIT %s OFFSET %s",
+            (limit, offset),
+        )
+
+    def count_incidents(self) -> int:
+        """How many incidents are stored."""
+        return self._exec("SELECT count(*) FROM app.incidents")[0][0]
+
+    def incident_overview(self, run_mode: str) -> list[dict]:
+        """Every incident, oldest first, with its latest `run_mode` run, report and review.
+
+        Run, report and review columns are null for an incident with no such run.
+        """
+        return self._dicts(
+            "SELECT i.incident_id, i.title, i.severity, i.reported_at, "
+            "r.run_id::text AS run_id, r.status AS run_status, r.started_at, r.finished_at, "
+            "rep.root_cause_category, rep.origin_service, rep.confidence, rep.needs_review, "
+            "hr.decision AS review_decision, hr.corrected_category, hr.corrected_origin, "
+            "hr.reviewed_at, i.status AS incident_status, i.status_changed_at "
+            "FROM app.incidents i "
+            "LEFT JOIN LATERAL (SELECT run_id, status, started_at, finished_at "
+            "  FROM app.analysis_runs WHERE incident_id = i.incident_id AND run_mode = %s "
+            "  ORDER BY started_at DESC LIMIT 1) r ON true "
+            "LEFT JOIN app.rca_reports rep ON rep.run_id = r.run_id "
+            "LEFT JOIN LATERAL (SELECT decision, corrected_category, corrected_origin, "
+            "  reviewed_at "
+            "  FROM app.human_reviews WHERE run_id = r.run_id "
+            "  ORDER BY reviewed_at DESC, review_id DESC LIMIT 1) hr ON true "
+            "ORDER BY i.reported_at",
+            (run_mode,),
         )
 
     def get_incident(self, incident_id: str) -> dict | None:
         """One incident row, or None."""
         rows = self._dicts(
-            "SELECT incident_id, title, symptom, severity, reported_at, affected_services "
+            "SELECT incident_id, title, symptom, severity, reported_at, affected_services, "
+            "status, status_version, status_changed_at "
             "FROM app.incidents WHERE incident_id = %s",
             (incident_id,),
         )
         return rows[0] if rows else None
+
+    def change_status(
+        self,
+        incident_id: str,
+        version: int,
+        to_status: str,
+        comment: str | None,
+        verified_check: str | None,
+        changed_by: str,
+    ) -> str | None:
+        """Move an incident to `to_status` and record the change, in one transaction.
+
+        Returns the status it had, or None (and writes nothing) if its status_version is no
+        longer `version`, i.e. someone changed it since the caller read it.
+        """
+        with self.transaction():
+            rows = self._exec(
+                "SELECT status, status_version FROM app.incidents WHERE incident_id = %s "
+                "FOR UPDATE",
+                (incident_id,),
+            )
+            if not rows or rows[0][1] != version:
+                return None
+            from_status = rows[0][0]
+            self._exec(
+                "UPDATE app.incidents SET status = %s, status_version = status_version + 1, "
+                "status_changed_at = now() WHERE incident_id = %s",
+                (to_status, incident_id),
+            )
+            self._exec(
+                "INSERT INTO app.incident_status_events (incident_id, from_status, to_status, "
+                "comment, verified_check, changed_by) VALUES (%s, %s, %s, %s, %s, %s)",
+                (incident_id, from_status, to_status, comment, verified_check, changed_by),
+            )
+        return from_status
+
+    def status_history(self, incident_id: str) -> list[dict]:
+        """Every status change of an incident, oldest first."""
+        return self._dicts(
+            "SELECT from_status, to_status, comment, verified_check, changed_by, changed_at "
+            "FROM app.incident_status_events WHERE incident_id = %s "
+            "ORDER BY changed_at, event_id",
+            (incident_id,),
+        )
+
+    def create_kb_draft(self, draft: dict) -> int:
+        """Store a (masked) known-problem draft; return its ID."""
+        rows = self._exec(
+            "INSERT INTO app.kb_drafts (incident_id, title, category, origin_service, "
+            "error_codes, symptoms, cause, fix, verification, created_by) VALUES "
+            "(%(incident_id)s, %(title)s, %(category)s, %(origin_service)s, %(error_codes)s, "
+            "%(symptoms)s, %(cause)s, %(fix)s, %(verification)s, %(created_by)s) "
+            "RETURNING draft_id",
+            draft,
+        )
+        return rows[0][0]
+
+    def open_kb_draft(self, incident_id: str) -> int | None:
+        """The ID of the incident's draft that is still waiting or approved, if any."""
+        rows = self._exec(
+            "SELECT draft_id FROM app.kb_drafts WHERE incident_id = %s "
+            "AND status IN ('draft', 'approved') LIMIT 1",
+            (incident_id,),
+        )
+        return rows[0][0] if rows else None
+
+    def get_kb_draft(self, draft_id: int) -> dict | None:
+        """One draft, or None."""
+        rows = self._dicts(
+            "SELECT draft_id, incident_id, title, category, origin_service, error_codes, symptoms, "
+            "cause, fix, verification, status, created_by, created_at, decided_by, decided_at, "
+            "published_doc_id, published_at FROM app.kb_drafts "
+            "WHERE draft_id = %s",
+            (draft_id,),
+        )
+        return rows[0] if rows else None
+
+    def list_kb_drafts(self, status: str | None = None, limit: int = 100) -> list[dict]:
+        """Drafts, newest first, optionally only those in `status`."""
+        return self._dicts(
+            "SELECT draft_id, incident_id, title, category, origin_service, error_codes, symptoms, "
+            "cause, fix, verification, status, created_by, created_at, decided_by, decided_at, "
+            "published_doc_id, published_at FROM app.kb_drafts "
+            "WHERE %(status)s::text IS NULL OR status = %(status)s "
+            "ORDER BY created_at DESC, draft_id DESC LIMIT %(limit)s",
+            {"status": status, "limit": limit},
+        )
+
+    def decide_kb_draft(self, draft_id: int, to_status: str, decided_by: str) -> bool:
+        """Approve or reject a draft that is still waiting; False if it was already decided."""
+        rows = self._exec(
+            "UPDATE app.kb_drafts SET status = %s, decided_by = %s, decided_at = now() "
+            "WHERE draft_id = %s AND status = 'draft' RETURNING draft_id",
+            (to_status, decided_by, draft_id),
+        )
+        return bool(rows)
 
     def create_incident(self, incident: dict) -> None:
         """Insert a (masked) incident."""
@@ -342,8 +521,11 @@ class Repository:
         run["report"] = reports[0]["report"] if reports else None
         run["needs_review"] = reports[0]["needs_review"] if reports else None
         run["reviews"] = self._dicts(
-            "SELECT decision, corrected_category, corrected_origin, comments, reviewer, "
-            "reviewed_at FROM app.human_reviews WHERE run_id = %s ORDER BY review_id",
+            "SELECT h.decision, h.corrected_category, h.corrected_origin, h.comments, h.reviewer, "
+            "h.reviewed_at, COALESCE((SELECT jsonb_agg(jsonb_build_object('order', v.step_order, "
+            "'verdict', v.verdict, 'note', v.note) ORDER BY v.step_order) "
+            "FROM app.review_step_verdicts v WHERE v.review_id = h.review_id), '[]'::jsonb) "
+            "AS step_verdicts FROM app.human_reviews h WHERE h.run_id = %s ORDER BY h.review_id",
             (run_id,),
         )
         return run

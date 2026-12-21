@@ -56,6 +56,15 @@ def test_app_cannot_delete(connect_as) -> None:
     _fails(app, "DELETE FROM app.incidents", errors.InsufficientPrivilege)
 
 
+@pytest.mark.parametrize("table", ["human_reviews", "llm_calls", "tool_calls"])
+def test_app_cannot_rewrite_history(connect_as, table: str) -> None:
+    query = "SELECT has_table_privilege('app.' || %s, %s)"
+    app = connect_as("app")
+    assert app.execute(query, (table, "INSERT")).fetchone()[0]
+    for change in ("UPDATE", "DELETE", "TRUNCATE"):
+        assert not app.execute(query, (table, change)).fetchone()[0], change
+
+
 def test_app_tables_created_unqualified_land_in_orchestration(connect_as) -> None:
     """What the LangGraph checkpointer relies on: unqualified CREATE goes to orchestration."""
     app = connect_as("app", autocommit=False)

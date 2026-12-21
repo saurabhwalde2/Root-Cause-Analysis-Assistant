@@ -1,6 +1,7 @@
 """Routing: specialist triggers (TC-03 routing part), review triggers including competing evidence
 (TC-06), and the budget rules that end the search and regeneration loops."""
 
+import dataclasses
 import time
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -18,7 +19,8 @@ from rca.schemas.incident import IncidentInput, TimeWindow
 from rca.schemas.knowledge import ChangeCandidate, ChangeReport, KnowledgeResult
 from rca.schemas.report import RootCauseReport
 from rca.schemas.state import Budget, RCAState, VerificationResult
-from rca.taxonomy import RootCauseCategory, ServiceId, Severity, callers_of
+from rca.taxonomy import SERVICES, RootCauseCategory, ServiceId, Severity, callers_of
+from rca.ui.text import plain_reason
 
 T0 = datetime(2026, 11, 2, 10, 41, tzinfo=UTC)
 SKEW_MS = 50
@@ -135,6 +137,18 @@ def test_skew_within_tolerance_still_counts_as_dependency_order() -> None:
     )
     s = state(correlation=correlation(), log_findings=skewed)
     assert "cascade_analyzer" in specialist_reasons(s, SKEW_MS)
+
+
+def test_services_that_call_each_other_do_not_crash_the_routing(monkeypatch) -> None:
+    ring = dataclasses.replace(SERVICES[PAYMENT], depends_on=(GATEWAY,))
+    monkeypatch.setitem(SERVICES, PAYMENT, ring)  # gateway -> order -> payment -> gateway
+    at_once = findings(
+        cluster(PAYMENT, "PAY-4012", 0),
+        cluster(ORDER, "ORD-5003", 10),
+        cluster(GATEWAY, "GW-5020", 20),
+    )
+    s = state(correlation=correlation(), log_findings=at_once)
+    assert specialist_reasons(s, SKEW_MS)["cascade_analyzer"].startswith("3 services")
 
 
 def test_benign_codes_do_not_make_a_cascade() -> None:
@@ -267,12 +281,47 @@ def test_a_busy_window_that_was_cut_short_asks_for_review() -> None:
         assert review_reasons(s, 0.6) == ["busy window: not every log line was read"]
 
 
+def test_a_fault_older_than_the_logs_read_asks_for_review_in_plain_words() -> None:
+    older = CHAIN.model_copy(update={"started_earlier": True})
+    s = state(report=report(), correlation=correlation(), log_findings=older)
+    (reason,) = review_reasons(s, 0.6)
+    assert "may have begun earlier" in reason
+    assert "may have started earlier" in plain_reason(reason)
+
+
 def test_unknown_reports_are_not_also_flagged_for_competing_evidence() -> None:
     two_changes = ChangeReport(candidates=[change(GATEWAY, "low", "CHG-2")])
     s = state(
         report=report(RootCauseCategory.UNKNOWN), correlation=correlation(), change=two_changes
     )
     assert review_reasons(s, 0.6) == ["root cause unknown"]
+
+
+def test_a_model_report_whose_fact_check_did_not_run_asks_for_review() -> None:
+    unchecked = VerificationResult(verdict="ok", llm_checked=False)
+    s = state(
+        report=report(), correlation=correlation(), log_findings=CHAIN, verification=unchecked
+    )
+    (reason,) = review_reasons(s, 0.6)
+    assert route_after_verify(s) == "review"
+    assert plain_reason(reason) == "the AI's answer was not fact-checked"
+    checked = unchecked.model_copy(update={"llm_checked": True})
+    assert route_after_verify(s.model_copy(update={"verification": checked})) == "final"
+    # A report built by fixed rules has no model text to check.
+    by_rules = report().model_copy(update={"deterministic": True})
+    assert review_reasons(s.model_copy(update={"report": by_rules}), 0.6) == []
+
+
+def test_a_report_that_moves_the_origin_asks_for_review_and_names_both() -> None:
+    moved = report().model_copy(update={"origin_service": ORDER})
+    s = state(report=moved, correlation=correlation(), log_findings=CHAIN)
+    (reason,) = review_reasons(s, 0.6)
+    assert route_after_verify(s) == "review"
+    words = plain_reason(reason)
+    assert words != reason and "order-service" in words and "payment-service" in words
+    # With no origin from the logs there is nothing to disagree with.
+    unknown = correlation().model_copy(update={"origin_service": None})
+    assert review_reasons(s.model_copy(update={"correlation": unknown}), 0.6) == []
 
 
 def test_callers_of_follows_dependencies_upwards() -> None:

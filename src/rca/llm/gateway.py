@@ -7,8 +7,9 @@ Every call goes through these steps, in order:
     3. return a cached response if the exact same request was answered before
     4. check that the call fits in the run's token budget (input estimate + output allowance)
     5. check the daily quota and wait for the rate limiter, never past the run deadline
-    6. send the request, retrying 429/5xx/timeouts with backoff while the run deadline allows
-    7. if the default model keeps failing, try the fallback model
+    6. send the request, retrying 429/5xx/timeouts with backoff while the run deadline allows;
+       a model that keeps failing is paused and not asked again until the pause is over
+    7. if the default model keeps failing or is paused, try the fallback model
     8. validate the answer against the schema; if it is malformed, ask once for a repair,
        which goes through steps 1, 2, 4 and 5 again (the model's own answer is untrusted too)
 
@@ -18,6 +19,7 @@ budget is charged for it as well.
 """
 
 import json
+import logging
 import random
 import time
 from collections.abc import Callable
@@ -33,6 +35,8 @@ from rca.errors import (
     BudgetExceeded,
     DeadlineExceeded,
     LLMBadOutput,
+    LLMModelNotFound,
+    LLMPaused,
     LLMRateLimited,
     LLMRequestRejected,
     LLMServerError,
@@ -45,11 +49,12 @@ from rca.errors import (
 )
 from rca.llm.cache import cache_key
 from rca.llm.gemini_client import RawResponse
-from rca.llm.rate_limiter import DailyQuota, TokenBucket
+from rca.llm.rate_limiter import DailyQuota, FailurePause, TokenBucket
 from rca.privacy.masking import mask_text
-from rca.schemas.llm import LLMResult, Thinking, Tier, ToolDecl, ToolRequest, Usage
+from rca.schemas.llm import LLMResult, Thinking, ToolDecl, ToolRequest, Usage
 from rca.security.guards import quarantine_text
 
+log = logging.getLogger(__name__)
 T = TypeVar("T", bound=BaseModel)
 CHARS_PER_TOKEN = 3.5
 RETRYABLE = (LLMRateLimited, LLMTimeout, LLMServerError)
@@ -68,7 +73,6 @@ class LLMGateway(Protocol):
         user_parts: list[str],
         schema: type[T],
         tools: list[ToolDecl] | None = None,
-        tier: Tier = "default",
         thinking: Thinking = "low",
         run_id: str | None = None,
         agent: str | None = None,
@@ -198,8 +202,9 @@ class GeminiGateway:
         secret: bytes,
         sleep: Callable[[float], None] = time.sleep,
         clock: Callable[[], float] = time.time,
+        pause_clock: Callable[[], float] = time.monotonic,
     ) -> None:
-        """Wire the client, settings and store; one rate limiter per model."""
+        """Wire the client, settings and store; one rate limiter and failure pause per model."""
         self._client = client
         self._settings = settings
         self._store = store
@@ -207,15 +212,20 @@ class GeminiGateway:
         self._sleep = sleep  # used only for retry backoff, so tests can skip the waiting
         self._clock = clock
         requests_per_minute = settings.llm_rpm * settings.llm_rpm_target_fraction
-        models = {
-            settings.llm_model_default,
-            settings.llm_model_fallback,
-            settings.llm_model_quality,
-        }
+        models = {settings.llm_model_default, settings.llm_model_fallback}
         self._rate_limiters = {model: TokenBucket(requests_per_minute) for model in models}
         self._quota = DailyQuota(
-            settings.llm_rpd, settings.llm_rpd_stop_fraction, store.requests_today
+            settings.llm_rpd,
+            settings.llm_rpd_stop_fraction,
+            store.requests_today,
+            settings.llm_rpd_warn_fraction,
         )
+        self._pauses = {
+            model: FailurePause(
+                settings.llm_pause_after_failures, settings.llm_pause_s, pause_clock
+            )
+            for model in models
+        }
         self.payload_log: list[str] = []  # filled only when LLM_LOG_PAYLOADS=true (tests)
 
     # ------------------------------------------------------------------ public
@@ -227,7 +237,6 @@ class GeminiGateway:
         user_parts: list[str],
         schema: type[T],
         tools: list[ToolDecl] | None = None,
-        tier: Tier = "default",
         thinking: Thinking = "low",
         run_id: str | None = None,
         agent: str | None = None,
@@ -254,9 +263,7 @@ class GeminiGateway:
             agent=agent,
         )
         try:
-            return self._generate(
-                request, schema, tier, max_calls, max_tokens, prompt_version, ledger
-            )
+            return self._generate(request, schema, max_calls, max_tokens, prompt_version, ledger)
         except RCAError as exc:
             if ledger.spent.calls:
                 exc.spent = ledger.spent
@@ -266,7 +273,6 @@ class GeminiGateway:
         self,
         request: _Request,
         schema: type[T],
-        tier: Tier,
         max_calls: int,
         max_tokens: int | None,
         prompt_version: str,
@@ -274,7 +280,7 @@ class GeminiGateway:
     ) -> LLMResult[T]:
         """Everything after masking, for one logical request."""
         self._check_prompt(request)
-        model = self._model_for(tier)
+        model = self._settings.llm_model_default
         key = cache_key(
             model=model,
             prompt_version=prompt_version,
@@ -337,12 +343,6 @@ class GeminiGateway:
             raise BudgetExceeded(f"{request.task}: needs ~{needed} tokens, {left} left in the run")
 
     # ------------------------------------------------------------------ sending
-    def _model_for(self, tier: Tier) -> str:
-        """The model ID for a tier (from settings)."""
-        if tier == "quality":
-            return self._settings.llm_model_quality
-        return self._settings.llm_model_default
-
     def _sanitise(self, part: str) -> str:
         """Mask PII and quarantine instruction-like lines in one prompt part."""
         masked, _ = mask_text(part, self._secret)
@@ -363,6 +363,8 @@ class GeminiGateway:
                 return response, candidate, record
             except RETRYABLE as exc:  # retries used up on this model; try the next one
                 problems.append(f"{candidate}: {type(exc).__name__}")
+            except (LLMPaused, LLMModelNotFound) as exc:
+                problems.append(str(exc))
             except QuotaExhausted as exc:
                 quota_exhausted += 1
                 problems.append(str(exc))
@@ -375,12 +377,17 @@ class GeminiGateway:
     def _send(
         self, model: str, request: _Request, ledger: _Ledger
     ) -> tuple[RawResponse, LLMCallRecord]:
-        """One logical call: physical attempts with backoff until success, limit or deadline."""
+        """One logical call: physical attempts with backoff until success, limit, pause or
+        deadline."""
+        pause = self._pauses[model]
 
         def should_stop(state: RetryCallState) -> bool:
-            """Stop after the attempt limit, once the deadline is near, or when the provider
-            asks for a wait that would pass the deadline (the fallback model may still answer).
+            """Stop after the attempt limit, once the model is paused or the deadline is near, or
+            when the provider asks for a wait that would pass the deadline (the fallback model may
+            still answer).
             """
+            if pause.paused:
+                return True
             error = state.outcome.exception() if state.outcome else None
             if isinstance(error, LLMRateLimited):
                 limit = MAX_ATTEMPTS_ON_RATE_LIMIT
@@ -412,8 +419,11 @@ class GeminiGateway:
             with attempt:
                 if not self._time_left(request.deadline):
                     raise DeadlineExceeded(f"{request.task}: run deadline too close")
+                if not pause.allow():
+                    raise LLMPaused(f"{model}: paused after repeated failures")
                 wait_ms = self._rate_limiters[model].acquire(self._spare_s(request.deadline))
                 if wait_ms is None:
+                    pause.release()
                     raise DeadlineExceeded(
                         f"{request.task}: rate-limit wait would pass the deadline"
                     )
@@ -429,9 +439,21 @@ class GeminiGateway:
                         tools=request.tools,
                     )
                 except Exception as exc:  # record the failed attempt, then let tenacity decide
+                    if not isinstance(exc, RETRYABLE):
+                        pause.release()
+                    elif pause.failed():
+                        log.warning(
+                            "%s: paused for %d s after repeated failures (last: %s)",
+                            model,
+                            self._settings.llm_pause_s,
+                            type(exc).__name__,
+                            extra={"run_id": request.run_id},
+                        )
                     record.error = type(exc).__name__
                     self._store.record_llm_call(record)
                     raise
+                if pause.succeeded():
+                    log.warning("%s: answering again", model, extra={"run_id": request.run_id})
                 record.tokens_in, record.tokens_out = response.tokens_in, response.tokens_out
                 record.tokens_thinking = response.tokens_thinking
                 record.latency_ms = response.latency_ms

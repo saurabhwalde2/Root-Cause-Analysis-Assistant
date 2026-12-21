@@ -3,6 +3,7 @@
 import re
 
 import pytest
+from psycopg_pool import PoolTimeout
 from tests.fakes import FakeLLMGateway
 
 from rca.orchestration.graph import make_checkpointer
@@ -50,11 +51,12 @@ def draft(category: str, origin: str, cite: list[str]) -> RootCauseDraftLLM:
 
 @pytest.fixture(scope="module")
 def truth(connect_as_module):
-    """Dev labels by incident ID; skips if no dataset is loaded."""
+    """Dev (shop) or IT labels by incident ID, non-ambiguous first; skips if nothing is loaded."""
     ev = connect_as_module("eval")
     rows = ev.execute(
         "SELECT incident_id, scenario_type, root_cause_category, origin_service "
-        "FROM eval.ground_truth WHERE split = 'dev'"
+        "FROM eval.ground_truth WHERE split IN ('dev', 'it') "
+        "ORDER BY difficulty = 'ambiguous', incident_id"
     ).fetchall()
     if not rows:
         pytest.skip("no dataset loaded")
@@ -104,9 +106,13 @@ def service(settings, gateway) -> tuple[RCAService, _Closer]:
     return svc, _Closer(svc, checkpoint_pool)
 
 
-def pick(truth: dict, scenario: str) -> tuple[str, str, str]:
-    """(incident ID, category, origin) of the first dev incident of `scenario`."""
-    inc = next(r for r in truth.values() if r[1] == scenario)
+def pick(truth: dict, *scenarios: str) -> tuple[str, str, str]:
+    """(incident ID, category, origin) of the first incident of any of `scenarios`.
+
+    Each test names the shop scenario and its internal IT counterpart, so it runs on either
+    seeded dataset.
+    """
+    inc = next(r for r in truth.values() if r[1] in scenarios)
     return inc[0], inc[2], inc[3]
 
 
@@ -125,7 +131,7 @@ def common() -> dict:
 
 
 def test_cascade_incident_end_to_end(settings, truth) -> None:  # TC-01 shape
-    incident, category, origin = pick(truth, "payment_provider_timeouts")
+    incident, category, origin = pick(truth, "payment_provider_timeouts", "isp_uplink_slow")
 
     def solve(call):
         kb = [r for r in refs_from(call) if r.startswith("kb:")]
@@ -148,7 +154,9 @@ def test_cascade_incident_end_to_end(settings, truth) -> None:  # TC-01 shape
 
 
 def test_hallucinated_citation_is_regenerated_then_sent_to_review(settings, truth) -> None:
-    incident, category, origin = pick(truth, "db_pool_after_config_reset")  # TC-16
+    incident, category, origin = pick(
+        truth, "db_pool_after_config_reset", "ldap_pool_reset"
+    )  # TC-16
     gw = FakeLLMGateway({**common(), "solution.report": draft(category, origin, ["kb:KI-999#c1"])})
     svc, pool = service(settings, gw)
     try:
@@ -167,7 +175,7 @@ def test_hallucinated_citation_is_regenerated_then_sent_to_review(settings, trut
 
 
 def test_a_model_that_is_always_flagged_still_terminates(settings, truth) -> None:  # TC-23
-    incident, category, origin = pick(truth, "inventory_thread_deadlock")
+    incident, category, origin = pick(truth, "inventory_thread_deadlock", "file_server_worker_hang")
     gw = FakeLLMGateway(
         {
             **common(),
@@ -192,3 +200,30 @@ def test_a_model_that_is_always_flagged_still_terminates(settings, truth) -> Non
     assert run["report"]["root_cause_category"] == "UNKNOWN"
     assert run["report"]["origin_service"] == origin
     assert run["report"]["alternative_hypotheses"][0]["category"] == "CACHE_TIMEOUT"
+
+
+@pytest.mark.parametrize("second", ["approved", "rejected"])
+def test_a_review_survives_a_failure_to_close_the_run(
+    settings, truth, monkeypatch, second: str
+) -> None:
+    svc, pool = service(settings, None)  # no model: the report always asks for review
+    try:
+        run_id = svc.start_run(next(iter(truth)), wait=True)
+        assert svc.get_run(run_id)["status"] == "awaiting_review"
+
+        def fail(*args, **kwargs) -> None:
+            """The database is gone when the run is closed."""
+            raise PoolTimeout("no connection")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(svc.deps.repo, "finish_run", fail)
+            with pytest.raises(PoolTimeout):
+                svc.review(run_id, HumanReview(decision="approved"))
+        stuck = svc.get_run(run_id)
+        assert stuck["status"] == "awaiting_review" and len(stuck["reviews"]) == 1
+
+        run = svc.review(run_id, HumanReview(decision=second))
+    finally:
+        pool.close()
+    assert run["status"] == "completed"
+    assert [r["decision"] for r in run["reviews"]] == list(dict.fromkeys(["approved", second]))

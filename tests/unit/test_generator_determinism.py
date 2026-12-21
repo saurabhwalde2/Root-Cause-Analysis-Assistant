@@ -39,6 +39,7 @@ def test_same_seed_gives_identical_files(tmp_path: Path) -> None:
 def test_different_seed_gives_different_logs(tmp_path: Path, small_dataset: Path) -> None:
     env = {**os.environ, "PYTHONHASHSEED": "0"}
     out = tmp_path / "other"
+    ours = json.loads((small_dataset / "manifest.json").read_text(encoding="utf-8"))
     subprocess.run(
         [
             sys.executable,
@@ -48,6 +49,8 @@ def test_different_seed_gives_different_logs(tmp_path: Path, small_dataset: Path
             "7",
             "--scale",
             "small",
+            "--domain",
+            ours["domain"],
             "--out",
             str(out),
         ],
@@ -55,8 +58,8 @@ def test_different_seed_gives_different_logs(tmp_path: Path, small_dataset: Path
         env=env,
         capture_output=True,
     )
-    ours = json.loads((small_dataset / "manifest.json").read_text(encoding="utf-8"))
     other = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
     assert ours["sha256"]["raw/logs.jsonl"] != other["sha256"]["raw/logs.jsonl"]
     # The KB depends only on seed + 1 and the templates, never on incident instances.
-    assert ours["counts"]["kb_documents"] == other["counts"]["kb_documents"] == 52
+    expected = {"shop": 52, "it": 61}[ours["domain"]]
+    assert ours["counts"]["kb_documents"] == other["counts"]["kb_documents"] == expected

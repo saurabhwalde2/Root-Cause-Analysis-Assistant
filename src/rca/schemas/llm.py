@@ -15,7 +15,6 @@ from pydantic import BaseModel, Field
 T = TypeVar("T", bound=BaseModel)
 
 Thinking = Literal["minimal", "low", "medium", "high"]
-Tier = Literal["default", "quality"]
 
 
 class Usage(BaseModel):
@@ -110,3 +109,5 @@ class QueryRewriteLLM(BaseModel):
 class GroundingLLM(BaseModel):
     unsupported_claims: list[str]
     verdict: Literal["supported", "partially", "unsupported"]
+    # numbers of the fix steps that neither a shown document nor the log evidence supports
+    unsupported_steps: list[int] = []

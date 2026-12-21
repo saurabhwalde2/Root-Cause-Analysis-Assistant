@@ -221,12 +221,12 @@ def test_a_failing_core_node_fails_the_run_with_a_readable_reason() -> None:
 
 def test_an_unexpected_step_error_is_logged_with_its_traceback(caplog) -> None:
     def leaks(ctx: AgentContext) -> dict[str, Any]:
-        raise RuntimeError('Failing row contains (INC-9999, "jane.doe@corp.com")')
+        raise RuntimeError('Failing row contains (INC-9999, "reviewer.one@example.com")')
 
     with caplog.at_level("ERROR", logger="rca.orchestration.nodes"):
         with pytest.raises(nodes.NodeFailed) as failed:
             nodes._step(make_state(), StepDeps(), "error_correlation", leaks)
-    assert "jane.doe" not in str(failed.value)  # the user sees only the type
+    assert "reviewer.one" not in str(failed.value)  # the user sees only the type
     record = caplog.records[-1]
     assert record.exc_info and record.exc_info[0] is RuntimeError  # engineers get the trace
     assert record.run_id == make_state().run_id
@@ -395,7 +395,11 @@ class _DatabaseDown:
         """Fail, as a stopped database does."""
         raise self.error
 
-    def list_incidents(self) -> list[dict]:
+    def count_incidents(self) -> int:
+        """Fail, as a stopped database does."""
+        raise self.error
+
+    def list_incidents(self, limit: int | None = None, offset: int = 0) -> list[dict]:
         """Fail, as a stopped database does."""
         raise self.error
 

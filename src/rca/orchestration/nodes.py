@@ -282,24 +282,30 @@ def human_review_node(state: RCAState, deps: Deps) -> dict[str, Any]:
         }
     )
     review = HumanReview.model_validate(decision)
-    deps.repo.insert_review(
-        state.run_id,
-        review.decision,
-        review.corrected_category.value if review.corrected_category else None,
-        review.corrected_origin.value if review.corrected_origin else None,
-        review.comments,
-        review.reviewer,
-    )
-    step_id = deps.repo.start_step(state.run_id, "human_review", "; ".join(reasons))
-    deps.repo.finish_step(
-        step_id,
-        "ok",
-        review.model_dump(mode="json"),
-        llm_calls=0,
-        tokens_in=0,
-        tokens_out=0,
-        duration_ms=0,
-    )
+    # The review and its step commit together. If the process dies after the commit but
+    # before LangGraph checkpoints this node, the resume runs the node again; the stored step
+    # shows the review is already recorded, so it is not stored twice.
+    with deps.repo.transaction():
+        if not deps.repo.has_review_step(state.run_id):
+            deps.repo.insert_review(
+                state.run_id,
+                review.decision,
+                review.corrected_category.value if review.corrected_category else None,
+                review.corrected_origin.value if review.corrected_origin else None,
+                review.comments,
+                review.reviewer,
+                [verdict.model_dump() for verdict in review.step_verdicts],
+            )
+            step_id = deps.repo.start_step(state.run_id, "human_review", "; ".join(reasons))
+            deps.repo.finish_step(
+                step_id,
+                "ok",
+                review.model_dump(mode="json"),
+                llm_calls=0,
+                tokens_in=0,
+                tokens_out=0,
+                duration_ms=0,
+            )
     return {"review": review, "activated_agents": [f"human_review: {'; '.join(reasons)}"]}
 
 
@@ -307,14 +313,17 @@ def finalize_node(state: RCAState, deps: Deps) -> dict[str, Any]:
     """Save the final report and close the run."""
     report = final_report(state)
     needs_review = bool(review_reasons(state, deps.settings.review_confidence))
-    if report is not None:
-        deps.repo.save_report(state.run_id, report.model_dump(mode="json"), needs_review)
-    deps.repo.finish_run(
-        state.run_id,
-        "completed",
-        deps.settings.llm_model_fallback,
-        deterministic=bool(report and report.deterministic),
-    )
+    # One transaction, so a crash cannot leave a saved report on a run that still reads as
+    # running or awaiting review.
+    with deps.repo.transaction():
+        if report is not None:
+            deps.repo.save_report(state.run_id, report.model_dump(mode="json"), needs_review)
+        deps.repo.finish_run(
+            state.run_id,
+            "completed",
+            deps.settings.llm_model_fallback,
+            deterministic=bool(report and report.deterministic),
+        )
     return {"status": "completed"}
 
 

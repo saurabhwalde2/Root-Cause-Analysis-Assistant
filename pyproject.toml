@@ -24,7 +24,11 @@ dependencies = [
 [project.scripts]
 rca-gen = "rca.data_gen.cli:main"
 rca-seed = "rca.data_gen.seed:main"
+rca-import = "rca.importing.cli:main"
 rca-eval = "rca.eval.run_eval:main"
+rca-migrate = "rca.db.migrate:main"
+rca-kb-learn = "rca.rag.learned:main"
+rca-purge = "rca.db.purge:main"
 
 [dependency-groups]
 dev = [
@@ -52,7 +56,7 @@ markers = [
 line-length = 100
 target-version = "py312"
 src = ["src", "tests"]
-extend-exclude = ["docs"]   # docs/source holds the spec verbatim; never reformat it
+extend-exclude = ["docs"]   # docs/history/source holds the spec verbatim; never reformat it
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "S", "UP", "N"]
@@ -62,3 +66,4 @@ ignore = ["N818"]
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S101", "S105", "S106", "S311", "S603"]  # asserts, dummy passwords, seeded random, subprocess
 "src/rca/data_gen/**" = ["S311"]                 # seeded random is the point of the generator
+"src/rca/db/purge.py" = ["S608"]                 # SQL joined from fixed text only; limits are parameters

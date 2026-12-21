@@ -13,6 +13,9 @@ from zoneinfo import ZoneInfo
 from rca.taxonomy import ServiceId
 
 IST = ZoneInfo("Asia/Kolkata")
+SEVERITY_NAMES = {"SEV1": "Critical", "SEV2": "High", "SEV3": "Medium", "SEV4": "Low"}
+DEFAULT_USER = "Unnamed user"
+API_DEFAULT_USER = "local-user"  # what the API stores when a client sends no name
 SERVICE_IDS = {service.value for service in ServiceId}
 
 CATEGORY_NAMES = {
@@ -26,8 +29,10 @@ CATEGORY_NAMES = {
     "MEMORY_LEAK_OOM": "Memory leak, containers killed for memory",
     "DNS_FAILURE": "Host names not resolving",
     "UPSTREAM_RATE_LIMIT": "Rate-limited by a provider",
-    "AUTH_KEY_MISMATCH": "Login tokens signed with an unknown key",
+    "AUTH_KEY_MISMATCH": "A key or secret does not match",
     "DB_MIGRATION_LOCK": "A database migration is holding a lock",
+    "ADDRESS_POOL_EXHAUSTED": "No free network addresses or ports left",
+    "CREDENTIAL_ATTACK": "Password attack locking out accounts",
     "UNKNOWN": "Cause not found in the knowledge base",
 }
 PATTERN_NAMES = {
@@ -37,11 +42,108 @@ PATTERN_NAMES = {
     "unclear": "no clear pattern",
 }
 _MARKDOWN = re.compile(r"([\\`*_{}\[\]()#+\-.!|~<>])")
+INCIDENT_STATUS_LABELS = {
+    "open": "Not fixed yet",
+    "in_progress": "Being worked on",
+    "resolved": "Fixed",
+}
+# Read a reviewer's comment for a status it states. Only used to offer a change the person then
+# confirms with a click; a status never changes from comment text alone. Negations come first,
+# so "not resolved yet" reads as open, not resolved.
+_SAYS_OPEN = re.compile(
+    r"\b(unresolved|not\s+(?:yet\s+)?(?:resolved|fixed|recovered)|"
+    r"still\s+(?:broken|failing|down|open)|reopen\w*)\b",
+    re.IGNORECASE,
+)
+_SAYS_IN_PROGRESS = re.compile(
+    r"\b(in\s+progress|investigating|working\s+on\s+it|mitigating)\b", re.IGNORECASE
+)
+_SAYS_RESOLVED = re.compile(r"\b(resolved|fixed|recovered|back\s+to\s+normal)\b", re.IGNORECASE)
+
+
+def severity_name(code: str) -> str:
+    """A severity as every screen writes it, e.g. "High (SEV2)"."""
+    return f"{SEVERITY_NAMES[code]} ({code})" if code in SEVERITY_NAMES else code
+
+
+def person(name: str) -> str:
+    """Who saved something, as shown: the name they typed, or that they gave none."""
+    return DEFAULT_USER if name == API_DEFAULT_USER else name
+
+
+# Masked values as the logs hold them, <IP_56e7f8>. The model sometimes copies only the code, so
+# a bare code is read too, but only one that is really in this run. Not after ":" (log:123456).
+_MASKED = re.compile(r"<([A-Z]+)_([0-9a-f]{6})>|(?<![\w:-])(?:([A-Z]+)_)?([0-9a-f]{6})(?![\w-])")
+_HIDDEN_WORDS = {
+    "IP": "IP address",
+    "EMAIL": "email",
+    "CARD": "card number",
+    "PHONE": "phone number",
+    "USER": "user name",
+}
+
+
+def readable(run: dict) -> dict:
+    """A copy of a run or an incident to show: masking codes read "[hidden email 3fa2c1]"."""
+    kinds = {code: kind for kind, code in re.findall(r"<([A-Z]+)_([0-9a-f]{6})>", str(run))}
+
+    def words(match: re.Match[str]) -> str:
+        """One masked value in plain words; any other six characters stay as they are."""
+        code = match[2] or match[4]
+        if code not in kinds:
+            return match[0]
+        kind = kinds[code]
+        return f"[hidden {_HIDDEN_WORDS.get(kind, 'value')} {code}]"
+
+    def walk(value: object) -> object:
+        """`value` with every text inside it rewritten; dictionary keys are IDs and stay."""
+        if isinstance(value, str):
+            return _MASKED.sub(words, value)
+        if isinstance(value, dict):
+            return {key: walk(item) for key, item in value.items()}
+        if isinstance(value, list):
+            return [walk(item) for item in value]
+        return value
+
+    return walk(run)
 
 
 def label_safe(text: object) -> str:
     """`text` with Markdown characters escaped, for labels Streamlit reads as Markdown."""
     return _MARKDOWN.sub(r"\\\1", str(text))
+
+
+def agreed_diagnosis(run: dict) -> tuple[str, str | None, bool]:
+    """The cause and starting service people agreed on, and whether a reviewer corrected them.
+
+    The latest review decides, as on the dashboard: a correction replaces what it names, and a
+    later "looks right" puts the report's own answer back.
+    """
+    report = run.get("report") or {}
+    category = report.get("root_cause_category", "UNKNOWN")
+    origin = report.get("origin_service")
+    latest = (run.get("reviews") or [{}])[-1]
+    if latest.get("decision") != "corrected":
+        return category, origin, False
+    return (
+        latest.get("corrected_category") or category,
+        latest.get("corrected_origin") or origin,
+        True,
+    )
+
+
+def suggested_status(comment: str | None) -> str | None:
+    """The incident status a comment states (open, in_progress or resolved), or None."""
+    if not comment:
+        return None
+    for status, pattern in (
+        ("open", _SAYS_OPEN),
+        ("in_progress", _SAYS_IN_PROGRESS),
+        ("resolved", _SAYS_RESOLVED),
+    ):
+        if pattern.search(comment):
+            return status
+    return None
 
 
 def _moment(value: str | None) -> datetime | None:
@@ -74,6 +176,65 @@ def sentence_start(text: str) -> str:
     if first_word in SERVICE_IDS:
         return text
     return text[:1].upper() + text[1:]
+
+
+# Review reasons as the workflow words them (orchestration/routing.py), and in plain words.
+_REASONS = [
+    (
+        re.compile(r"^confidence ([\d.]+) < ([\d.]+)$"),
+        lambda m: (
+            f"the assistant is only {float(m[1]):.0%} sure, and a check is needed under "
+            f"{float(m[2]):.0%}"
+        ),
+    ),
+    (re.compile(r"^root cause unknown$"), lambda m: "the cause is not known"),
+    (
+        re.compile(r"^verifier: needs human$"),
+        lambda m: "the fact check found something the evidence does not back up",
+    ),
+    (
+        re.compile(r"^fact check did not run$"),
+        lambda m: "the AI's answer was not fact-checked",
+    ),
+    (
+        re.compile(r"^starting service differs: report says (\S+), logs point to (\S+)$"),
+        lambda m: f"the report says it started in {m[1]}, but the logs point to {m[2]}",
+    ),
+    (re.compile(r"^SEV1 incident$"), lambda m: "this is a critical (SEV1) incident"),
+    (
+        re.compile(r"^busy window: .*$"),
+        lambda m: "there were too many log lines to read them all",
+    ),
+    (
+        re.compile(r"^errors already present at the start of the logs: .*$"),
+        lambda m: (
+            "the errors were already there in the earliest logs it read, so the problem may have "
+            "started earlier"
+        ),
+    ),
+    (
+        re.compile(r"^failure pattern is .*: no single origin$"),
+        lambda m: "several systems failed together, so it is unclear where it started",
+    ),
+    (
+        re.compile(r"^a change shortly before onset on ([\w-]+), which also failed: .*$"),
+        lambda m: f"{m[1]} was changed shortly before the problem, and it failed too",
+    ),
+    (
+        re.compile(r"^errors outside the failure chain: (\S+) on ([\w-]+)$"),
+        lambda m: f"{m[2]} had its own errors ({m[1]}) that this cause does not explain",
+    ),
+    (re.compile(r"^no report$"), lambda m: "the assistant could not write a report"),
+]
+
+
+def plain_reason(reason: str) -> str:
+    """A review reason in plain words; one this module does not know is returned as it is."""
+    for pattern, words in _REASONS:
+        match = pattern.match(reason.strip())
+        if match:
+            return words(match)
+    return reason
 
 
 def category_name(category: str | None) -> str:

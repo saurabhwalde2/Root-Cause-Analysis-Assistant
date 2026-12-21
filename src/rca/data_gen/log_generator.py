@@ -18,15 +18,8 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 
 from rca.data_gen.scenarios import Echo, Fault
-from rca.data_gen.topology import (
-    BASE_LATENCY_MS,
-    CALL_TIMEOUT_MS,
-    HOSTS,
-    REQUEST_TYPES,
-    Call,
-    emits_logs,
-)
-from rca.taxonomy import ServiceId
+from rca.data_gen.topology import HOSTS, SHOP_TOPOLOGY, Call, Topology, emits_logs
+from rca.taxonomy import SERVICES, ServiceId
 
 MINUTE_MS = 60_000
 DEFAULT_ECHO = Echo(None, "The call to {child} failed", 502)
@@ -82,14 +75,20 @@ class Simulator:
         rng: random.Random,
         start: datetime,
         version_timelines: dict[ServiceId, list[tuple[int, str]]],
+        topology: Topology = SHOP_TOPOLOGY,
+        noise: "Callable[[Simulator, int], None] | None" = None,
     ) -> None:
-        """Seeded random stream, start time and each service's version timeline."""
+        """Seeded random stream, start time, each service's version timeline, the simulated
+        system (the shop unless given) and its everyday noise (the shop's unless given)."""
         self.rng = rng
         self.start = start
         self.events: list[dict] = []
+        self.topology = topology
+        self._noise = noise
         self._version_timelines = version_timelines
+        hosts = topology.hosts
         self._host_skew_ms = {
-            host: rng.randint(-30, 30) for service in HOSTS for host in HOSTS[service]
+            host: rng.randint(-30, 30) for service in hosts for host in hosts[service]
         }
 
     # ------------------------------------------------------------------ small helpers
@@ -107,7 +106,7 @@ class Simulator:
 
     def _own_latency(self, service: ServiceId) -> int:
         """Time a span spends in its own service, from that service's profile."""
-        mean, spread = BASE_LATENCY_MS[service]
+        mean, spread = self.topology.base_latency_ms[service]
         return max(1, int(self.rng.gauss(mean, spread)))
 
     def emit(
@@ -128,7 +127,7 @@ class Simulator:
         """Record one log line. Services that cannot log (external) are skipped."""
         if not emits_logs(service):
             return
-        host = host or self.rng.choice(HOSTS[service])
+        host = host or self.rng.choice(self.topology.hosts[service])
         attributes = dict(attrs or {})
         version = self._version_at(service, at_ms)
         if version:
@@ -156,7 +155,7 @@ class Simulator:
         active = self._fault_for_trace(start_ms, root, faults)
         result = self._simulate_span(root, start_ms, trace_id, active)
 
-        if result.failed and root.service == ServiceId.API_GATEWAY:
+        if result.failed and SERVICES[root.service].tier == "edge":
             self._client_retries(result, root, trace_id)
         elif not result.failed and root.endpoint == "POST /checkout":
             self._consume_order_event(result.end_ms, trace_id)
@@ -171,13 +170,13 @@ class Simulator:
         return None
 
     def _client_retries(self, result: SpanResult, root: Call, trace_id: str) -> None:
-        """Clients retry failed requests, so the gateway logs the same failure again."""
+        """Clients retry failed requests, so the edge service logs the same failure again."""
         retry_at = result.end_ms
         for _ in range(self.rng.choice((0, 1, 1, 2))):
             retry_at += self.rng.randint(300, 1500)
             self.emit(
                 retry_at,
-                ServiceId.API_GATEWAY,
+                root.service,
                 "ERROR",
                 "The client retried and the request failed again",
                 code=result.error_code,
@@ -219,7 +218,9 @@ class Simulator:
         """The fault's own span fails after its scenario-specific delay."""
         fault = active.fault
         end = span_start + self.rng.randint(*fault.delay_ms)
-        if fault.origin_logs and fault.code is not None:
+        # A fault with a message but no code still logs it: real services often state the cause
+        # in plain words only.
+        if fault.origin_logs and (fault.code is not None or fault.message):
             self.emit(
                 end,
                 call.service,
@@ -233,7 +234,10 @@ class Simulator:
                 latency_ms=end - span_start,
                 attrs={"endpoint": call.endpoint},
             )
-        return SpanResult(end, failed=True, latency_ms=end - span_start)
+        # The code reaches the retry lines when the failing span is the edge service itself.
+        return SpanResult(
+            end, failed=True, latency_ms=end - span_start, error_code=fault.code, http_status=500
+        )
 
     def _hang_here(
         self,
@@ -276,7 +280,7 @@ class Simulator:
         """A normal span: do some work, call each child in turn, fail if a child fails."""
         own_ms = self._own_latency(call.service)
         cursor = span_start + own_ms // 2
-        timeout_ms = CALL_TIMEOUT_MS.get(call.service, 10_000)
+        timeout_ms = self.topology.call_timeout_ms.get(call.service, 10_000)
         for child in call.children:
             child_result = self._simulate_span(child, cursor, trace_id, active)
             if child_result.failed or child_result.latency_ms > timeout_ms:
@@ -366,12 +370,14 @@ class Simulator:
     # ------------------------------------------------------------------ background traffic
     def simulate_period(self, total_ms: int, windows: list[Window]) -> None:
         """Generate request traffic, health checks and benign noise for the whole period."""
-        request_types = list(REQUEST_TYPES.items())
+        request_types = list(self.topology.request_types.items())
         weights = [weight for _, (weight, _) in request_types]
         for minute in range(total_ms // MINUTE_MS):
             minute_start = minute * MINUTE_MS
             hour_of_day = (minute_start / 3_600_000) % 24
-            requests_per_minute = 5.0 + 2.5 * math.sin(2 * math.pi * (hour_of_day - 9) / 24)
+            requests_per_minute = (
+                5.0 + 2.5 * math.sin(2 * math.pi * (hour_of_day - 9) / 24)
+            ) * self.topology.traffic_scale
             window = _window_at(windows, minute_start)
             faults = window.faults if window else []
 
@@ -389,7 +395,7 @@ class Simulator:
 
     def _health_checks(self, minute_start: int) -> None:
         """One health-check line per host for the minute."""
-        for service in HOSTS:
+        for service in self.topology.hosts:
             self.emit(
                 minute_start + self.rng.randrange(MINUTE_MS),
                 service,
@@ -401,6 +407,9 @@ class Simulator:
 
     def _benign_noise(self, at_ms: int) -> None:
         """Everyday warnings that have nothing to do with incidents."""
+        if self._noise is not None:
+            self._noise(self, at_ms)
+            return
         kind = self.rng.randrange(5)
         if kind == 0:
             self.emit(

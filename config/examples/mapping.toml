@@ -1,0 +1,63 @@
+# Example mapping file for rca-import. Copy it to config/my_mapping.toml and change the names on
+# the right to your export's. Every field is explained in docs/REAL_DATA_DESIGN.md (A2).
+
+source = "shop-logs"                # names the system; keep it the same for every import
+
+[logs]
+format = "csv"                      # csv | json | jsonl
+timezone = "Asia/Kolkata"           # used only for times that carry no zone
+
+[logs.columns]                      # required: ts, service, level, message
+ts = "timestamp"
+service = "app_name"
+level = "severity"
+message = "msg"
+host = "hostname"
+error_code = "err"
+correlation_id = "trace_id"         # links the lines of one request; needed for good results
+http_status = "status"
+latency_ms = "duration_ms"          # must be in milliseconds
+
+[logs.levels]
+WARNING = "WARN"
+CRITICAL = "FATAL"
+
+[logs.services]                     # only for names that differ from the catalog
+"payment-api-prod" = "payment-api"
+
+[logs.codes]                        # your system's own codes
+"E1042" = "PAY-5041"
+
+[[logs.code_rules]]                 # for warnings and errors with no usable code
+contains = "connection pool exhausted"
+code = "PAYDB-1001"
+
+[changes]
+format = "jsonl"
+
+[changes.columns]                   # required: id, ts, service, type
+id = "release.id"                   # a dot reaches into nested JSON
+ts = "release.time"
+service = "app"
+type = "kind"
+version = "release.version"
+notes = "summary"
+
+[changes.types]                     # deploy | config | feature_flag | key_rotation | migration
+release = "deploy"
+
+[incidents]
+format = "json"
+
+[incidents.columns]                 # required: id, title, symptom, severity, reported_at
+id = "key"
+title = "summary"
+symptom = "description"
+severity = "priority"
+reported_at = "created"
+services = "components"
+
+[incidents.severities]
+P1 = "SEV1"
+P2 = "SEV2"
+P3 = "SEV3"

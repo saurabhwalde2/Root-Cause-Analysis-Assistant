@@ -108,7 +108,10 @@ def insufficient_data(
     """UNKNOWN report for a window with no log lines, even after widening it once.
 
     A knowledge-base match on the ticket title alone is not evidence, so no category is given.
+    The fix steps are fixed first checks that hold for any incident without logs; nothing here
+    is guessed about the cause.
     """
+    window = f"{findings.window_start:%Y-%m-%d %H:%M} to {findings.window_end:%Y-%m-%d %H:%M} UTC"
     summary = (
         f"Insufficient data: no log lines between {findings.window_start:%Y-%m-%d %H:%M} and "
         f"{findings.window_end:%Y-%m-%d %H:%M} UTC, even after widening the window once. "
@@ -125,9 +128,61 @@ def insufficient_data(
         ],
         confidence=NO_MATCH_CONFIDENCE,
         evidence_refs=[],
+        recommended_fix=first_checks(incident, window),
+        verification_steps=[
+            "Log lines from the affected services are visible for the reported time.",
+            "A new analysis of the incident reads log lines and names where the failure started.",
+        ],
         escalate_to=SERVICES[affected].owner_team if affected else None,
         deterministic=True,
     )
+
+
+def first_checks(incident: IncidentInput, window: str) -> list[FixStep]:
+    """Standard first checks for an incident with no logs to analyse; none names a cause."""
+    services = ", ".join(service.value for service in incident.affected_services)
+    services = services or "the services the users rely on"
+    return [
+        FixStep(
+            order=1,
+            action="Check that the affected services are sending their logs.",
+            risk="low",
+            where=services,
+            how=(
+                "Look for any recent log lines from these services in the log store. If there "
+                "are none, check the log shipping agent on their hosts."
+            ),
+            check="New log lines from each service appear in the log store.",
+        ),
+        FixStep(
+            order=2,
+            action="Confirm the reported time, including the time zone.",
+            risk="low",
+            where="The incident ticket",
+            how=(
+                f"Ask when users first saw the problem. The logs searched were {window}. If the "
+                "time was wrong, report the incident again with the right time."
+            ),
+            check="The corrected time falls in a period that has log lines.",
+        ),
+        FixStep(
+            order=3,
+            action="Look at the health dashboards and alerts for the affected services.",
+            risk="low",
+            where=services,
+            how="Note error rates, slow responses and any alert that fired around the reported "
+            "time.",
+            check="You know whether the services are failing now, and since when.",
+        ),
+        FixStep(
+            order=4,
+            action="Ask the owning teams about recent deployments or configuration changes.",
+            risk="low",
+            where=services,
+            how="Check the deployment and change history for the hours before the report.",
+            check="Any change made shortly before the problem is known and recorded.",
+        ),
+    ]
 
 
 def _resolution_from_doc(hit: KbHit, ctx: AgentContext) -> tuple[list[FixStep], list[str]]:

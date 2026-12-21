@@ -8,7 +8,8 @@ already finished is simply recorded, so "Approve" works on every report.
 import logging
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import wait as wait_for
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -20,13 +21,19 @@ from rca.agents.intake import build_incident
 from rca.orchestration.graph import build_graph, resume_with, run_config
 from rca.orchestration.nodes import NodeFailed
 from rca.privacy.masking import mask_text
-from rca.schemas.api import IncidentCreate
+from rca.schemas.api import IncidentCreate, KbDraftCreate, KbDraftDecision, StatusChange
 from rca.schemas.state import Budget, HumanReview, RCAState
+from rca.services.dashboard import Bucket, incident_status, summarize, trend
 from rca.services.deps import Deps
 from rca.services.references import describe
 
 log = logging.getLogger(__name__)
 PACIFIC = ZoneInfo("America/Los_Angeles")
+STATUS_WORDS = {"open": "not fixed yet", "in_progress": "being worked on", "resolved": "fixed"}
+MAX_COMMENT = 2000
+MAX_VERIFIED_CHECK = 500
+# How long a stopping API lets analyses finish; stop_grace_period in docker-compose.yml is longer.
+SHUTDOWN_WAIT_S = 30.0
 IST = ZoneInfo("Asia/Kolkata")
 
 
@@ -36,6 +43,10 @@ class NotFound(LookupError):
 
 class Conflict(RuntimeError):
     """The request clashes with the current state, e.g. a duplicate incident (HTTP 409)."""
+
+
+class Busy(RuntimeError):
+    """Too many runs are queued or running to accept another (HTTP 429)."""
 
 
 class InvalidInput(ValueError):
@@ -53,6 +64,7 @@ class RCAService:
         self.default_run_mode = default_run_mode
         self.graph = build_graph(deps, checkpointer)
         self._pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="rca-run")
+        self._futures: set[Future] = set()  # those runs' workers, for shutdown
         self._live: set[str] = set()  # runs this process has queued or is running
         self._live_by_incident: dict[str, str] = {}  # incident ID -> its live run
         self._live_lock = threading.Lock()
@@ -60,9 +72,44 @@ class RCAService:
         self._review_lock = threading.Lock()
 
     # ------------------------------------------------------------------ incidents
-    def list_incidents(self) -> list[dict]:
-        """Every stored incident, oldest first."""
-        return self.deps.repo.list_incidents()
+    def list_incidents(self, limit: int | None = None, offset: int = 0) -> list[dict]:
+        """Stored incidents, oldest first: `limit` after skipping `offset` (all if no limit)."""
+        return self.deps.repo.list_incidents(limit, offset)
+
+    def count_incidents(self) -> int:
+        """How many incidents are stored."""
+        return self.deps.repo.count_incidents()
+
+    def dashboard(self, bucket: Bucket = "day", limit: int | None = None, offset: int = 0) -> dict:
+        """Incident counts by status and severity, from each incident's latest run.
+
+        Also returns `trend`, reported and resolved incidents per `bucket` (hour or day).
+        Counts and trend cover every incident; only the `incidents` rows are paged, `limit`
+        after skipping `offset`.
+
+        Only runs of this service's run mode count, so evaluation and test runs do not move
+        the numbers. Read-only: a run left 'running' by a dead process is shown as failed but
+        not marked failed here.
+        """
+        run_mode = self.default_run_mode
+        rows = self.deps.repo.incident_overview(run_mode)
+        statuses = [
+            incident_status(
+                row,
+                stale=row["run_status"] == "running"
+                and self._abandoned(row["run_id"], row["started_at"]),
+            )
+            for row in rows
+        ]
+        summary = summarize(rows, statuses)
+        end = None if limit is None else offset + limit
+        return {
+            "run_mode": run_mode,
+            "bucket": bucket,
+            "trend": trend(summary["incidents"], bucket),
+            **summary,
+            "incidents": summary["incidents"][offset:end],
+        }
 
     def create_incident(self, incident: dict) -> dict:
         """Store a new incident and return it; its free text is masked before it is stored.
@@ -91,6 +138,118 @@ class RCAService:
             raise Conflict(f"{incident['incident_id']} already exists") from None
         return masked
 
+    # ------------------------------------------------------------------ incident status
+    def incident_status(self, incident_id: str) -> dict:
+        """The incident's status set by engineers, its version, and every change so far."""
+        row = self.deps.repo.get_incident(incident_id)
+        if row is None:
+            raise NotFound(f"incident {incident_id} not found")
+        return {
+            "incident_id": incident_id,
+            "status": row["status"],
+            "version": row["status_version"],
+            "status_changed_at": row["status_changed_at"],
+            "history": self.deps.repo.status_history(incident_id),
+        }
+
+    def change_status(self, incident_id: str, change: StatusChange) -> dict:
+        """Move an incident to a new status and return its status and history.
+
+        The comment and the verified check are masked first. Marking an incident resolved
+        needs the check that passed or a comment saying how recovery was confirmed, and a SEV1
+        needs a comment. Raises NotFound, Conflict (same status, or changed since `version`)
+        and InvalidInput (a rule above, or text too long once masked).
+        """
+        row = self.deps.repo.get_incident(incident_id)
+        if row is None:
+            raise NotFound(f"incident {incident_id} not found")
+        if change.status == row["status"]:
+            raise Conflict(f"{incident_id} is already marked as {STATUS_WORDS[change.status]}")
+        comment = self._mask(change.comment.strip()) if change.comment else ""
+        check = self._mask(change.verified_check.strip()) if change.verified_check else ""
+        if len(comment) > MAX_COMMENT or len(check) > MAX_VERIFIED_CHECK:
+            raise InvalidInput(
+                "the note is too long once personal data is masked; please shorten it"
+            )
+        if change.status == "resolved":
+            # The assistant never applies fixes, so "resolved" is an engineer's word that the
+            # service recovered; the record says how they know.
+            if not (comment or check):
+                raise InvalidInput(
+                    "please say how you confirmed it's fixed: choose the check you did, "
+                    "or describe it in the note"
+                )
+            if row["severity"] == "SEV1" and not comment:
+                raise InvalidInput(
+                    "a critical (SEV1) incident needs a note before it is marked fixed"
+                )
+        from_status = self.deps.repo.change_status(
+            incident_id,
+            change.version,
+            change.status,
+            comment or None,
+            check or None,
+            change.changed_by,
+        )
+        if from_status is None:
+            raise Conflict(
+                f"someone else updated {incident_id} since you opened it; "
+                "reload the page and try again"
+            )
+        log.info("incident %s: %s -> %s", incident_id, from_status, change.status)
+        return self.incident_status(incident_id)
+
+    # ------------------------------------------------------------------ learned fixes
+    def create_kb_draft(self, incident_id: str, body: KbDraftCreate) -> dict:
+        """Store a known-problem draft written from a fixed incident; return it.
+
+        Only an incident marked fixed (resolved) can teach anything, and it can have one draft
+        waiting at a time. Free text is masked before it is stored. Raises NotFound, Conflict,
+        or InvalidInput if masking makes a field too long.
+        """
+        incident = self.deps.repo.get_incident(incident_id)
+        if not incident:
+            raise NotFound(f"incident {incident_id} not found")
+        if incident["status"] != "resolved":
+            raise Conflict(f"mark {incident_id} as fixed before saving it as a known problem")
+        if self.deps.repo.open_kb_draft(incident_id):
+            raise Conflict(f"{incident_id} already has a known-problem draft waiting for review")
+        draft = body.model_dump(mode="json")
+        for field in ("title", "symptoms", "cause", "fix", "verification"):
+            if draft[field]:
+                draft[field] = " ".join(self._mask(draft[field]).split())
+        try:
+            KbDraftCreate.model_validate(draft)
+        except ValidationError:
+            raise InvalidInput(
+                "a field is too long once personal data is masked; shorten it"
+            ) from None
+        try:
+            draft_id = self.deps.repo.create_kb_draft({**draft, "incident_id": incident_id})
+        except psycopg.errors.UniqueViolation:  # stored by another request since the check
+            raise Conflict(
+                f"{incident_id} already has a known-problem draft waiting for review"
+            ) from None
+        log.info("known-problem draft %s written from %s", draft_id, incident_id)
+        return self.deps.repo.get_kb_draft(draft_id)
+
+    def list_kb_drafts(self, status: str | None = None) -> list[dict]:
+        """Known-problem drafts, newest first, optionally only those in `status`."""
+        return self.deps.repo.list_kb_drafts(status)
+
+    def decide_kb_draft(self, draft_id: int, decision: KbDraftDecision) -> dict:
+        """Approve a waiting draft for publishing, or reject it; return the draft.
+
+        Raises NotFound for an unknown draft and Conflict if it was already decided.
+        """
+        draft = self.deps.repo.get_kb_draft(draft_id)
+        if not draft:
+            raise NotFound(f"draft {draft_id} not found")
+        to_status = "approved" if decision.decision == "approve" else "rejected"
+        if not self.deps.repo.decide_kb_draft(draft_id, to_status, decision.decided_by):
+            raise Conflict(f"draft {draft_id} is already {draft['status']}")
+        return self.deps.repo.get_kb_draft(draft_id)
+
     def _mask(self, text: str) -> str:
         """`text` with personal data and secrets replaced by keyed-hash placeholders."""
         return mask_text(text, self.deps.settings.require("pseudonym_secret").encode())[0]
@@ -101,6 +260,7 @@ class RCAService:
 
         If this process already has a run queued or running for the incident, that run's ID
         is returned and nothing new starts, so repeated clicks do not spend the quota again.
+        Raises Busy when RUN_QUEUE_MAX runs are already queued or running.
         """
         run_mode = run_mode or self.default_run_mode
         row = self.deps.repo.get_incident(incident_id)
@@ -114,6 +274,13 @@ class RCAService:
             if live:
                 log.info("run already in progress for %s", incident_id, extra={"run_id": live})
                 return live
+            # The executor's queue has no bound of its own; without this, every distinct
+            # incident posted would hold a run row and a checkpoint until a worker got to it.
+            if len(self._live) >= settings.run_queue_max:
+                raise Busy(
+                    f"{len(self._live)} analyses are already queued or running; "
+                    "try again in a minute"
+                )
             run_id = self.deps.repo.start_run(incident_id, run_mode, settings.llm_model_default)
             self._live.add(run_id)
             self._live_by_incident[incident_id] = run_id
@@ -131,7 +298,9 @@ class RCAService:
         if wait:
             self._execute(initial)
         else:
-            self._pool.submit(self._execute, initial)
+            future = self._pool.submit(self._execute, initial)
+            self._futures.add(future)
+            future.add_done_callback(self._futures.discard)
         return run_id
 
     def _execute(self, initial: RCAState) -> None:
@@ -144,6 +313,8 @@ class RCAService:
         incident_id = initial.incident.incident_id
         try:
             self._run_graph(initial)
+        except Exception:  # nobody reads the worker's result, so this log line is the only sign
+            log.exception("the run's result could not be saved", extra={"run_id": initial.run_id})
         finally:
             with self._live_lock:
                 self._live.discard(initial.run_id)
@@ -164,11 +335,8 @@ class RCAService:
             return
         if "__interrupt__" in result:  # paused for review: record the analysis totals now
             report = result.get("report")
-            self.deps.repo.finish_run(
-                run_id,
-                "awaiting_review",
-                self.deps.settings.llm_model_fallback,
-                deterministic=bool(report and report.deterministic),
+            self._close_run(
+                run_id, "awaiting_review", deterministic=bool(report and report.deterministic)
             )
             log.info("run paused for review", extra={"run_id": run_id})
         else:
@@ -177,13 +345,32 @@ class RCAService:
     def _fail(self, run_id: str, reason: str) -> None:
         """Mark the run failed with a readable reason (the API shows it as is)."""
         log.warning("run failed: %s", reason[:200], extra={"run_id": run_id})
-        self.deps.repo.finish_run(
-            run_id,
-            "failed",
-            self.deps.settings.llm_model_fallback,
-            deterministic=False,
-            error=reason[:500],
-        )
+        self._close_run(run_id, "failed", deterministic=False, error=reason[:500])
+
+    def _close_run(
+        self, run_id: str, status: str, deterministic: bool, error: str | None = None
+    ) -> None:
+        """Store how a run ended, trying once more if the database fails."""
+
+        def save() -> None:
+            """One attempt."""
+            self.deps.repo.finish_run(
+                run_id,
+                status,
+                self.deps.settings.llm_model_fallback,
+                deterministic=deterministic,
+                error=error,
+            )
+
+        try:
+            save()
+        except psycopg.Error as exc:
+            log.warning(
+                "closing the run failed (%s); trying once more",
+                type(exc).__name__,
+                extra={"run_id": run_id},
+            )
+            save()
 
     def get_run(self, run_id: str) -> dict:
         """The stored run, with what its references mean; a paused run also says why it waits."""
@@ -225,30 +412,26 @@ class RCAService:
     def review(self, run_id: str, review: HumanReview) -> dict:
         """Resume a paused run with the review, or just record it if the run has finished.
 
-        The comment is masked first, so neither the review table nor the checkpoint holds it
-        raw. Raises InvalidInput if masking makes it too long, NotFound for an unknown run and
-        Conflict for a run that cannot be reviewed now.
+        The comment and the step notes are masked first, so neither the review tables nor the
+        checkpoint hold them raw. Raises InvalidInput if masking makes one too long or a verdict
+        names a step the report does not have, NotFound for an unknown run and Conflict for a
+        run that cannot be reviewed now.
         """
-        if review.comments:
-            masked = review.model_dump() | {"comments": self._mask(review.comments)}
-            try:
-                review = HumanReview.model_validate(masked)
-            except ValidationError:
-                raise InvalidInput(
-                    "the comment is too long once personal data is masked; shorten it"
-                ) from None
+        review = self._masked_review(review)
         # Without the lock, two clicks both read "awaiting_review" and both resume the run,
         # which stores two reviews and finalizes the run twice.
         with self._review_lock:
             run = self.get_run(run_id)
+            _check_step_numbers(run, review)
+            if run["status"] == "awaiting_review" and run["reviews"]:
+                # An earlier click stored its review, then failed before the run was closed.
+                # Close it with that review; a different decision is then recorded after it.
+                self._resume(run_id, _latest_review(run))
+                run = self.get_run(run_id)
             if _repeats_latest_review(run, review):
                 return run  # a repeated click: this decision is already stored
             if run["status"] == "awaiting_review":
-                try:
-                    resume = resume_with(review.model_dump(mode="json"))
-                    self.graph.invoke(resume, run_config(run_id))
-                except NodeFailed as exc:
-                    self._fail(run_id, str(exc))
+                self._resume(run_id, review)
             elif run["status"] == "completed":
                 self.deps.repo.insert_review(
                     run_id,
@@ -257,10 +440,33 @@ class RCAService:
                     review.corrected_origin.value if review.corrected_origin else None,
                     review.comments,
                     review.reviewer,
+                    [verdict.model_dump() for verdict in review.step_verdicts],
                 )
             else:
                 raise Conflict(f"run {run_id} is {run['status']}; it cannot be reviewed now")
         return self.get_run(run_id)
+
+    def _resume(self, run_id: str, review: HumanReview) -> None:
+        """Continue a paused run with `review`; a failing step marks the run failed."""
+        try:
+            self.graph.invoke(resume_with(review.model_dump(mode="json")), run_config(run_id))
+        except NodeFailed as exc:
+            self._fail(run_id, str(exc))
+
+    def _masked_review(self, review: HumanReview) -> HumanReview:
+        """`review` with its comment and step notes masked; blank notes become None."""
+        masked = review.model_dump()
+        if review.comments:
+            masked["comments"] = self._mask(review.comments)
+        for verdict in masked["step_verdicts"]:
+            note = (verdict["note"] or "").strip()
+            verdict["note"] = self._mask(note) if note else None
+        try:
+            return HumanReview.model_validate(masked)
+        except ValidationError:
+            raise InvalidInput(
+                "the comment or a step note is too long once personal data is masked; shorten it"
+            ) from None
 
     def sweep_orphans(self) -> int:
         """Fail runs a previous process left running; return how many."""
@@ -287,15 +493,54 @@ class RCAService:
         }
 
     def evidence_lines(self, run: dict) -> list[dict]:
-        """Original log lines behind the report's log references (shown as plain text in the UI)."""
+        """Original log lines behind the report's log references, and the lines hidden from the
+        model as instruction-like; each line says `quarantined` (shown as plain text in the UI).
+        """
         report = run.get("report") or {}
         refs = report.get("evidence_refs", [])
-        log_ids = [int(ref.removeprefix("log:")) for ref in refs if ref.startswith("log:")]
-        return self.deps.repo.log_lines(log_ids) if log_ids else []
+        cited = [int(ref.removeprefix("log:")) for ref in refs if ref.startswith("log:")]
+        quarantined = {
+            log_id
+            for step in run.get("steps", [])
+            for log_id in ((step.get("output") or {}).get("log_findings") or {}).get(
+                "quarantined_log_ids", []
+            )
+        }
+        log_ids = list(dict.fromkeys([*cited, *quarantined]))
+        lines = self.deps.repo.log_lines(log_ids) if log_ids else []
+        return [{**line, "quarantined": line["log_id"] in quarantined} for line in lines]
 
-    def shutdown(self) -> None:
-        """Stop taking runs; runs in progress are abandoned."""
+    def shutdown(self, wait_s: float = SHUTDOWN_WAIT_S) -> None:
+        """Stop taking runs and give those in progress `wait_s` to finish.
+
+        Runs still going after that, and queued ones, are marked failed ("interrupted by
+        restart"), so nobody waits for them.
+        """
         self._pool.shutdown(wait=False, cancel_futures=True)
+        wait_for(list(self._futures), timeout=wait_s)
+        with self._live_lock:
+            unfinished = list(self._live)
+        for run_id in unfinished:
+            try:
+                self.deps.repo.fail_orphan(run_id, 0)
+            except psycopg.Error as exc:  # closed the next time it is read
+                log.warning(
+                    "the run could not be closed (%s)", type(exc).__name__, extra={"run_id": run_id}
+                )
+
+
+def _check_step_numbers(run: dict, review: HumanReview) -> None:
+    """Raise InvalidInput if a verdict names a fix step the run's report does not have."""
+    steps = {step["order"] for step in (run.get("report") or {}).get("recommended_fix", [])}
+    unknown = [verdict.order for verdict in review.step_verdicts if verdict.order not in steps]
+    if unknown:
+        raise InvalidInput(f"this report has no fix step {unknown[0]}")
+
+
+def _latest_review(run: dict) -> HumanReview:
+    """The run's latest stored review."""
+    stored = run["reviews"][-1]
+    return HumanReview.model_validate({name: stored[name] for name in HumanReview.model_fields})
 
 
 def _repeats_latest_review(run: dict, review: HumanReview) -> bool:

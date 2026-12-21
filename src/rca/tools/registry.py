@@ -217,4 +217,5 @@ def retrieval_params(settings: Settings) -> RetrievalParams:
         code_boost=settings.rrf_code_boost,
         known_issue_bonus=settings.rrf_known_issue_bonus,
         ef_search=settings.hnsw_ef_search,
+        include_learned=settings.rag_include_learned,
     )

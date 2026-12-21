@@ -34,15 +34,21 @@ class _RecordingService:
     def __init__(self) -> None:
         """Start with no calls recorded."""
         self.received: list[tuple[str, Any]] = []
-        self.deps = SimpleNamespace(repo=self, settings=make_settings(), gateway=None)
+        # The per-minute POST limit is off: these tests send hundreds of requests on purpose.
+        settings = make_settings(api_post_per_min=0)
+        self.deps = SimpleNamespace(repo=self, settings=settings, gateway=None)
 
     def requests_today(self, model: str) -> int:
         """No requests used."""
         return 0
 
-    def list_incidents(self) -> list[dict]:
+    def list_incidents(self, limit: int | None = None, offset: int = 0) -> list[dict]:
         """No incidents."""
         return []
+
+    def count_incidents(self) -> int:
+        """No incidents."""
+        return 0
 
     def create_incident(self, incident: dict) -> dict:
         """Record the incident as stored."""
@@ -152,7 +158,10 @@ def test_review_decisions_are_checked(api) -> None:
         {"decision": "corrected"},  # a correction must say what is right
         {"decision": "approved", "corrected_category": "DNS_FAILURE"},
         {"decision": "approved", "comments": "x" * 2001},
-        {"decision": "approved", "reviewer": "admin"},  # the reviewer is set by the server
+        # The reviewer is a typed label, not a login: plain characters only, at most 60.
+        {"decision": "approved", "reviewer": "<b>admin</b>"},
+        {"decision": "approved", "reviewer": "x" * 61},
+        {"decision": "approved", "reviewer": ""},
     ):
         assert client.post(f"/runs/{RUN_ID}/review", json=body).status_code == 422
     assert service.received == []

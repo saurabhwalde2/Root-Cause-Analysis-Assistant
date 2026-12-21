@@ -14,6 +14,7 @@ from google.genai import errors as genai_errors
 from google.genai import types
 
 from rca.errors import (
+    LLMModelNotFound,
     LLMRateLimited,
     LLMRequestRejected,
     LLMServerError,
@@ -90,6 +91,8 @@ class GeminiClient:
         except genai_errors.ClientError as exc:
             if exc.code == 429:
                 raise LLMRateLimited(f"429 from {model}", _retry_after(exc)) from None
+            if exc.code == 404:
+                raise LLMModelNotFound(f"404 from {model}: {exc.status}") from None
             raise LLMRequestRejected(f"{exc.code} from {model}: {exc.status}") from None
         except genai_errors.ServerError as exc:
             raise LLMServerError(f"{exc.code} from {model}") from None

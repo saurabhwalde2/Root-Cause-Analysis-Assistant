@@ -22,6 +22,7 @@ DOC_TYPE_NAMES = {
     "postmortem": "Postmortem",
     "runbook": "Runbook",
     "other": "Document",
+    "learned": "Learned fix",
 }
 
 

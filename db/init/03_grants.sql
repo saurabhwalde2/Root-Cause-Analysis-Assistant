@@ -11,8 +11,14 @@ GRANT USAGE ON SCHEMA app, kb TO rca_app;
 GRANT SELECT ON app.services, app.change_events TO rca_app;
 GRANT SELECT (log_id, ts, service_id, host, level, error_code, message, correlation_id,
               span_id, http_status, latency_ms, attrs) ON app.log_events TO rca_app;
-GRANT SELECT, INSERT, UPDATE ON app.incidents, app.analysis_runs, app.agent_steps, app.tool_calls,
-      app.llm_calls, app.rca_reports, app.human_reviews, app.llm_cache TO rca_app;
+GRANT SELECT, INSERT, UPDATE ON app.incidents, app.analysis_runs, app.agent_steps,
+      app.rca_reports, app.llm_cache TO rca_app;
+-- Reviews and the records of model and tool calls are append-only.
+GRANT SELECT, INSERT ON app.human_reviews, app.llm_calls, app.tool_calls TO rca_app;
+GRANT SELECT, INSERT ON app.incident_status_events TO rca_app;  -- history is append-only
+GRANT SELECT, INSERT ON app.review_step_verdicts TO rca_app;    -- like reviews: append-only
+GRANT SELECT, INSERT ON app.kb_drafts TO rca_app;
+GRANT UPDATE (status, decided_by, decided_at) ON app.kb_drafts TO rca_app;
 GRANT SELECT ON ALL TABLES IN SCHEMA kb TO rca_app;
 -- The LangGraph checkpointer creates unqualified tables in the first schema on the search
 -- path, so orchestration goes first. public stays on the path for the pgvector type/operators.

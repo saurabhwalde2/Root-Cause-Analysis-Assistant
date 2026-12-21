@@ -7,11 +7,13 @@ they load. The ~150k log lines are checked against `LogEvent` by the test suite 
 validating each one here would noticeably slow loading. Every free-text field (log messages,
 attrs, ticket text, change details) is masked on the way in. Seeding replaces the contents of
 the app tables and eval.ground_truth, so earlier runs, reports and reviews go with their
-incidents. The knowledge base is embedded locally and ingested idempotently.
+incidents. Today's count of model requests stays, or the daily quota stop would start over.
+The knowledge base is embedded locally and ingested idempotently.
 """
 
 import argparse
 import json
+import sys
 from collections import Counter
 from collections.abc import Iterator
 from pathlib import Path
@@ -25,7 +27,9 @@ from rca.db.pool import connect
 from rca.privacy.masking import mask_json, mask_text
 from rca.rag.embedder import make_embedder
 from rca.rag.ingest import ingest_kb
+from rca.rag.learned import DOC_PREFIX
 from rca.schemas.records import ChangeEvent, GroundTruth, Incident
+from rca.taxonomy import CatalogError
 
 # The seed deletes every run, so their LangGraph checkpoints go too, or they would pile up
 # with each re-seed. The checkpointer creates these tables when the API first starts, so they
@@ -38,6 +42,15 @@ BEGIN
              orchestration.checkpoint_writes;
   END IF;
 END $$
+"""
+
+# Published fixes outlive a re-seed, and a document's ID is its draft's number. Starting at 1
+# again would let the next published fix replace an old one.
+NUMBER_DRAFTS_AFTER_PUBLISHED = """
+SELECT setval(pg_get_serial_sequence('app.kb_drafts', 'draft_id'),
+              max(substr(doc_id, length(%(prefix)s) + 1)::bigint))
+FROM kb.documents WHERE doc_id ~ ('^' || %(prefix)s || '[0-9]+$')
+HAVING count(*) > 0
 """
 
 COPY_LOGS = (
@@ -54,11 +67,7 @@ def load(data_dir: Path) -> dict[str, int]:
     masked: Counter[str] = Counter()
 
     with connect(settings, "owner") as conn:
-        conn.execute(
-            "TRUNCATE app.services, app.log_events, app.change_events, app.incidents, "
-            "app.llm_cache, eval.ground_truth, eval.results RESTART IDENTITY CASCADE"
-        )
-        conn.execute(CLEAR_CHECKPOINTS)
+        clear_tables(conn)
         _load_services(conn, raw_dir / "services.jsonl")
         log_count = _load_logs(conn, raw_dir / "logs.jsonl", secret, masked)
         changes = _load_changes(conn, raw_dir / "change_events.jsonl", secret, masked)
@@ -81,6 +90,37 @@ def load(data_dir: Path) -> dict[str, int]:
         "kb_chunks_written": kb_stats.chunks_written,
         **{f"masked_{label.lower()}": count for label, count in sorted(masked.items())},
     }
+
+
+def clear_tables(conn: psycopg.Connection) -> None:
+    """Empty every table the dataset or its runs fill, keeping today's model requests.
+
+    The kept rows lose their run, which no longer exists; only the daily quota reads them.
+    Raises CatalogError, changing nothing, if rca-import has loaded data here.
+    """
+    has_imports = conn.execute("SELECT to_regclass('app.imports')").fetchone()[0]
+    if has_imports and conn.execute("SELECT 1 FROM app.imports LIMIT 1").fetchone():
+        raise CatalogError(
+            "this database holds imported data, and loading the demo would delete it; "
+            "use a separate database for the demo"
+        )
+    conn.execute("LOCK TABLE app.llm_calls IN ACCESS EXCLUSIVE MODE")
+    kept = conn.execute(
+        "SELECT task, model, created_at, usage_date_pt FROM app.llm_calls WHERE NOT cached "
+        "AND usage_date_pt = (now() AT TIME ZONE 'America/Los_Angeles')::date"
+    ).fetchall()
+    conn.execute(
+        "TRUNCATE app.services, app.log_events, app.change_events, app.incidents, "
+        "app.llm_cache, eval.ground_truth, eval.results RESTART IDENTITY CASCADE"
+    )
+    conn.execute(CLEAR_CHECKPOINTS)
+    conn.execute(NUMBER_DRAFTS_AFTER_PUBLISHED, {"prefix": DOC_PREFIX})
+    with conn.cursor() as cursor:
+        cursor.executemany(
+            "INSERT INTO app.llm_calls (task, model, created_at, usage_date_pt) "
+            "VALUES (%s, %s, %s, %s)",
+            kept,
+        )
 
 
 def _lines(path: Path) -> Iterator[str]:
@@ -231,7 +271,10 @@ def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="rca-seed", description="Load a generated dataset.")
     parser.add_argument("--data", type=Path, default=Path("data"))
     args = parser.parse_args(argv)
-    counts = load(args.data)
+    try:
+        counts = load(args.data)
+    except CatalogError as exc:
+        sys.exit(f"rca-seed: {exc}")
     print("rca-seed loaded: " + ", ".join(f"{name}={value}" for name, value in counts.items()))
 
 

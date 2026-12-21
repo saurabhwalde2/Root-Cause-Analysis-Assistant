@@ -18,6 +18,7 @@ class FixStep(BaseModel):
     how: str | None = Field(default=None, max_length=400)
     check: str | None = Field(default=None, max_length=300)  # how to tell it worked
     source_ref: str | None = None  # the kb: chunk the step comes from, if any
+    unsupported: bool = False  # the fact check found no evidence for this step
 
 
 class RootCauseReport(BaseModel):
