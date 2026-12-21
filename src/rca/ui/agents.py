@@ -11,6 +11,7 @@ import streamlit as st
 
 from rca.ui.text import (
     PATTERN_NAMES,
+    ZONE_LABEL,
     category_name,
     clock,
     label_safe,
@@ -81,7 +82,7 @@ def _log_findings(findings: dict, _: dict) -> tuple[str, Callable[[], None]]:
         st.caption("Checked")
         st.text(
             f"Every log line from {clock(findings['window_start'])} to "
-            f"{clock(findings['window_end'])} IST, grouped by service and error code."
+            f"{clock(findings['window_end'])} {ZONE_LABEL}, grouped by service and error code."
         )
         st.caption("Found")
         if clusters:

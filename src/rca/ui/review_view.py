@@ -5,7 +5,7 @@ import streamlit as st
 
 from rca.taxonomy import RootCauseCategory, active_services
 from rca.ui.api_client import api, error_message
-from rca.ui.text import DEFAULT_USER, category_name, ist, person, plain_reason
+from rca.ui.text import DEFAULT_USER, category_name, local_time, person, plain_reason
 
 CATEGORIES = [category.value for category in RootCauseCategory]
 SERVICES = [service.value for service in active_services()]
@@ -81,7 +81,7 @@ def render(run: dict, reviewer: str = DEFAULT_USER) -> dict | None:
             st.text(f"- {plain_reason(reason)}")
     for past in run.get("reviews", []):
         decision = PAST_DECISIONS.get(past["decision"], past["decision"])
-        line = f"{decision} by {person(past['reviewer'])} on {ist(past['reviewed_at'])}"
+        line = f"{decision} by {person(past['reviewer'])} on {local_time(past['reviewed_at'])}"
         if past["decision"] == "corrected":
             corrected = past.get("corrected_category")
             line += f": {category_name(corrected)}" if corrected else ""
@@ -134,7 +134,7 @@ def _form(run: dict, reviewer: str) -> dict | None:
                 index=SERVICES.index(origin_now) if origin_now in SERVICES else None,
                 placeholder="The assistant could not tell; choose one if you know",
             )
-        choices = _step_choices(report)
+        choices = _step_choices(run)
         comments = st.text_area(
             "Note (optional)",
             max_chars=2000,
@@ -151,6 +151,7 @@ def _form(run: dict, reviewer: str) -> dict | None:
     body["comments"] = comments or None
     body["reviewer"] = reviewer
     body["step_verdicts"] = step_verdicts(choices)
+    body["reviews_seen"] = len(run.get("reviews") or [])
     response = api("POST", f"/runs/{run['run_id']}/review", json=body)
     if response is not None and response.status_code == 200:
         return response.json()
@@ -158,9 +159,9 @@ def _form(run: dict, reviewer: str) -> dict | None:
     return None
 
 
-def _step_choices(report: dict) -> dict[int, tuple[str, str]]:
+def _step_choices(run: dict) -> dict[int, tuple[str, str]]:
     """One verdict and an optional note per suggested fix step, inside the review form."""
-    steps = report.get("recommended_fix") or []
+    steps = (run.get("report") or {}).get("recommended_fix") or []
     if not steps:
         return {}
     st.caption(
@@ -170,6 +171,8 @@ def _step_choices(report: dict) -> dict[int, tuple[str, str]]:
     choices = {}
     for step in steps:
         order = step["order"]
+        # With the run in the key, answers left by a failed save stay with their own report.
+        field = f"{run['run_id']}-{order}"
         st.text(f"{order}. {step['action']}")
         verdict_column, note_column = st.columns([3, 2], vertical_alignment="bottom")
         verdict = verdict_column.radio(
@@ -178,14 +181,14 @@ def _step_choices(report: dict) -> dict[int, tuple[str, str]]:
             format_func=STEP_VERDICTS.get,
             horizontal=True,
             label_visibility="collapsed",
-            key=f"step-verdict-{order}",
+            key=f"step-verdict-{field}",
         )
         note = note_column.text_input(
             f"Why, for step {order} (optional)",
             max_chars=500,
             label_visibility="collapsed",
             placeholder="Why (optional)",
-            key=f"step-note-{order}",
+            key=f"step-note-{field}",
         )
         choices[order] = (verdict, note)
     return choices

@@ -106,7 +106,9 @@ class RCAService:
         return {
             "run_mode": run_mode,
             "bucket": bucket,
-            "trend": trend(summary["incidents"], bucket),
+            "trend": trend(
+                summary["incidents"], bucket, ZoneInfo(self.deps.settings.display_timezone)
+            ),
             **summary,
             "incidents": summary["incidents"][offset:end],
         }
@@ -381,6 +383,7 @@ class RCAService:
             self.deps.repo.fail_orphan(run_id, self._orphan_age_s())
             run = self.deps.repo.get_run(run_id) or run
         run["review_reasons"] = []
+        run["review_threshold"] = self.deps.settings.review_confidence
         # What each cited ID means, once the run has stopped (it is polled while running).
         run["references"] = (
             {} if run["status"] == "running" else describe(run, self.deps.repo.log_lines)
@@ -409,13 +412,13 @@ class RCAService:
                 return False
         return datetime.now(UTC) - started_at > timedelta(seconds=self._orphan_age_s())
 
-    def review(self, run_id: str, review: HumanReview) -> dict:
+    def review(self, run_id: str, review: HumanReview, reviews_seen: int | None = None) -> dict:
         """Resume a paused run with the review, or just record it if the run has finished.
 
         The comment and the step notes are masked first, so neither the review tables nor the
         checkpoint hold them raw. Raises InvalidInput if masking makes one too long or a verdict
         names a step the report does not have, NotFound for an unknown run and Conflict for a
-        run that cannot be reviewed now.
+        run that cannot be reviewed now or has had other reviews than the `reviews_seen` ones.
         """
         review = self._masked_review(review)
         # Without the lock, two clicks both read "awaiting_review" and both resume the run,
@@ -430,6 +433,12 @@ class RCAService:
                 run = self.get_run(run_id)
             if _repeats_latest_review(run, review):
                 return run  # a repeated click: this decision is already stored
+            # Reviews are only ever added, so their number says if the reviewer saw them all.
+            if reviews_seen is not None and reviews_seen != len(run["reviews"]):
+                raise Conflict(
+                    "someone else reviewed this report since you opened it; "
+                    "reload the page to see their answer"
+                )
             if run["status"] == "awaiting_review":
                 self._resume(run_id, review)
             elif run["status"] == "completed":
@@ -488,6 +497,7 @@ class RCAService:
             "limit_per_model": limit,
             "used": used,
             "left": {model: max(0, limit - count) for model, count in used.items()},
+            "resets_at": reset.isoformat(),
             "resets_at_ist": reset.astimezone(IST).strftime("%Y-%m-%d %H:%M IST"),
             "checked_at": datetime.now(UTC).isoformat(),
         }

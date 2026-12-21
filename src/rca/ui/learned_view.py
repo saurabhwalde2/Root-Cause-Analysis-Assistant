@@ -11,7 +11,7 @@ import streamlit as st
 
 from rca.taxonomy import RootCauseCategory, active_services
 from rca.ui.api_client import api, error_message
-from rca.ui.text import agreed_diagnosis, category_name, ist, label_safe, person
+from rca.ui.text import agreed_diagnosis, category_name, label_safe, local_time, person
 
 CATEGORIES = [category.value for category in RootCauseCategory if category.value != "UNKNOWN"]
 SERVICES = [service.value for service in active_services()]
@@ -22,7 +22,6 @@ DRAFT_STATES = {
     "published": "Published to the knowledge base",
     "rejected": "Rejected",
 }
-PUBLISH_COMMAND = "docker compose --profile seed run --rm seed rca-kb-learn"
 SAVED_KEY = "draft_saved"
 
 
@@ -168,8 +167,9 @@ def render_page(user: str) -> None:
             continue
         st.markdown(f"**{title} ({len(group)})**")
         if status == "approved":
-            st.caption("Whoever runs the system publishes approved fixes with this command:")
-            st.code(PUBLISH_COMMAND, language="powershell")
+            st.caption(
+                "These are not in the knowledge base yet. Whoever runs the system adds them."
+            )
         for draft in group:
             _draft_card(draft, user)
 
@@ -194,9 +194,9 @@ def _draft_card(draft: dict, user: str) -> None:
             ", ".join(draft.get("error_codes") or []),
         ]
         st.caption(label_safe(" · ".join(part for part in details if part)))
-        line = f"Written by {person(draft['created_by'])} on {ist(draft['created_at'])}"
+        line = f"Written by {person(draft['created_by'])} on {local_time(draft['created_at'])}"
         if draft.get("decided_by"):
-            decided_by, decided_at = person(draft["decided_by"]), ist(draft["decided_at"])
+            decided_by, decided_at = person(draft["decided_by"]), local_time(draft["decided_at"])
             line += f"; {draft['status']} by {decided_by} on {decided_at}"
         if draft.get("published_doc_id"):
             line += f"; knowledge-base ID {draft['published_doc_id']}"

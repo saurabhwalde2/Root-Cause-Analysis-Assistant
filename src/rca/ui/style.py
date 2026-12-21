@@ -37,6 +37,11 @@ _CSS = f"""
   font-family: "Source Sans", "Source Sans Pro", sans-serif;
   font-size: 1rem; line-height: 1.55; white-space: pre-wrap; color: {INK};
 }}
+/* Streamlit sets its own face on the words inside, which would undo the faces chosen here. */
+[data-testid="stText"] * {{font-family: inherit !important;}}
+/* Streamlit fades captions to 60 %, too faint to read easily (contrast 4.0; 4.5 is the minimum). */
+[data-testid="stCaptionContainer"] {{opacity: 1 !important;}}
+[data-testid="stCaptionContainer"] :is(p, li) {{color: {MUTED};}}
 .st-key-incident-title [data-testid="stText"] {{
   font-family: "Source Serif", "Source Serif Pro", serif;
   font-size: 1.9rem; line-height: 1.25; font-weight: 600;

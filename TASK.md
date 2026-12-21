@@ -14,6 +14,18 @@ Still open from them:
 
 Decisions from before 19 December 2026 are in [docs/history/TASK_2026-11-28_to_2026-12-17.md](docs/history/TASK_2026-11-28_to_2026-12-17.md) and still apply unless an entry here changes them. An `R` number is a finding in [docs/history/REVIEW.md](docs/history/REVIEW.md).
 
+- 2026-12-21: Small fixes from the pre-launch review (items 5, 6, 10, 11, 13 and 14, approved by the owner):
+  - **Step ratings (5):** ratings and notes left after a failed save were sent with the next report opened. The form fields are now tied to their run.
+  - **Two reviewers (10):** the review request takes an optional `reviews_seen`; if others reviewed the report since, the API answers 409 and stores nothing.
+  - **Review limit (11):** `GET /runs/{id}` returns `review_threshold`, and the page uses it instead of its own 60 %.
+  - **Learned fixes (13):** the page no longer shows a command to run. It is in the README.
+  - **Screens (14):** new setting `DISPLAY_TIMEZONE` (default `Asia/Kolkata`), the report time also in UTC, darker captions, and the incident title in its intended font. `GET /quota` also returns `resets_at`.
+  - **Git (6):** everything since `f346ac3` is committed on the branch `launch-readiness`. Not pushed yet, so the GitHub checks have not run.
+  - **Checks:** the full host suite passes (it runs before every commit); Docker 1,287 passed, 9 skipped; Ruff clean. Looked at in a browser on `rca_test` with the model off; that run was removed. No Gemini requests.
+  - **Not done:** a typed name is still lost on reload, and people can approve their own fixes; both need the login. The ticket's own text keeps its UTC times.
+  - **Rollback:** `git revert` the commit "Fix small findings of the pre-launch review". No schema or data change.
+  - **Demo:** not rebuilt; it still runs the earlier version until `docker compose up -d --build api ui`.
+
 - 2026-12-19: Added `docs/history/IMPROVEMENT_PLAN.html`: bugs, risks, AI improvements, usage limits, new design, impact of each change and order of work. Documentation only; no code, setting or data changed.
   - Verified: 919 tests passed, 5 skipped (the loaded dataset lacks what they need); Ruff clean. Reproduced with scripts: a skipped verifier check and a model origin that differs from correlation both finish with no review reason; a `config_diff` that is not an old/new pair fails the change analyser; the log digest has no dates across midnight; gaps in the injection filter and masking.
   - Corrected `docs/REAL_DATA_DESIGN.md`: exports need at least 8 hours before the report time (6 h look-back plus 2 h baseline), not 3. Added two rules: retire catalog services instead of deleting them, and fix confirmations expire after 15 minutes.

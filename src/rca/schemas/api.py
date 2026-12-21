@@ -47,7 +47,11 @@ class StepVerdictBody(_Body):
 
 
 class ReviewRequest(_Body):
-    """Body of POST /runs/{id}/review. `step_verdicts` is optional; older clients omit it."""
+    """Body of POST /runs/{id}/review. `step_verdicts` is optional; older clients omit it.
+
+    `reviews_seen` is how many reviews the reviewer's page showed; the review is refused if the
+    run has had others since. Without it nothing is checked.
+    """
 
     decision: Literal["approved", "corrected", "rejected"]
     corrected_category: RootCauseCategory | None = None
@@ -55,6 +59,7 @@ class ReviewRequest(_Body):
     comments: FreeText | None = Field(default=None, max_length=2000)
     reviewer: PersonName = "local-user"
     step_verdicts: list[StepVerdictBody] = Field(default_factory=list, max_length=10)
+    reviews_seen: int | None = Field(default=None, ge=0)
 
     @model_validator(mode="after")
     def _correction_says_what_is_right(self) -> "ReviewRequest":

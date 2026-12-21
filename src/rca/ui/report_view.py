@@ -17,7 +17,6 @@ from rca.ui.text import (
     split_refs,
 )
 
-REVIEW_THRESHOLD = 0.6  # the API sends a report below this confidence to review
 NO_MODEL_MARK = "Produced without the LLM: "  # how agents/fallback.py records why
 NO_LOGS_HEADLINE = "No logs found for this time"
 
@@ -60,15 +59,15 @@ def verdict(run: dict) -> None:
     else:
         category.metric("Type of problem", category_name(code), help=f"Category code: {code}")
     confidence.progress(min(max(float(report["confidence"]), 0.0), 1.0))
-    confidence.caption(_confidence_note(float(report["confidence"])))
+    confidence.caption(_confidence_note(float(report["confidence"]), run["review_threshold"]))
     _warnings(run)
 
 
-def _confidence_note(score: float) -> str:
+def _confidence_note(score: float, threshold: float) -> str:
     """What the score means for review, said only as it applies to this report."""
-    if score < REVIEW_THRESHOLD:
-        return f"Under {REVIEW_THRESHOLD:.0%}, so a person must check it before anyone acts."
-    return f"{REVIEW_THRESHOLD:.0%} or more, so a check is not required for this reason."
+    if score < threshold:
+        return f"Under {threshold:.0%}, so a person must check it before anyone acts."
+    return f"{threshold:.0%} or more, so a check is not required for this reason."
 
 
 def _warnings(run: dict) -> None:

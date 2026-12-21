@@ -425,9 +425,9 @@ sequenceDiagram
 | GET | `/dashboard` | `?bucket=day` or `hour` | incident counts by status and by severity level (critical, high, medium, low), each split into resolved, in progress and unresolved; a reported/resolved/open trend per day or hour; one row per incident. Each incident counts once, by its latest `demo` run |
 | POST | `/incidents` | an incident (section 2) | the stored, masked incident; 409 if the ID exists; 422 if masking makes the text too long, or if `reported_at` is before 2000 or more than a day ahead |
 | POST | `/analyze` | `{"incident_id": "INC-2004"}` | 202 `{"run_id", "status": "running"}`; the run already in progress for that incident, if there is one |
-| GET | `/runs/{run_id}` | | the run: status, steps, report, references, reviews, review reasons |
+| GET | `/runs/{run_id}` | | the run: status, steps, report, references, reviews, review reasons, and the confidence below which a report goes to review (`review_threshold`) |
 | GET | `/runs/{run_id}/evidence` | | the log lines the report cites, and the lines hidden from the model (`quarantined: true`) |
-| POST | `/runs/{run_id}/review` | `{"decision": "approved" \| "corrected" \| "rejected", "corrected_category", "corrected_origin", "comments", "step_verdicts"}` | the updated run; comments are masked, and a repeated click is stored once. `step_verdicts` optionally marks fix steps `good`, `wrong` or `not_tried`, with a note |
+| POST | `/runs/{run_id}/review` | `{"decision": "approved" \| "corrected" \| "rejected", "corrected_category", "corrected_origin", "comments", "step_verdicts", "reviews_seen"}` | the updated run; comments are masked, and a repeated click is stored once. `reviews_seen` (optional) is how many reviews the page showed: 409 if there are others by now. `step_verdicts` optionally marks fix steps `good`, `wrong` or `not_tried`, with a note |
 | POST | `/incidents/{id}/kb-drafts` | title, symptoms, cause, fix, and optional verification, category, origin, error codes | a learned-fix draft from an incident marked fixed; 409 if the incident is not fixed or already has one waiting |
 | GET | `/kb-drafts` | `?status=` | learned-fix drafts, newest first |
 | POST | `/kb-drafts/{id}/decision` | `{"decision": "approve" \| "reject"}` | the decided draft; 409 if it was already decided |
@@ -780,6 +780,7 @@ Values in `.env` override `config/rca.env`. A value that would break the app or 
 | `DB_WAIT_S` | `5` | longest wait for a pooled connection before the API answers 503 |
 | `DB_POOL_SIZE` | `5` | connections in each API pool (`rca_app` and `rca_agent_ro`) |
 | `CHECKPOINT_POOL_SIZE` | `4` | connections for the LangGraph checkpointer |
+| `DISPLAY_TIMEZONE` | `Asia/Kolkata` | time zone of the times on the pages and of the dashboard's hours and days, for example `Europe/London` or `UTC`. Restart the API and the UI after changing it |
 | `LOG_LEVEL` | `INFO` | API log level; log lines are JSON |
 | `API_POST_PER_MIN` | `10` | POST requests per client address per minute, shared by everyone using the UI; past this the API answers 429 (0 turns it off) |
 

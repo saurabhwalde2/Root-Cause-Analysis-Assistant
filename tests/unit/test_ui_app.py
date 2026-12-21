@@ -57,6 +57,7 @@ def saved_run(run_id: str, incident_id: str, status: str = "awaiting_review") ->
         "steps": [],
         "reviews": [],
         "references": {},
+        "review_threshold": 0.6,
         "report": {
             "root_cause_category": "DISK_FULL",
             "origin_service": None,
@@ -175,7 +176,17 @@ def test_an_analysis_still_running_can_be_followed_after_a_reload(fake) -> None:
     assert fake.count("POST", "/analyze") == 0
 
 
+def test_the_page_uses_the_review_limit_the_api_applies(fake) -> None:
+    fake.runs["r-1"] |= {"review_threshold": 0.8}
+    fake.runs["r-1"]["report"]["confidence"] = 0.7
+    assert "Under 80%, so a person must check it" in words(open_app(incident="INC-5001"))
+
+
 # ------------------------------------------------------------------ the ticket and its form
+def test_the_report_time_is_shown_in_utc_too_as_tickets_often_use_it(fake) -> None:
+    assert "17 Dec 2026, 15:30:00 IST (17 Dec, 10:00 UTC)" in words(open_app())
+
+
 def test_the_ticket_text_is_shown_with_hidden_values_in_plain_words(fake) -> None:
     fake.incidents[1]["symptom"] = "Reported by <EMAIL_3fa2c1>"
     assert "Reported by [hidden email 3fa2c1]" in words(open_app())

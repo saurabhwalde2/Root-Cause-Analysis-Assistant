@@ -8,7 +8,15 @@ import streamlit as st
 
 from rca.taxonomy import active_services
 from rca.ui.api_client import api, error_message
-from rca.ui.text import DEFAULT_USER, IST, SEVERITY_NAMES, label_safe, severity_name
+from rca.ui.text import (
+    DEFAULT_USER,
+    SEVERITY_NAMES,
+    ZONE,
+    ZONE_LABEL,
+    label_safe,
+    local_time,
+    severity_name,
+)
 
 SERVICES = [service.value for service in active_services()]
 PICK_KEY = "incident_pick"
@@ -140,7 +148,7 @@ def api_ready() -> bool:
         left = min(body["left"].values()) if body["left"] else 0
         st.sidebar.caption(
             f"AI model on: {left} AI requests left today (one analysis uses up to 5). "
-            f"The count resets on {_reset_time(body['resets_at_ist'])}."
+            f"The count resets on {local_time(body['resets_at'])}."
         )
         if left == 0:
             st.sidebar.warning(
@@ -148,11 +156,6 @@ def api_ready() -> bool:
                 "known problems only."
             )
     return True
-
-
-def _reset_time(text: str) -> str:
-    """The quota reset ("2026-12-22 13:30 IST") written like every other time on the page."""
-    return datetime.strptime(text, "%Y-%m-%d %H:%M IST").strftime("%d %b %Y, %H:%M IST")
 
 
 def incident_number(typed: str) -> str:
@@ -177,7 +180,7 @@ def _new_incident_form() -> None:
     """A form for a ticket that is not in the list yet; a refused one keeps what was typed."""
     # A saved incident starts a fresh form: new keys, so Streamlit forgets the old values.
     form = st.session_state.setdefault("new_form", 0)
-    now = datetime.now(IST)
+    now = datetime.now(ZONE)
     with st.form(f"new-incident-{form}", enter_to_submit=False):
         number = st.text_input(
             "Incident number",
@@ -203,7 +206,7 @@ def _new_incident_form() -> None:
             "Date reported", value=now.date(), format="DD/MM/YYYY", key=f"new-day-{form}"
         )
         clock = st.time_input(
-            "Time reported (IST)",
+            f"Time reported ({ZONE_LABEL})",
             value=now.time().replace(second=0, microsecond=0),
             step=60,
             help="The assistant reads the logs from 30 minutes before to 10 minutes after.",
@@ -220,7 +223,7 @@ def _new_incident_form() -> None:
         "title": title.strip(),
         "symptom": symptom.strip(),
         "severity": severity,
-        "reported_at": datetime.combine(day, clock, tzinfo=IST).isoformat(),
+        "reported_at": datetime.combine(day, clock, tzinfo=ZONE).isoformat(),
         "affected_services": affected,
     }
     problems = form_problems(body)

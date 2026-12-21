@@ -12,7 +12,7 @@ from datetime import UTC, datetime
 import streamlit as st
 
 from rca.ui.api_client import api, error_message
-from rca.ui.text import category_name, ist, severity_name
+from rca.ui.text import ZONE_LABEL, category_name, local_time, severity_name
 
 # Diagnosis status, worked out from the latest analysis and its review.
 STATUS_LABELS = {
@@ -107,7 +107,7 @@ def _figures(bucket: str, open_incident: Callable[[str], None] | None = None) ->
     st.caption(
         "Fixed, being worked on and not fixed yet are set by people on the Investigate page. "
         "The row about the assistant's reports counts each incident once, by its latest "
-        f"analysis; test runs are left out. Updated {ist(datetime.now(UTC).isoformat())}."
+        f"analysis; test runs are left out. Updated {local_time(datetime.now(UTC).isoformat())}."
     )
     bar_box, backlog_box = st.columns(2)
     with bar_box:
@@ -258,7 +258,7 @@ def _line_chart(
                 "x": {
                     "field": "Period",
                     "type": "temporal",
-                    "title": f"{BUCKETS[bucket]} (IST)",
+                    "title": f"{BUCKETS[bucket]} ({ZONE_LABEL})",
                     # One tick per period at most, so a short daily series does not repeat dates.
                     "axis": {"format": time_format, "tickCount": {"interval": bucket}},
                 },
@@ -294,7 +294,7 @@ def _color_scale(field: str, labels: dict[str, str], colors: dict[str, str]) -> 
 
 
 def _wall_clock(period: str) -> str:
-    """A period start as India wall-clock time with no offset.
+    """A period start as wall-clock time with no offset.
 
     Without the offset the chart shows the time as the API counted it, instead of converting
     it to the browser's time zone.
@@ -354,14 +354,14 @@ def _incident_table(
             "Fixed?": RESOLUTION_LABELS[item["resolution"]],
             "Assistant's report": STATUS_LABELS[item["status"]],
             "Title": item["title"],
-            "Reported on": ist(item["reported_at"]),
-            "Fixed on": ist(item["resolved_at"]),
+            "Reported on": local_time(item["reported_at"]),
+            "Fixed on": local_time(item["resolved_at"]),
             "Cause": category_name(item["root_cause_category"])
             if item["root_cause_category"]
             else "",
             "Where it started": item["origin_service"] or "",
             "How sure": item["confidence"],
-            "Last analysed": ist(item["last_run_at"]),
+            "Last analysed": local_time(item["last_run_at"]),
         }
         for item in incidents
         if (not levels or item["severity_level"] in levels)

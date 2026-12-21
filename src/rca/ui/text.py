@@ -7,12 +7,21 @@ st.code or tables.
 """
 
 import re
-from datetime import datetime
+from datetime import UTC, datetime
 from zoneinfo import ZoneInfo
 
+from rca.config import get_settings
 from rca.taxonomy import ServiceId
 
-IST = ZoneInfo("Asia/Kolkata")
+
+def zone_label(zone: ZoneInfo) -> str:
+    """A short name for column headings: "IST", or "Europe/London" where it varies in the year."""
+    names = {datetime(2026, month, 1, tzinfo=zone).tzname() for month in (1, 7)}
+    return names.pop() if len(names) == 1 else zone.key
+
+
+ZONE = ZoneInfo(get_settings().display_timezone)
+ZONE_LABEL = zone_label(ZONE)
 SEVERITY_NAMES = {"SEV1": "Critical", "SEV2": "High", "SEV3": "Medium", "SEV4": "Low"}
 DEFAULT_USER = "Unnamed user"
 API_DEFAULT_USER = "local-user"  # what the API stores when a client sends no name
@@ -147,20 +156,26 @@ def suggested_status(comment: str | None) -> str | None:
 
 
 def _moment(value: str | None) -> datetime | None:
-    """An ISO timestamp from the API, in India time."""
+    """An ISO timestamp from the API, in the display time zone."""
     if not value:
         return None
-    return datetime.fromisoformat(value.replace("Z", "+00:00")).astimezone(IST)
+    return datetime.fromisoformat(value.replace("Z", "+00:00")).astimezone(ZONE)
 
 
-def ist(value: str | None) -> str:
-    """A full date and time in India time, e.g. "01 Nov 2026, 16:29:34 IST"."""
+def local_time(value: str | None) -> str:
+    """A full date and time in the display time zone, e.g. "01 Nov 2026, 16:29:34 IST"."""
     moment = _moment(value)
-    return moment.strftime("%d %b %Y, %H:%M:%S IST") if moment else ""
+    return moment.strftime("%d %b %Y, %H:%M:%S %Z") if moment else ""
+
+
+def with_utc(value: str) -> str:
+    """`local_time` with the UTC time after it, which tickets and logs often use."""
+    utc = _moment(value).astimezone(UTC)
+    return f"{local_time(value)} ({utc:%d %b, %H:%M} UTC)"
 
 
 def clock(value: str | None) -> str:
-    """Just the time of day in India time, for timelines inside one incident."""
+    """Just the time of day in the display time zone, for timelines inside one incident."""
     moment = _moment(value)
     return moment.strftime("%H:%M:%S") if moment else ""
 

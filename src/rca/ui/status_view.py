@@ -10,7 +10,7 @@ import streamlit as st
 
 from rca.ui import learned_view
 from rca.ui.api_client import api, error_message
-from rca.ui.text import INCIDENT_STATUS_LABELS, ist, label_safe, person
+from rca.ui.text import INCIDENT_STATUS_LABELS, label_safe, local_time, person
 
 STATUS_COLOURS = {"open": "red", "in_progress": "blue", "resolved": "green"}
 OTHER_CHECK = "I checked it another way (I'll explain in the note below)"
@@ -76,7 +76,7 @@ def _last_change(state: dict) -> str:
             "here. Once you have checked that everything works again, mark it as fixed."
         )
     last = state["history"][-1]
-    return f"Updated by {person(last['changed_by'])} on {ist(last['changed_at'])}."
+    return f"Updated by {person(last['changed_by'])} on {local_time(last['changed_at'])}."
 
 
 def _offer(incident: dict, state: dict, user: str) -> None:
@@ -184,7 +184,8 @@ def _history(history: list[dict]) -> None:
     for event in reversed(history):
         before = INCIDENT_STATUS_LABELS[event["from_status"]]
         after = INCIDENT_STATUS_LABELS[event["to_status"]]
-        st.text(f"{ist(event['changed_at'])}: {before} → {after}, by {person(event['changed_by'])}")
+        when, who = local_time(event["changed_at"]), person(event["changed_by"])
+        st.text(f"{when}: {before} → {after}, by {who}")
         if event.get("verified_check"):
             st.text(f"  How it was confirmed: {event['verified_check']}")
         if event.get("comment"):

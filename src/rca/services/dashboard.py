@@ -120,20 +120,22 @@ def summarize(rows: list[dict[str, Any]], statuses: list[str]) -> dict[str, Any]
     }
 
 
-def trend(incidents: list[dict[str, Any]], bucket: Bucket = "day") -> list[dict[str, Any]]:
+def trend(
+    incidents: list[dict[str, Any]], bucket: Bucket = "day", zone: ZoneInfo = IST
+) -> list[dict[str, Any]]:
     """Reported and resolved incidents per period, with the open backlog at each period's end.
 
     `incidents` are the rows `summarize` returns. Every period from the first report to the
     last report or resolution is present, empty ones as zeros, so a line chart has no gaps.
-    Each point has `period` (the period's start, India time), one count per severity level
+    Each point has `period` (the period's start, in `zone`), one count per severity level
     reported in it, `reported`, `resolved`, and `open` (reported so far minus resolved so far).
     At most MAX_TREND_POINTS periods are returned, the latest ones.
     """
-    reported = [(_period(item["reported_at"], bucket), item) for item in incidents]
+    reported = [(_period(item["reported_at"], bucket, zone), item) for item in incidents]
     # A resolution counts no earlier than its report: an incident typed in with a future date
     # and analysed today would otherwise lower the backlog before it was ever reported.
     resolved = [
-        max(_period(item["resolved_at"], bucket), _period(item["reported_at"], bucket))
+        max(_period(item["resolved_at"], bucket, zone), _period(item["reported_at"], bucket, zone))
         for item in incidents
         if item.get("resolved_at")
     ]
@@ -167,15 +169,18 @@ def trend(incidents: list[dict[str, Any]], bucket: Bucket = "day") -> list[dict[
     return list(points.values())
 
 
-def _period(value: datetime | str, bucket: Bucket) -> datetime:
-    """The start of the hour or day `value` falls in, in India time."""
+def _period(value: datetime | str, bucket: Bucket, zone: ZoneInfo) -> datetime:
+    """The start of the hour or day `value` falls in, in `zone`."""
     moment = datetime.fromisoformat(value) if isinstance(value, str) else value
-    moment = moment.astimezone(IST)
+    moment = moment.astimezone(zone)
     if bucket == "day":
         return moment.replace(hour=0, minute=0, second=0, microsecond=0)
     return moment.replace(minute=0, second=0, microsecond=0)
 
 
 def _next_period(period: datetime, bucket: Bucket) -> datetime:
-    """The start of the following period; IST has no daylight saving, so plain addition works."""
+    """The start of the following period, on the wall clock.
+
+    So days stay whole when the clocks change, and an hour that comes twice is one period.
+    """
     return period + BUCKET_STEP[bucket]

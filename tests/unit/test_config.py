@@ -47,6 +47,12 @@ def test_tunables_in_config_file_are_real_settings() -> None:
     assert not unknown, f"config/rca.env sets keys Settings does not read: {unknown}"
 
 
+@pytest.mark.parametrize("name", ["India", "../etc", ""])
+def test_an_unknown_time_zone_is_refused(name: str) -> None:
+    with pytest.raises(ValidationError, match="time zone name"):
+        Settings(_env_file=None, display_timezone=name)
+
+
 def test_require_raises_for_missing_secret() -> None:
     s = Settings(_env_file=None, gemini_api_key=None)
     with pytest.raises(ConfigError, match="GEMINI_API_KEY"):

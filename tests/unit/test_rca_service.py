@@ -364,6 +364,28 @@ def test_a_different_later_review_of_a_finished_run_is_still_recorded(make_servi
     assert [r["decision"] for r in repo.reviews] == ["approved", "rejected"]
 
 
+def test_a_review_of_an_outdated_page_is_refused(make_service) -> None:
+    repo = FakeRepo(run_status="completed")
+    with api(make_service(repo)) as client:
+
+        def send(decision: str, seen: int | None) -> int:
+            body = {"decision": decision} | ({} if seen is None else {"reviews_seen": seen})
+            return client.post(f"/runs/{RUN_ID}/review", json=body).status_code
+
+        assert send("approved", 0) == 200
+        assert send("approved", 0) == 200  # the same click again, not a conflict
+        assert send("rejected", 0) == 409  # another page, opened before that review
+        assert [r["decision"] for r in repo.reviews] == ["approved"]
+        assert send("rejected", 1) == 200
+        assert send("approved", None) == 200  # clients that do not send it work as before
+    assert [r["decision"] for r in repo.reviews] == ["approved", "rejected", "approved"]
+
+
+def test_a_run_says_which_review_limit_applies(make_service) -> None:
+    service = make_service(FakeRepo(), review_confidence=0.8)
+    assert service.get_run(RUN_ID)["review_threshold"] == 0.8
+
+
 def test_repeated_analyze_returns_the_run_in_progress(make_service) -> None:
     repo = FakeRepo()
     repo.incidents.append(stored_incident("INC-5001"))

@@ -5,9 +5,10 @@ Values in .env override config/rca.env; real environment variables override both
 
 from functools import lru_cache
 from typing import Annotated, Self
+from zoneinfo import ZoneInfo
 
 from psycopg.conninfo import make_conninfo
-from pydantic import Field, SecretStr, ValidationError, model_validator
+from pydantic import Field, SecretStr, ValidationError, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from rca.schemas.tools import MAX_WINDOW_HOURS
@@ -112,7 +113,18 @@ class Settings(BaseSettings):
 
     # --- app ---
     log_level: str = "INFO"
+    display_timezone: str = "Asia/Kolkata"  # of the times on the page and the dashboard's days
     api_post_per_min: ZeroOrMore = 10  # POST requests per client address per minute; 0 turns it off
+
+    @field_validator("display_timezone")
+    @classmethod
+    def _known_time_zone(cls, name: str) -> str:
+        """Refuse a time zone Python does not know."""
+        try:
+            ZoneInfo(name)
+        except (KeyError, ValueError, OSError):  # unknown, malformed, or a folder's name
+            raise ValueError("must be a time zone name such as Asia/Kolkata or UTC") from None
+        return name
 
     @model_validator(mode="after")
     def _fit_together(self) -> Self:

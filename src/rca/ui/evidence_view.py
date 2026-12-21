@@ -8,7 +8,7 @@ goes into tables, which Streamlit shows as plain text.
 import streamlit as st
 
 from rca.ui.api_client import api
-from rca.ui.text import clock, ist
+from rca.ui.text import ZONE_LABEL, clock, local_time
 
 
 def render(run: dict) -> None:
@@ -28,7 +28,7 @@ def render(run: dict) -> None:
         st.dataframe(
             [
                 {
-                    "time (IST)": clock(info["ts"]),
+                    f"time ({ZONE_LABEL})": clock(info["ts"]),
                     "service": info["service"],
                     "level": info["level"],
                     "code": info["code"] or "",
@@ -68,7 +68,7 @@ def render(run: dict) -> None:
             [
                 {
                     "change": info["change_id"],
-                    "when": ist(info["ts"]),
+                    "when": local_time(info["ts"]),
                     "service": info["service"],
                     "type": info["change_type"].replace("_", " "),
                     "related": "likely" if info["relevance"] == "high" else "probably not",

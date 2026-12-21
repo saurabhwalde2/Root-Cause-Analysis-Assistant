@@ -3,6 +3,7 @@ resolution, from the incident status engineers set."""
 
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -158,6 +159,16 @@ def test_trend_counts_hours_in_india_time() -> None:
     ]
     day = trend([item("2026-11-01T18:45:00Z")], "day")
     assert day[0]["period"].isoformat() == "2026-11-02T00:00:00+05:30"
+
+
+def test_trend_counts_days_in_the_chosen_zone_across_a_clock_change() -> None:
+    # London goes back an hour on 25 October 2026, so that day lasts 25 hours.
+    london = ZoneInfo("Europe/London")
+    reports = [item("2026-10-24T22:30:00Z"), item("2026-10-24T23:30:00Z")]
+    points = trend([*reports, item("2026-10-26T00:30:00Z")], "day", london)
+    assert [(p["period"].day, p["reported"]) for p in points] == [(24, 1), (25, 1), (26, 1)]
+    hours = trend([item("2026-10-25T00:30:00Z"), item("2026-10-25T01:30:00Z")], "hour", london)
+    assert [(p["period"].hour, p["reported"]) for p in hours] == [(1, 2)]  # 01:30 came twice
 
 
 def test_trend_keeps_the_latest_periods_and_carries_older_ones_into_the_backlog() -> None:

@@ -13,11 +13,11 @@ Updated 21 December 2026. The POC is finished and works on synthetic data. Work 
 | Accuracy, 15-day IT data (52 incidents, 2026-12-19) | right cause 43/44 with the model, 37/44 without; origin 51/52; unknown causes 8/8 |
 | Real incidents | not measured; needs a sample export |
 | Launch review | first batch (screens) and second batch (clean-up) done; login, customer log connections, hosting, paid Gemini plan, backups and legal basics need decisions |
-| Code | nothing after `f346ac3` is committed; 4 commits are not pushed |
+| Code | committed on the branch `launch-readiness`; `main` does not have it yet |
 
 ### Waiting on you
 1. Decide on the third batch of the launch review.
-2. Commit and push, so there is a copy off this computer and the checks on GitHub run.
+2. Push `launch-readiness`, and merge it into `main` once its GitHub checks pass.
 3. Confirm the RPM and RPD limits in AI Studio, and that the project has no billing account.
 4. Rehearse the demo twice (`docs/demo_script.md`) and record a backup.
 5. For a trial on real data: a sample export, past incidents with confirmed causes, and permission to hold the data (TASK.md, Next steps).
@@ -44,6 +44,11 @@ The main ones are at the repo root. `docs/` holds the guides and this log, and `
 | [demo_script.md](demo_script.md) · [manager_summary.md](manager_summary.md) | final | the demo and the one-page summary |
 
 ## Change log
+
+### 2026-12-21: Small fixes from the pre-launch review
+- Step ratings stay with their own report, and a second reviewer can no longer overwrite a decision they have not seen.
+- The page shows the review limit the API uses, and the time zone is a setting (`DISPLAY_TIMEZONE`).
+- All work since 1 December is committed on the branch `launch-readiness`. Details in TASK.md.
 
 ### 2026-12-21: Two clearer cause names
 - "A key or secret does not match" and "No free network addresses or ports left" replace two names that fitted only some of their cases.

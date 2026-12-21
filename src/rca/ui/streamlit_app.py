@@ -29,7 +29,7 @@ from rca.ui import (
     status_view,
     style,
 )
-from rca.ui.text import ist, label_safe, readable, suggested_status
+from rca.ui.text import label_safe, local_time, readable, suggested_status
 
 st.set_page_config(page_title="RCA Assistant", page_icon=style.ICON, layout="wide")
 style.apply()
@@ -100,7 +100,7 @@ def _run(run: dict) -> None:
     st.divider()
     shown = readable(run)
     if run.get("finished_at"):
-        st.caption(f"Analysed on {ist(run['finished_at'])}")
+        st.caption(f"Analysed on {local_time(run['finished_at'])}")
     if not run.get("report"):
         st.error(label_safe(run.get("error") or "The run ended without a report."))
         with st.expander("How it was found"):

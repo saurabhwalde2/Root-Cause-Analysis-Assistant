@@ -148,7 +148,7 @@ def review(**run: Any) -> AppTest:
 
 def test_approving_sends_the_decision_the_reviewer_and_judged_steps(sent) -> None:
     page = review()
-    page.radio(key="step-verdict-1").set_value("good")
+    page.radio(key="step-verdict-r1-1").set_value("good")
     page.button[0].click().run()
     assert sent == [
         (
@@ -159,6 +159,7 @@ def test_approving_sends_the_decision_the_reviewer_and_judged_steps(sent) -> Non
                 "comments": None,
                 "reviewer": "Ops 1",
                 "step_verdicts": [{"order": 1, "verdict": "good", "note": None}],
+                "reviews_seen": 0,
             },
         )
     ]
@@ -188,6 +189,40 @@ def test_a_review_that_is_not_saved_shows_the_error(monkeypatch) -> None:
     assert "saved" not in texts(page)
 
 
+def _two_reports_page(report: dict) -> None:
+    """The Review tab of the run chosen above it, as when moving between incidents."""
+    import streamlit as st
+
+    from rca.ui import review_view
+
+    run_id = st.radio("run", ["r1", "r2"], key="run")
+    run = {"run_id": run_id, "status": "awaiting_review", "report": report, "reviews": []}
+    review_view.render(run, "Ops 1")
+
+
+def test_answers_left_after_a_failed_save_do_not_move_to_another_report(monkeypatch) -> None:
+    import rca.ui.review_view as review_view
+
+    sent = []
+
+    def api(method: str, path: str, json: dict) -> _Response:
+        sent.append((path, json))
+        return _Response(503, {"error": "busy"})
+
+    monkeypatch.setattr(review_view, "api", api)
+    page = AppTest.from_function(_two_reports_page, args=(REPORT,), default_timeout=LOAD_S).run()
+    page.radio(key="step-verdict-r1-1").set_value("wrong")
+    page.text_input(key="step-note-r1-1").set_value("about r1")
+    page.text_area[0].set_value("about r1")
+    page.button[0].click().run()
+    page.radio(key="run").set_value("r2").run()
+    page.button[0].click().run()
+    assert not page.exception
+    assert [path for path, _ in sent] == ["/runs/r1/review", "/runs/r2/review"]
+    assert sent[0][1]["step_verdicts"] and sent[0][1]["comments"] == "about r1"
+    assert sent[1][1]["step_verdicts"] == [] and sent[1][1]["comments"] is None
+
+
 def test_a_reviewed_run_asks_before_it_shows_the_form_again(sent) -> None:
     past = {"decision": "approved", "reviewer": "Ops 2", "reviewed_at": SEEN, "comments": MARKUP}
     page = review(status="completed", reviews=[past])
@@ -195,10 +230,38 @@ def test_a_reviewed_run_asks_before_it_shows_the_form_again(sent) -> None:
     assert not page.button
     page.toggle[0].set_value(True).run()
     assert len(page.button) == 1
+    page.button[0].click().run()
+    assert sent[0][2]["reviews_seen"] == 1  # the API refuses it if there are more by now
 
 
 def test_a_failed_run_cannot_be_reviewed(sent) -> None:
     assert not review(status="failed").button
+
+
+# ------------------------------------------------------------------ learned fixes
+def _learned_page() -> None:
+    """The Learned fixes page."""
+    from rca.ui import learned_view
+
+    learned_view.render_page("Ops 1")
+
+
+def test_an_approved_fix_shows_no_command_to_run(monkeypatch) -> None:
+    import rca.ui.learned_view as learned_view
+
+    draft = {
+        "draft_id": 1,
+        "incident_id": "INC-5001",
+        "title": "Disk full",
+        "status": "approved",
+        "created_by": "Ops 2",
+        "created_at": SEEN,
+    }
+    monkeypatch.setattr(learned_view, "api", lambda *_, **__: _Response(200, [draft]))
+    page = AppTest.from_function(_learned_page, default_timeout=LOAD_S).run()
+    assert not page.exception
+    assert not page.code and "docker" not in texts(page)
+    assert "not in the knowledge base yet" in texts(page)
 
 
 # ------------------------------------------------------------------ dashboard

@@ -7,7 +7,7 @@ import streamlit as st
 from rca.ui.agents import AGENT_NAMES
 from rca.ui.api_client import api, error_message
 from rca.ui.style import SEVERITY_COLOURS
-from rca.ui.text import ist, severity_name
+from rca.ui.text import severity_name, with_utc
 
 POLL_SECONDS = 0.8
 MAX_POLLS = 400  # about five minutes, longer than the run deadline
@@ -30,7 +30,7 @@ def header(incident: dict) -> None:
     severity.caption("Severity")
     severity.badge(severity_name(code), color=SEVERITY_COLOURS.get(code))
     reported.caption("Reported on")
-    reported.text(ist(incident["reported_at"]))
+    reported.text(with_utc(incident["reported_at"]))
     affected.caption("Systems the reporter said were affected")
     affected.text(", ".join(incident["affected_services"]) or "None named")
     if incident.get("symptom"):

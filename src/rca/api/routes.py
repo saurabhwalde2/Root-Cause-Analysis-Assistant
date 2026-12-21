@@ -146,8 +146,8 @@ def evidence(run_id: str, request: Request) -> list[dict]:
 @router.post("/runs/{run_id}/review")
 def review(run_id: str, body: ReviewRequest, request: Request) -> dict:
     """Approve, correct or reject a run's report."""
-    decision = HumanReview(**body.model_dump())
-    return _service(request).review(_run_id(run_id), decision)
+    decision = HumanReview(**body.model_dump(exclude={"reviews_seen"}))
+    return _service(request).review(_run_id(run_id), decision, body.reviews_seen)
 
 
 @router.get("/quota")

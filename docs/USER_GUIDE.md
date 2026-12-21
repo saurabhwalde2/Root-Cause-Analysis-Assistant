@@ -41,7 +41,7 @@ Choose a ticket in the **Incident** list in the sidebar. Each line shows the ID,
 
 These numbers are for the 15-day demo data (62 incidents). Loading another size gives the same numbers to different problems.
 
-The top of the page shows the ticket: ID, title, severity, when it was reported (in India time) and the services named in it. Long titles are cut off in the list, so the full title is shown under it. **What users are seeing** is the text of the ticket.
+The top of the page shows the ticket: ID, title, severity, when it was reported (in India time, or the zone set in `DISPLAY_TIMEZONE`, with the UTC time after it, because tickets often use UTC) and the services named in it. Long titles are cut off in the list, so the full title is shown under it. **What users are seeing** is the text of the ticket.
 
 An incident that was analysed before opens with its latest saved report, and the button then says **Analyze again**. The page address names the incident, so you can share it. On the **Dashboard**, tick the box at the start of a row in **List of incidents** to open that incident.
 
@@ -86,7 +86,7 @@ At the top of the result:
 
 - **Most likely cause** in plain words (for example "An outside provider is too slow") and a short summary. With no log lines for the reported time it says *No logs found for this time*;
 - **Where it started**: the origin service;
-- **How sure the assistant is** (the confidence), with a bar. Under it: *Under 60 %, so a person must check it before anyone acts*, or *60 % or more, so a check is not required for this reason*;
+- **How sure the assistant is** (the confidence), with a bar. Under it: *Under 60 %, so a person must check it before anyone acts*, or *60 % or more, so a check is not required for this reason* (60 % is the default of `REVIEW_CONFIDENCE`);
 - **Type of problem**: the cause category's name; hover for the category code;
 - warnings, if any: *Please have a person check this report before anyone acts on it, because ...*, with the reasons in plain words (for example *the assistant is only 20% sure*, *the cause is not known*, *this is a critical (SEV1) incident*, *the AI's answer was not fact-checked*, or *the report says it started in X, but the logs point to Y*); a note saying why the AI model was not used (no logs, no AI requests left, or no answer) and where the cause came from; or *A backup AI model wrote part of this report*.
 
@@ -141,7 +141,7 @@ Personal data shows as `[hidden email 3fa2c1]`; it was replaced before it was st
 3. Optionally judge each suggested step: **Good** (it was right, or it worked), **Wrong** (it would not help or is unsafe) or **Not tried**, with a short reason. Leave a step on **Not judged** to say nothing about it.
 4. Add a note if you like, then press **Save: looks right**, **Save my correction** or **Save: not useful**.
 
-A paused run then completes. Earlier answers are listed with who gave them and when, and the steps judged. Once a report has an answer, the form is hidden; turn on **Change this answer** to record a new one.
+A paused run then completes. Earlier answers are listed with who gave them and when, and the steps judged. Once a report has an answer, the form is hidden; turn on **Change this answer** to record a new one. If someone else reviewed the report after you opened it, your answer is not saved: reload the page to see theirs.
 
 The review is about the diagnosis. If your comment says the incident is resolved, still in progress or not resolved (for example "recovered after the rollback"), the page offers to set the incident status to match. Nothing changes until you press the button, so "not resolved yet" never closes an incident by accident.
 

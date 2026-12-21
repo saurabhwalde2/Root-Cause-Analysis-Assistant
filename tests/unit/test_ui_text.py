@@ -1,12 +1,19 @@
 """The UI's wording helpers: escaping, references in plain words, sentence starts."""
 
+from zoneinfo import ZoneInfo
+
+import pytest
+
+from rca.ui import text as ui_text
 from rca.ui.text import (
     agreed_diagnosis,
     category_name,
     label_safe,
+    local_time,
     reference,
     sentence_start,
     split_refs,
+    zone_label,
 )
 
 REFERENCES = {
@@ -114,3 +121,17 @@ def test_the_latest_review_decides_the_agreed_diagnosis() -> None:
     )
     approved_later = {"report": report, "reviews": [correction, {"decision": "approved"}]}
     assert agreed_diagnosis(approved_later) == ("DISK_FULL", "file-server", False)
+
+
+@pytest.mark.parametrize(
+    ("zone", "shown", "label"),
+    [
+        ("Asia/Kolkata", "01 Jul 2026, 17:30:00 IST", "IST"),
+        ("UTC", "01 Jul 2026, 12:00:00 UTC", "UTC"),
+        ("Europe/London", "01 Jul 2026, 13:00:00 BST", "Europe/London"),  # GMT in winter
+    ],
+)
+def test_times_follow_the_display_time_zone(monkeypatch, zone: str, shown: str, label: str) -> None:
+    monkeypatch.setattr(ui_text, "ZONE", ZoneInfo(zone))
+    assert local_time("2026-07-01T12:00:00Z") == shown
+    assert zone_label(ZoneInfo(zone)) == label
