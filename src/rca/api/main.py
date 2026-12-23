@@ -21,30 +21,32 @@ from fastapi.responses import JSONResponse, Response
 from psycopg_pool import PoolTimeout
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from rca.api.routes import router
+from rca.api.routes import TooManyRequests, public, router
 from rca.config import get_settings
-from rca.db.pool import claim_database
+from rca.db.pool import DatabaseClaim
 from rca.log_format import configure_logging
 from rca.orchestration.graph import make_checkpointer
+from rca.services.accounts import Accounts, NotAllowed, NotSignedIn
 from rca.services.deps import build_deps
 from rca.services.rca_service import Busy, Conflict, InvalidInput, NotFound, RCAService
 
 log = logging.getLogger("rca.api")
 MAX_BODY_BYTES = 64 * 1024
 DRAIN_LIMIT_BYTES = 1024 * 1024  # bigger bodies are refused without being read
-# The API has no login and relies on its 127.0.0.1 bind. A web page can still point its own
-# domain at 127.0.0.1 (DNS rebinding), so requests must also name the API by one of these hosts.
+# The API is bound to 127.0.0.1. A web page can still point its own domain there (DNS rebinding),
+# so requests must also name the API by one of these hosts.
 # "api" is the service name the UI container uses inside Docker Compose.
 ALLOWED_HOSTS = ["127.0.0.1", "localhost", "api"]
 RATE_WINDOW_S = 60.0
+SIGN_INS_PER_MIN = 10  # for one username, so a password cannot be guessed by trying many
+ALL_SIGN_INS_PER_MIN = 60  # for everyone together: each one costs about a second of work
 BUSY_RETRY_AFTER_S = 30  # a run takes well under the 180 s deadline, so a slot frees soon
 
 
 class PostRateLimiter:
-    """Counts POST requests per client address over a sliding minute.
+    """Counts requests per client (a username) over a sliding minute.
 
-    In-process and in memory: the API is one process bound to 127.0.0.1, so it sees few
-    distinct clients and needs no shared store.
+    In-process and in memory: the API is one process, so it needs no shared store.
     """
 
     def __init__(self, per_minute: int) -> None:
@@ -54,21 +56,35 @@ class PostRateLimiter:
         self._logged: dict[str, float] = {}  # when each client's refusals were last logged
         self._lock = threading.Lock()
 
-    def wait_s(self, client: str, now: float | None = None) -> int:
-        """0 if `client` may POST now (and count it), else whole seconds until it may."""
+    def wait_s(self, client: str, now: float | None = None, count: bool = True) -> int:
+        """0 if `client` may POST now, else whole seconds until it may.
+
+        An allowed POST is counted, unless `count` is false: then this only looks.
+        """
         if self.per_minute <= 0:
             return 0
         now = time.monotonic() if now is None else now
         with self._lock:
-            stamps = self._seen.setdefault(client, deque())
+            if len(self._seen) > 1000:  # made-up usernames must not pile up
+                self._seen = {
+                    name: stamps
+                    for name, stamps in self._seen.items()
+                    if stamps and now - stamps[-1] < RATE_WINDOW_S
+                }
+                self._logged = {name: at for name, at in self._logged.items() if name in self._seen}
+            stamps = self._seen.get(client, deque())
             while stamps and now - stamps[0] >= RATE_WINDOW_S:
                 stamps.popleft()
             if len(stamps) >= self.per_minute:
                 if now - self._logged.get(client, -RATE_WINDOW_S) >= RATE_WINDOW_S:
                     self._logged[client] = now
-                    log.warning("POSTs refused: over %d a minute from one client", self.per_minute)
+                    log.warning(
+                        "requests refused: over %d a minute from one client", self.per_minute
+                    )
                 return max(1, math.ceil(RATE_WINDOW_S - (now - stamps[0])))
-            stamps.append(now)
+            if count:
+                stamps.append(now)
+                self._seen[client] = stamps
             return 0
 
 
@@ -76,10 +92,11 @@ def _default_service() -> tuple[RCAService, Callable[[], None]]:
     """Build the real service and its shutdown function (tests pass their own factory)."""
     settings = get_settings()
     configure_logging(settings.log_level)
-    claim = claim_database(settings)
+    claim = DatabaseClaim(settings)
     deps = build_deps(settings)
     pool, saver = make_checkpointer(settings)
     service = RCAService(deps, saver, workers=settings.run_workers)
+    service.claim = claim
     warm_up = getattr(deps.embedder, "warm_up", None)  # test embedders have none
     if warm_up:
         warm_up()
@@ -109,28 +126,17 @@ def create_app(
         """Create the service on startup and close it on shutdown."""
         service, close = factory()
         app.state.service = service
+        app.state.accounts = Accounts(service.deps.repo)
         app.state.post_limiter = PostRateLimiter(service.deps.settings.api_post_per_min)
+        app.state.sign_ins = PostRateLimiter(SIGN_INS_PER_MIN)
+        app.state.all_sign_ins = PostRateLimiter(ALL_SIGN_INS_PER_MIN)
         try:
             yield
         finally:
             close()
 
-    app = FastAPI(title="RCA Assistant", version="0.1.0", lifespan=lifespan)
-
-    # Registered before limit_body, so it runs after it: the body has already been read when
-    # a 429 goes out, and the socket is not reset under the client.
-    @app.middleware("http")
-    async def limit_posts(
-        request: Request, call_next: Callable[[Request], Awaitable[Response]]
-    ) -> Response:
-        """Answer 429 to a client past API_POST_PER_MIN POST requests in the last minute."""
-        if request.method == "POST":
-            client = request.client.host if request.client else "unknown"
-            wait_s = request.app.state.post_limiter.wait_s(client)
-            if wait_s:
-                body = {"error": f"too many requests; try again in {wait_s} s"}
-                return JSONResponse(body, status_code=429, headers={"Retry-After": str(wait_s)})
-        return await call_next(request)
+    # No /docs or /openapi.json: they would answer without a session.
+    app = FastAPI(title="RCA Assistant", version="0.1.0", lifespan=lifespan, openapi_url=None)
 
     @app.middleware("http")
     async def limit_body(
@@ -143,9 +149,14 @@ def create_app(
                 await request.body()  # read it, or the socket is reset before the 413 arrives
             return JSONResponse({"error": "request body larger than 64 KB"}, status_code=413)
         if request.method in ("POST", "PUT", "PATCH"):
-            body = await request.body()  # also covers chunked bodies with no length header
-            if len(body) > MAX_BODY_BYTES:
-                return JSONResponse({"error": "request body larger than 64 KB"}, status_code=413)
+            body = bytearray()
+            async for chunk in request.stream():  # a chunked body does not state its size
+                body += chunk
+                if len(body) > MAX_BODY_BYTES:
+                    return JSONResponse(
+                        {"error": "request body larger than 64 KB"}, status_code=413
+                    )
+            request._body = bytes(body)  # where Starlette looks for a body that was already read
         return await call_next(request)
 
     # Added last, so it runs first: a request with a foreign Host gets 400 before its body is read.
@@ -157,6 +168,23 @@ def create_app(
         errors = [{"loc": error.get("loc"), "msg": error.get("msg")} for error in exc.errors()]
         body = {"error": "invalid request", "details": errors[:10]}
         return JSONResponse(body, status_code=422)
+
+    @app.exception_handler(NotSignedIn)
+    async def not_signed_in(_: Request, exc: NotSignedIn) -> JSONResponse:
+        """401 without a session, or for a wrong username or password."""
+        headers = {"WWW-Authenticate": "Bearer"}
+        return JSONResponse({"error": str(exc)}, status_code=401, headers=headers)
+
+    @app.exception_handler(NotAllowed)
+    async def not_allowed(_: Request, exc: NotAllowed) -> JSONResponse:
+        """403 when only a lead may do this, or the current password is wrong."""
+        return JSONResponse({"error": str(exc)}, status_code=403)
+
+    @app.exception_handler(TooManyRequests)
+    async def too_many(_: Request, exc: TooManyRequests) -> JSONResponse:
+        """429 past a limit; the client may retry after the wait."""
+        headers = {"Retry-After": str(exc.wait_s)}
+        return JSONResponse({"error": str(exc)}, status_code=429, headers=headers)
 
     @app.exception_handler(NotFound)
     async def not_found(_: Request, exc: NotFound) -> JSONResponse:
@@ -193,6 +221,7 @@ def create_app(
         log.exception("unhandled error")
         return JSONResponse({"error": "internal error"}, status_code=500)
 
+    app.include_router(public)
     app.include_router(router)
     return app
 

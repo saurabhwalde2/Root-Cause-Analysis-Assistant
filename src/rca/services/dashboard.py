@@ -88,6 +88,7 @@ def summarize(rows: list[dict[str, Any]], statuses: list[str]) -> dict[str, Any]
         incidents.append(
             {
                 "incident_id": row["incident_id"],
+                "assigned_to": row.get("assigned_to"),
                 "title": row["title"],
                 "severity": row["severity"],
                 "severity_level": level,

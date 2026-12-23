@@ -54,12 +54,17 @@ def _build_test_database(settings: Settings, server: psycopg.Connection, data: P
 
 @pytest.fixture(scope="session")
 def db_available(settings: Settings, tmp_path_factory: pytest.TempPathFactory) -> bool:
-    """True if the Docker database server answers; builds or migrates `rca_test` if needed."""
+    """True if the Docker database server answers; builds or migrates `rca_test` if needed.
+
+    With REQUIRE_DB=1, as on GitHub, an unreachable server is an error and nothing is skipped.
+    """
     assert settings.postgres_db == get_settings().postgres_db == TEST_DB
     try:
         owner = settings.dsn("owner")
         server = psycopg.connect(owner, dbname="postgres", autocommit=True, connect_timeout=3)
     except (psycopg.OperationalError, ConfigError):
+        if os.environ.get("REQUIRE_DB") == "1":
+            raise
         return False
     with server:
         exists = server.execute(

@@ -51,6 +51,7 @@ CREATE INDEX log_events_service_ts ON app.log_events (service_id, ts);
 CREATE INDEX log_events_ts         ON app.log_events (ts);
 CREATE INDEX log_events_corr       ON app.log_events (correlation_id) WHERE correlation_id IS NOT NULL;
 CREATE INDEX log_events_code       ON app.log_events (error_code) WHERE error_code IS NOT NULL;
+CREATE INDEX log_events_import     ON app.log_events (import_id) WHERE import_id IS NOT NULL;
 
 CREATE TABLE app.change_events (
   change_id   text PRIMARY KEY,
@@ -63,6 +64,22 @@ CREATE TABLE app.change_events (
 );
 CREATE INDEX change_events_ts         ON app.change_events (ts);
 CREATE INDEX change_events_service_ts ON app.change_events (service_id, ts);
+
+-- ---------------------------------------------------------------- app: accounts (migration 0010)
+CREATE TABLE app.users (
+  username      text PRIMARY KEY CHECK (username ~ '^[a-z0-9._-]{3,40}$'),
+  password_hash text NOT NULL,       -- salted scrypt, never the password
+  role          text NOT NULL DEFAULT 'member' CHECK (role IN ('member', 'lead')),
+  active        boolean NOT NULL DEFAULT true,
+  created_at    timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE app.sessions (
+  token_hash text PRIMARY KEY,       -- SHA-256 of the token in the browser's cookie
+  username   text NOT NULL REFERENCES app.users ON DELETE CASCADE,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  expires_at timestamptz NOT NULL
+);
+CREATE INDEX sessions_username ON app.sessions (username);
 
 CREATE TABLE app.incidents (
   incident_id       text PRIMARY KEY CHECK (incident_id ~ '^INC-[0-9]{4,6}$'),
@@ -77,8 +94,13 @@ CREATE TABLE app.incidents (
   status            text NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'in_progress', 'resolved')),
   status_version    int NOT NULL DEFAULT 0,       -- +1 per change; a stale update is refused
   status_changed_at timestamptz,
-  external_ref      text          -- system and ticket number of an imported incident
+  external_ref      text,         -- system and ticket number of an imported incident
+  -- Who may see it, besides leads (migration 0010).
+  created_by        text REFERENCES app.users,
+  assigned_to       text REFERENCES app.users
 );
+CREATE INDEX incidents_created_by  ON app.incidents (created_by);
+CREATE INDEX incidents_assigned_to ON app.incidents (assigned_to);
 CREATE UNIQUE INDEX incidents_external_ref ON app.incidents (external_ref);
 
 CREATE TABLE app.incident_status_events (
@@ -92,6 +114,18 @@ CREATE TABLE app.incident_status_events (
   changed_at     timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX incident_status_events_incident ON app.incident_status_events (incident_id, changed_at);
+
+CREATE TABLE app.incident_assignments (
+  assignment_id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  incident_id   text NOT NULL REFERENCES app.incidents ON DELETE CASCADE,
+  assigned_to   text REFERENCES app.users,          -- null: assigned to nobody
+  assigned_by   text NOT NULL REFERENCES app.users,
+  assigned_at   timestamptz NOT NULL DEFAULT now(),
+  seen_at       timestamptz                         -- when the assignee first opened it
+);
+CREATE INDEX incident_assignments_incident ON app.incident_assignments (incident_id);
+CREATE INDEX incident_assignments_to ON app.incident_assignments (assigned_to);
+CREATE INDEX incident_assignments_by ON app.incident_assignments (assigned_by);
 
 -- ---------------------------------------------------------------- app: assistant runs
 CREATE TABLE app.analysis_runs (
@@ -265,6 +299,7 @@ CREATE TABLE kb.chunks (
 );
 CREATE INDEX chunks_embedding_hnsw ON kb.chunks USING hnsw (embedding vector_cosine_ops);
 CREATE INDEX chunks_tsv_gin        ON kb.chunks USING gin (tsv);
+CREATE INDEX chunks_doc            ON kb.chunks (doc_id);
 
 -- ---------------------------------------------------------------- eval
 CREATE TABLE eval.ground_truth (

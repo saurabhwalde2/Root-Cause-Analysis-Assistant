@@ -4,11 +4,11 @@ Non-negotiable rules for anyone changing this code, human or AI assistant. If a 
 
 ## Architecture
 
-1. **Layers.** Contracts (`schemas/`, `taxonomy.py`) may be imported by every layer and import only Pydantic and the standard library. Every other module imports only from its own layer or below: interface → application → domain → capabilities → infrastructure. `tests/unit/test_layers.py` enforces this.
-2. **LangGraph** is imported only in `src/rca/orchestration/`. **`google.genai`** is imported only in `src/rca/llm/gemini_client.py`.
-3. **Agents are plain functions:** `run(inp: Model, ctx: AgentContext) -> Model`. They do no I/O except through the ports on `ctx`.
-4. **Every LLM call goes through `LLMGateway.generate_structured`** and has a Pydantic response schema. Never parse free text with regex.
-5. **Agents communicate only through `RCAState`.** Each agent writes one output field, plus the shared `budget`, `activated_agents` and `errors`.
+1. Layers: Contracts (`schemas/`, `taxonomy.py`) may be imported by every layer and import only Pydantic and the standard library. Every other module imports only from its own layer or below: interface → application → domain → capabilities → infrastructure. `tests/unit/test_layers.py` enforces this.
+2. LangGraph is imported only in `src/rca/orchestration/`. `google.genai` is imported only in `src/rca/llm/gemini_client.py`.
+3. Agents are plain functions: `run(inp: Model, ctx: AgentContext) -> Model`. They do no I/O except through the ports on `ctx`.
+4. Every LLM call goes through `LLMGateway.generate_structured` and has a Pydantic response schema. Never parse free text with regex.
+5. Agents communicate only through `RCAState`. Each agent writes one output field, plus the shared `budget`, `activated_agents` and `errors`.
 
 ## Safety and security
 

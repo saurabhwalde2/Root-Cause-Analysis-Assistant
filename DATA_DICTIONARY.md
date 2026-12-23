@@ -15,6 +15,8 @@ The meaning of every table, column, code and label. The DDL is in [db/init/02_sc
 `ext-payment-provider` is a row with tier `external`. It emits no logs; its failures show up in payment-service. In the IT dataset the external rows are `isp-uplink`, `ext-mail-relay` and `ext-mfa-provider`. Only the services of the seeded system are loaded.
 
 ### app.log_events
+Migration 0009 added an index on `import_id` here and on `kb.chunks.doc_id`; no column changed.
+
 | Column | Type | Meaning | Example | PII? | Source |
 |---|---|---|---|---|---|
 | log_id | bigint PK | load order (time order); cited as `log:<id>` | `88123` | no | identity |
@@ -63,6 +65,42 @@ About 70 % of changes are unrelated to any incident.
 | status_version | int | +1 on every status change; a change sent with an older version is refused (409) | no |
 | external_ref | text, unique | `system:ticket number` of an imported incident, masked; null otherwise (migration 0006) | no |
 | status_changed_at | timestamptz | time of the latest status change; the dashboard's resolved time when `status = 'resolved'` | no |
+| created_by | text FK, null | the account that added the incident; null for generated and imported ones (migration 0010) | username |
+| assigned_to | text FK, null | the account it is assigned to now; null means nobody (migration 0010) | username |
+
+A member sees an incident when they are its `created_by` or `assigned_to`. A lead sees all of them.
+
+### app.users
+One row per account. `rca_app` may add accounts and change `role`, `active` and, since migration 0012, `password_hash` (the API asks for the current password first); `rca-user`, as `rca_owner`, resets a forgotten one. `rca_agent_ro` and `rca_eval` cannot read this table or `app.sessions`. Kept when the data is reseeded. Added by migration 0010.
+
+| Column | Type | Meaning | PII? |
+|---|---|---|---|
+| username | text PK | 3 to 40 of `a-z 0-9 . _ -` | username |
+| password_hash | text | scrypt with a random salt and its cost settings; the password itself is never stored | secret |
+| role | text | `member` (default) or `lead` | no |
+| active | boolean | false once a lead switches the account off; it then cannot sign in | no |
+| created_at | timestamptz | when it was registered | no |
+
+### app.sessions
+One row per sign-in, deleted at sign-out, when the account is switched off or its password is reset or changed (the session that changed it stays), and at the first sign-in after it expires. Added by migration 0010.
+
+| Column | Type | Meaning | PII? |
+|---|---|---|---|
+| token_hash | text PK | SHA-256 of the token in the browser's cookie | no |
+| username | text FK | whose sign-in it is | username |
+| created_at, expires_at | timestamptz | a sign-in lasts 12 hours | no |
+
+### app.incident_assignments
+One row per assignment, written in the same transaction as `incidents.assigned_to`. `rca_app` may read and insert, and fill in `seen_at`; it can change or delete nothing else. Added by migration 0010.
+
+| Column | Type | Meaning | PII? |
+|---|---|---|---|
+| assignment_id | bigint PK | identity | no |
+| incident_id | text FK | the incident (rows go with it) | no |
+| assigned_to | text FK, null | the new assignee; null means nobody | username |
+| assigned_by | text FK | the lead who did it | username |
+| assigned_at | timestamptz | when | no |
+| seen_at | timestamptz, null | when the assignee first opened the incident; until then the page lists it as new (migration 0011) | no |
 
 ### app.incident_status_events
 One row per status change, written in the same transaction as the change. `rca_app` may read and insert, never update or delete. Added by migration 0002.
@@ -74,7 +112,7 @@ One row per status change, written in the same transaction as the change. `rca_a
 | from_status, to_status | text | `open`, `in_progress` or `resolved` | no |
 | comment | text ≤ 2,000 | why; masked before it is stored | **masked** |
 | verified_check | text ≤ 500 | the check that showed recovery, usually one of the report's verification steps; masked | no |
-| changed_by | text ≤ 60 | the name typed in the UI; `Unnamed user` if left empty (`local-user` in older rows and for API calls without a name). A label, not a login | name only |
+| changed_by | text ≤ 60 | the username that was signed in. Rows from before 2026-12-21 hold a typed name, `Unnamed user` or `local-user` | username |
 | changed_at | timestamptz | when | no |
 
 ### app.kb_drafts
@@ -91,7 +129,7 @@ A fix saved from an incident marked `resolved`, proposed as a known problem. Add
 | fix | text ≤ 2,000 | what fixed it; masked | **masked** |
 | verification | text ≤ 500 | how recovery was confirmed; masked | **masked** |
 | status | text | `draft` (waiting), `approved`, `rejected` or `published`; only a `draft` can be decided | no |
-| created_by, decided_by | text ≤ 60 | names typed in the UI; labels, not logins | name only |
+| created_by, decided_by | text ≤ 60 | usernames of the writer and of the lead who decided; not copied into the published document | username |
 | created_at, decided_at, published_at | timestamptz | when | no |
 | published_doc_id | text | the `kb.documents` ID once published | no |
 
@@ -106,7 +144,7 @@ An incident has at most one draft waiting or approved at a time (checked by the 
 | tool_calls | one tool call | `tool_name`, `args`, `rows_returned`, `allowed`, `duration_ms`, `error` |
 | llm_calls | one request sent to Gemini (cache hits flagged) | `task`, `model`, `attempt`, `cached`, `valid_first_try`, `repaired`, tokens, `latency_ms`, `wait_ms`, `usage_date_pt` (Pacific date: the quota day). `rca_app` may read and insert only (migration 0005). A reload keeps today's uncached rows, without their run, so the daily quota stop still counts them |
 | rca_reports | the final report of a run | `root_cause_category`, `origin_service`, `confidence`, `needs_review`, `evidence`, `solution`, `report` (full JSON; each `recommended_fix` step has `order`, `action`, `risk`, and optional `where`, `how`, `check`, `source_ref`) |
-| human_reviews | one review | `decision` (`approved`/`corrected`/`rejected`), `corrected_category`, `corrected_origin`, `comments`, `reviewer` (the name typed in the UI, `Unnamed user` if left empty; `local-user` in older rows and for API calls without a name; `rca-eval` for harness approvals) |
+| human_reviews | one review | `decision` (`approved`/`corrected`/`rejected`), `corrected_category`, `corrected_origin`, `comments`, `reviewer` (the username that was signed in; older rows hold a typed name, `Unnamed user` or `local-user`; `rca-eval` for harness approvals) |
 | review_step_verdicts | one reviewer verdict on one fix step | `review_id` (rows go with the review), `step_order` (1–10, the report's step number), `verdict` (`good`/`wrong`/`not_tried`), `note` (≤ 500, masked). Key (`review_id`, `step_order`). Steps the reviewer did not judge have no row. `rca_app` may read and insert only. Added by migration 0003 |
 | llm_cache | one cached response | `cache_key` (sha256 of model, prompt version, inputs, schema, tools, thinking level), `response`, `hits`; `rca-purge` deletes rows older than 30 days |
 | schema_version | one applied schema change | `version` (int, key; 1 is the baseline `db/init/02_schema.sql`), `name` (migration file name), `applied_at`. Created and written only by `rca-migrate` as `rca_owner`; `rca_app` may only read it (migration 0008), to check at startup that the database is not behind the code. Added 2026-12-17 |

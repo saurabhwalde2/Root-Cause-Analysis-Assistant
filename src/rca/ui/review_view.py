@@ -5,7 +5,7 @@ import streamlit as st
 
 from rca.taxonomy import RootCauseCategory, active_services
 from rca.ui.api_client import api, error_message
-from rca.ui.text import DEFAULT_USER, category_name, local_time, person, plain_reason
+from rca.ui.text import category_name, local_time, person, plain_reason
 
 CATEGORIES = [category.value for category in RootCauseCategory]
 SERVICES = [service.value for service in active_services()]
@@ -69,11 +69,20 @@ def step_verdicts(choices: dict[int, tuple[str, str]]) -> list[dict]:
     return verdicts
 
 
-def render(run: dict, reviewer: str = DEFAULT_USER) -> dict | None:
+def render(run: dict) -> dict | None:
     """Earlier reviews, then the review form; return the updated run after a submit.
 
-    A run that already has a decision shows it, and the form only after "Change the decision".
+    A run that already has a decision shows it, and the form only after "Change this answer".
     """
+    change_key = f"change-decision-{run['run_id']}"
+    if st.session_state.pop("answered_meanwhile", None) == run["run_id"]:
+        st.warning(
+            "Someone else checked this report while you had it open, so your answer was not "
+            "saved. Their answer is below, and what you typed is still in the form. Save again "
+            "only if you want to change their answer."
+        )
+        # A form that is not drawn loses what was typed, so it stays open.
+        st.session_state[change_key] = True
     if run["status"] == "awaiting_review":
         reasons = run.get("review_reasons") or ["the assistant asked for a person to check it"]
         st.caption("A person needs to check this report before anyone acts on it, because:")
@@ -102,12 +111,12 @@ def render(run: dict, reviewer: str = DEFAULT_USER) -> dict | None:
             "Someone has already checked this report. Whether the problem itself is fixed is "
             "shown at the top of the page."
         )
-        if not st.toggle("Change this answer", key=f"change-decision-{run['run_id']}"):
+        if not st.toggle("Change this answer", key=change_key):
             return None
-    return _form(run, reviewer)
+    return _form(run)
 
 
-def _form(run: dict, reviewer: str) -> dict | None:
+def _form(run: dict) -> dict | None:
     """The decision first (it changes what the form asks), then the fields and the submit."""
     report = run.get("report") or {}
     decision = st.radio(
@@ -149,14 +158,27 @@ def _form(run: dict, reviewer: str) -> dict | None:
             return None
         body |= changed
     body["comments"] = comments or None
-    body["reviewer"] = reviewer
     body["step_verdicts"] = step_verdicts(choices)
     body["reviews_seen"] = len(run.get("reviews") or [])
     response = api("POST", f"/runs/{run['run_id']}/review", json=body)
     if response is not None and response.status_code == 200:
         return response.json()
+    if response is not None and response.status_code == 409:
+        _show_newer_review(run)
     st.error(error_message(response, "Your answer was not saved. Please try again."))
     return None
+
+
+def _show_newer_review(run: dict) -> None:
+    """Draw the page again with the reviews added since it was opened, if there are any."""
+    response = api("GET", f"/runs/{run['run_id']}")
+    if response is None or response.status_code != 200:
+        return
+    current = response.json()
+    if len(current["reviews"]) > len(run.get("reviews") or []):
+        st.session_state["run"] = current
+        st.session_state["answered_meanwhile"] = run["run_id"]
+        st.rerun()
 
 
 def _step_choices(run: dict) -> dict[int, tuple[str, str]]:

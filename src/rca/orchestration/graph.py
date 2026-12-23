@@ -8,6 +8,7 @@ intake_guard -> log_analysis -> error_correlation -> [cascade | change]* -> know
 import inspect
 from functools import partial
 
+from langchain_core.runnables import RunnableConfig
 from langgraph.checkpoint.postgres import PostgresSaver
 from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 from langgraph.graph import END, START, StateGraph
@@ -91,7 +92,7 @@ def build_graph(deps: Deps, checkpointer: PostgresSaver | None) -> CompiledState
     return graph.compile(checkpointer=checkpointer)
 
 
-def run_config(run_id: str) -> dict:
+def run_config(run_id: str) -> RunnableConfig:
     """LangGraph config for a run: the run ID is the checkpoint thread."""
     return {"configurable": {"thread_id": run_id}, "recursion_limit": RECURSION_LIMIT}
 

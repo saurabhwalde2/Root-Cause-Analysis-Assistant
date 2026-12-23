@@ -7,8 +7,8 @@ Status: Part A (catalog, mapping, import) is built, 2026-12-19, and tried only w
 Replace the synthetic data with real logs, changes, incidents and runbooks, without rewriting the
 analysis workflow. After a person confirms it, let the app run a fix from a pre-approved list.
 
-- **Version 1:** data arrives as exported JSON or CSV files. Approved fixes are simulated.
-- **Later:** a live log system feeds the same import, and a real executor replaces the simulated one.
+- Version 1: data arrives as exported JSON or CSV files. Approved fixes are simulated.
+- Later: a live log system feeds the same import, and a real executor replaces the simulated one.
 
 Out of scope for version 1: live connectors, scheduled fetching, login and roles, real fix
 execution, metrics as input, new root-cause categories.
@@ -132,25 +132,27 @@ docker compose --env-file .env --env-file config/real.env run --rm import --mapp
 
 The whole sequence, from an empty database, is in README section 8.
 
-1. **Dry run first.** Shows rows read, accepted and rejected, the reasons, unknown service names and
+1. The dry run comes first. It shows rows read, accepted and rejected, the reasons, unknown service names and
    mask counts. For logs it also shows the time range, the share of error lines with a trace ID and
    with an error code, and the share of lines with a response time. It writes nothing to the
    database.
-2. **All or nothing.** The logs, changes and incidents of one command load in one transaction. If
+2. A load is all or nothing. The logs, changes and incidents of one command load in one transaction. If
    more than 5 % of a file's rows are rejected, none of them is loaded. Runbooks load after them.
-3. **Adds, never wipes.** Existing incidents, their status, runs and reviews are not touched.
-4. **Safe to repeat.** Each line gets a key: the export's event ID, or else a keyed hash of the line
+3. An import only adds. Existing incidents, their status, runs and reviews are not touched.
+4. An import is safe to repeat. Each line gets a key: the export's event ID, or else a keyed hash of the line
    plus its occurrence number in the file. Known keys are skipped.
-5. **No raw data in output.** Rejections show the row number and reason, never the row's text.
+5. The output holds no raw data. Rejections show the row number and reason, never the row's text.
    Unknown service names are listed, masked, because you need them to fix the mapping.
-6. **Not updated later.** A change or ticket already stored keeps its first version, even if a later
+6. Stored rows are not updated later. A change or ticket already stored keeps its first version, even if a later
    export has a newer one.
 
 A change keeps its ID if it looks like `CHG-311`; any other ID becomes a fixed number, because
 reports cite changes in that form. The original is kept, masked, in `details`.
 
-Incident IDs stay `INC-` plus 4 to 6 digits. The import assigns the next free number and keeps the
-original ticket ID in `external_ref`, which also prevents importing a ticket twice.
+Incident IDs stay `INC-` plus 4 to 6 digits. The import continues after the last imported
+ticket (from `INC-1001` the first time) and skips numbers already in use. At `INC-999999` it goes
+back to unused lower numbers. The original ticket ID is kept in `external_ref`, which also prevents
+importing a ticket twice.
 
 **How much to export:** for each incident, at least 8 hours before the report time and 1 hour
 after. The analysis can look back about 6 hours and compares that with the 2 hours before it.
@@ -184,15 +186,15 @@ in the dry run.
 
 ### A5. Privacy and safety
 
-- **Separate database.** Real data goes in its own Docker project: `config/real.env` names it
+- Real data has a separate database, in its own Docker project: `config/real.env` names it
   `rca-real`, so it has its own volume and never mixes with the demo. Both use the same ports, so
   run one at a time. The demo loader refuses a database that holds imported data.
-- **Masking has gaps to test on real logs.** It covers emails, secrets, cards, Indian and US phone
+- Masking has gaps to test on real logs. It covers emails, secrets, cards, Indian and US phone
   numbers and most IP addresses. It does not cover people's names, employee IDs or your own formats. The import also masks `host`, which the demo loader does not.
-- **Run without the model first.** `config/real.env` sets `LLM_ENABLED=false` and blanks the
+- Run without the model first. `config/real.env` sets `LLM_ENABLED=false` and blanks the
   Gemini key, so reports are evidence-only. Change that only after a person has checked masked samples and your organisation has
   approved sending this data to Google.
-- **Keep exports out of the repository** (an ignored folder is added to `.gitignore`), and agree how long imported logs are kept. `rca-purge --imported-days N` deletes older rows; backups and export files have to be deleted by hand.
+- Keep exports out of the repository (an ignored folder is added to `.gitignore`), and agree how long imported logs are kept. `rca-purge --imported-days N` deletes older rows; backups and export files have to be deleted by hand.
 
 ### A6. Limits to check with real volume
 
@@ -276,9 +278,9 @@ change, and no agent can reach the executor.
 
 ### B4. Before any real execution
 
-Login and roles, a second approver for risky fixes, restricted credentials for the automation tool,
-a live health check, an emergency off switch, and a security review. Today the reviewer name is only
-typed text, so it cannot prove who approved a fix.
+A second approver for risky fixes, restricted credentials for the automation tool,
+a live health check, an emergency off switch, and a security review. Login and roles exist since
+2026-12-21, so a review records the account that made it.
 
 ## Later: a live log system
 
@@ -330,8 +332,8 @@ keeps working with them in place.
 
 ## Needed from you
 
-1. **Approval** of this design, including the new command, environment variables, API routes and
+1. Approval of this design, including the new command, environment variables, API routes and
    database changes. Part B also needs the change to RULES 12.
-2. **A small sample export** (about 100 lines per file, with personal data removed) to write the mapping.
-3. **The service list** with dependencies and owning teams.
-4. **Permission from your organisation** before real logs go to Gemini (needed at step 4, not before).
+2. A small sample export (about 100 lines per file, with personal data removed) to write the mapping.
+3. The service list with dependencies and owning teams.
+4. Permission from your organisation before real logs go to Gemini (needed at step 4, not before).

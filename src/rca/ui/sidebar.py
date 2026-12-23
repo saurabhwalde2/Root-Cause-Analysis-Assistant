@@ -9,7 +9,6 @@ import streamlit as st
 from rca.taxonomy import active_services
 from rca.ui.api_client import api, error_message
 from rca.ui.text import (
-    DEFAULT_USER,
     SEVERITY_NAMES,
     ZONE,
     ZONE_LABEL,
@@ -22,46 +21,35 @@ SERVICES = [service.value for service in active_services()]
 PICK_KEY = "incident_pick"
 OPEN_KEY = "open_incident"  # an incident to choose the next time the picker is drawn
 ADDED_KEY = "incident_added"
-# The API accepts the same characters (schemas/api.py PersonName).
-NAME_PATTERN = re.compile(r"^[A-Za-z0-9 ._-]{1,60}$")
-
-
+MINE_KEY = "only_assigned_to_me"
 INCIDENT_NUMBER = re.compile(r"^INC-\d{4,6}$")  # as the API checks it (schemas/records.py)
-
-
-def name_box() -> None:
-    """The box for the user's name, on every page so that Streamlit keeps what was typed."""
-    name = st.sidebar.text_input(
-        "Your name",
-        key="user_name",
-        max_chars=60,
-        placeholder="Type your name",
-        help="Your name is shown next to the answers and updates you save. It is not a login.",
-    ).strip()
-    if name and not NAME_PATTERN.match(name):
-        st.sidebar.caption(
-            "Please use only letters, numbers, spaces, dots, dashes or underscores. "
-            f"Until then your updates are saved as {DEFAULT_USER}."
-        )
-
-
-def user_name() -> str:
-    """The name typed in the sidebar, or DEFAULT_USER if it is empty or not allowed."""
-    name = (st.session_state.get("user_name") or "").strip()
-    return name if NAME_PATTERN.match(name) else DEFAULT_USER
 
 
 def render() -> dict | None:
     """Draw the incident picker and return the chosen incident (None if there is none)."""
     if not api_ready():
         return None
-    response, incidents = newest_incidents()
+    mine = st.session_state.get(MINE_KEY, False)
+    response, incidents = newest_incidents(mine)
     if response is None or response.status_code != 200:
         st.sidebar.error(error_message(response, "Could not load the list of incidents."))
         return None
+    if incidents or mine:
+        st.sidebar.toggle(
+            "Only assigned to me",
+            key=MINE_KEY,
+            on_change=_filter_changed,
+            persist_state="session",
+        )
     if not incidents:
-        st.sidebar.info("There are no incidents yet. Add one below.")
-        _new_incident_form()
+        st.sidebar.info(
+            "No incidents are assigned to you."
+            if mine
+            else "There are no incidents for you yet. Add one below, or ask a lead to assign "
+            "you one."
+        )
+        with st.sidebar.expander("Add an incident"):
+            _new_incident_form()
         return None
     by_id = {item["incident_id"]: item for item in incidents}
     _preselect(by_id)
@@ -83,7 +71,10 @@ def render() -> dict | None:
     st.sidebar.caption(label_safe(chosen["title"]))
     total = response.headers.get("x-total-count", "")
     if total.isdigit() and int(total) > len(incidents):
-        st.sidebar.caption(f"Showing the newest {len(incidents)} of {total} incidents.")
+        st.sidebar.caption(
+            f"Showing the newest {len(incidents)} of {total} incidents. "
+            "Open older ones from the list on the Dashboard."
+        )
     with st.sidebar.expander("Add an incident"):
         _new_incident_form()
     added = st.session_state.pop(ADDED_KEY, None)
@@ -97,27 +88,47 @@ def open_next(incident_id: str) -> None:
     st.session_state[OPEN_KEY] = incident_id
 
 
+def _filter_changed() -> None:
+    """Start from the newest assigned incident when the filter is turned on."""
+    if st.session_state[MINE_KEY]:
+        st.session_state.pop(PICK_KEY, None)
+        st.query_params.pop("incident", None)
+
+
 def _preselect(by_id: dict[str, dict]) -> None:
-    """Choose the incident another page asked for, or on a first visit the one in the address."""
-    wanted = st.session_state.pop(OPEN_KEY, None)
-    if wanted is None and PICK_KEY not in st.session_state:
-        wanted = st.query_params.get("incident")
-    if wanted in by_id:
-        st.session_state[PICK_KEY] = wanted
-    elif wanted:
+    """Choose the incident another page asked for, the one already open, or the address's one.
+
+    Side effect: adds it to `by_id` if it is older than the incidents listed there.
+    """
+    wanted = (
+        st.session_state.pop(OPEN_KEY, None)
+        or st.session_state.get(PICK_KEY)
+        or st.query_params.get("incident")
+    )
+    if wanted and wanted not in by_id and INCIDENT_NUMBER.match(wanted):
+        response = api("GET", f"/incidents/{wanted}")
+        if response is not None and response.status_code == 200:
+            by_id[wanted] = response.json()
+    # Always set, so the browser's box shows the incident that is open, not the last one chosen.
+    st.session_state[PICK_KEY] = wanted if wanted in by_id else next(iter(by_id))
+    if wanted and wanted not in by_id:
         st.warning(f"{label_safe(wanted[:40])} was not found, so the newest incident is shown.")
 
 
-def newest_incidents() -> tuple[httpx.Response | None, list[dict]]:
-    """The API's last answer and, if it was a success, a page of incidents, newest first."""
-    response = api("GET", "/incidents")
+def newest_incidents(mine: bool = False) -> tuple[httpx.Response | None, list[dict]]:
+    """The API's last answer and, if it was a success, a page of incidents, newest first.
+
+    `mine` keeps only those assigned to the signed-in person.
+    """
+    params = {"assigned_to_me": mine}
+    response = api("GET", "/incidents", params=params)
     if response is None or response.status_code != 200:
         return response, []
     incidents = response.json()
     total = response.headers.get("x-total-count", "")
     if total.isdigit() and int(total) > len(incidents):
         # The API lists the oldest first, so the newest are at the end.
-        response = api("GET", "/incidents", params={"offset": int(total) - len(incidents)})
+        response = api("GET", "/incidents", params=params | {"offset": int(total) - len(incidents)})
         if response is None or response.status_code != 200:
             return response, []
         incidents = response.json()
@@ -136,6 +147,12 @@ def api_ready() -> bool:
     health = response.json()
     if not health.get("db"):
         st.sidebar.error("The database is not answering. Reload this page in a minute.")
+        return False
+    if health.get("status") != "ok":
+        st.sidebar.error(
+            "Another copy of the app is using this database, so this one has stopped. Tell "
+            "whoever runs the app to stop one of them."
+        )
         return False
     if not health.get("llm"):
         st.sidebar.caption(

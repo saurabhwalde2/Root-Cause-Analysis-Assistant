@@ -59,9 +59,9 @@ Results are reported as counts next to percentages ("19/25"). They're an upper b
 
 ## Scope
 
-**In:** synthetic logs for 9 services + 1 external dependency, 12 failure types + 2 hidden unknown scenarios, 4 core + 3 conditional agents, human review, hybrid RAG, FastAPI, Streamlit, Docker Compose, Postgres + pgvector, masking, injection defences, least-privilege roles, pytest suite, evaluation on 40 labelled incidents.
+**In:** synthetic logs for 9 services + 1 external dependency, 12 failure types + 2 hidden unknown scenarios, 4 core + 3 conditional agents, human review, hybrid RAG, FastAPI, Streamlit, Docker Compose, Postgres + pgvector, masking, injection defences, least-privilege roles, accounts with member and lead roles (added 2026-12-21), pytest suite, evaluation on 40 labelled incidents.
 
-**Out:** real log or monitoring integrations, streaming ingestion, metrics/traces as inputs, automatic remediation, authentication and multi-tenancy, natural-language-to-SQL, fine-tuning, rerankers, Kubernetes, cloud deployment, production SLAs.
+**Out:** real log or monitoring integrations, streaming ingestion, metrics/traces as inputs, automatic remediation, single sign-on and multi-tenancy, natural-language-to-SQL, fine-tuning, rerankers, Kubernetes, cloud deployment, production SLAs.
 
 ## Constraints and assumptions
 

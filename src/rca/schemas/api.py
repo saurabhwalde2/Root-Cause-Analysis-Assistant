@@ -3,7 +3,7 @@
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, model_validator
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, SecretStr, model_validator
 
 from rca.schemas.records import INCIDENT_ID_PATTERN
 from rca.taxonomy import RootCauseCategory, ServiceId, Severity
@@ -15,9 +15,12 @@ def _drop_nul(value: Any) -> Any:
 
 
 FreeText = Annotated[str, BeforeValidator(_drop_nul)]
-# Who made a review or a status change, as typed in the UI. Not a login: just a label, kept
-# short and plain so it cannot carry markup or a pasted payload.
-PersonName = Annotated[str, Field(min_length=1, max_length=60, pattern=r"^[A-Za-z0-9 ._-]+$")]
+# Upper and lower case are the same person, so names are stored in lower case.
+Username = Annotated[
+    str,
+    BeforeValidator(lambda value: value.strip().lower() if isinstance(value, str) else value),
+    Field(pattern=r"^[a-z0-9._-]{3,40}$"),
+]
 IncidentStatus = Literal["open", "in_progress", "resolved"]
 
 # A custom incident's report time must be a date the system can work with: older dates and far
@@ -30,6 +33,39 @@ class _Body(BaseModel):
     """Request bodies reject unknown fields."""
 
     model_config = ConfigDict(extra="forbid")
+
+
+class Credentials(_Body):
+    """Body of POST /sign-in. The password is never logged or sent back."""
+
+    username: Username
+    password: SecretStr = Field(max_length=200)
+
+
+class Registration(Credentials):
+    """Body of POST /register."""
+
+    password: SecretStr = Field(min_length=12, max_length=200)
+
+
+class PasswordChange(_Body):
+    """Body of POST /me/password. Neither password is logged or sent back."""
+
+    current_password: SecretStr = Field(max_length=200)
+    new_password: SecretStr = Field(min_length=12, max_length=200)
+
+
+class UserChange(_Body):
+    """Body of POST /users/{username}: a lead changes a role or switches the account on or off."""
+
+    role: Literal["member", "lead"] | None = None
+    active: bool | None = None
+
+
+class Assignment(_Body):
+    """Body of POST /incidents/{id}/assign; null takes the incident away from everyone."""
+
+    assigned_to: Username | None
 
 
 class AnalyzeRequest(_Body):
@@ -57,7 +93,6 @@ class ReviewRequest(_Body):
     corrected_category: RootCauseCategory | None = None
     corrected_origin: ServiceId | None = None
     comments: FreeText | None = Field(default=None, max_length=2000)
-    reviewer: PersonName = "local-user"
     step_verdicts: list[StepVerdictBody] = Field(default_factory=list, max_length=10)
     reviews_seen: int | None = Field(default=None, ge=0)
 
@@ -92,14 +127,12 @@ class KbDraftCreate(_Body):
     cause: FreeText = Field(min_length=3, max_length=1000)
     fix: FreeText = Field(min_length=3, max_length=2000)
     verification: FreeText | None = Field(default=None, max_length=500)
-    created_by: PersonName = "local-user"
 
 
 class KbDraftDecision(_Body):
     """Body of POST /kb-drafts/{id}/decision: approve a draft for publishing, or reject it."""
 
     decision: Literal["approve", "reject"]
-    decided_by: PersonName = "local-user"
 
 
 class StatusChange(_Body):
@@ -113,7 +146,6 @@ class StatusChange(_Body):
     version: int = Field(ge=0)
     comment: FreeText | None = Field(default=None, max_length=2000)
     verified_check: FreeText | None = Field(default=None, max_length=500)
-    changed_by: PersonName = "local-user"
 
 
 class IncidentCreate(_Body):

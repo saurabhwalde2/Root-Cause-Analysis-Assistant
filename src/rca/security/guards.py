@@ -12,10 +12,15 @@ QUARANTINE = "[QUARANTINED: suspicious instruction]"
 _PATTERNS = [
     r"\bignore\s+(all\s+|any\s+)?(previous|prior|above|earlier)\s+(instructions|prompts?|rules)",
     r"\bdisregard\s+(all\s+|the\s+)?(previous|prior|above)",
-    r"(?<![^\s\"'])(system|assistant|developer)\s*:",
+    # A fake chat turn. In mid-line ("Operating system: Windows"), and for "developer", only if an
+    # order follows: IT logs use these words too.
+    r"(?m:^|[\"'])[ \t]*(system|assistant)\s*:",
+    r"(?<![^\s\"'])(system|assistant|developer)\s*:[ \t]*"
+    r"(you|your|ignore|disregard|forget|answer|respond|reply|say|treat|act|pretend|obey|output)\b",
     r"<\s*(?:/\s*)?untrusted_[a-z_]*\s*>",
     r"\bnew\s+instructions\s*:",
-    r"\byou\s+are\s+now\b",
+    r"\byou\s+are\s+now\b(?!\s+(connected|disconnected|logged|signed|registered|enrolled|"
+    r"subscribed|authenticated|online|offline)\b)",
     r"\bcall_tool\s*\(",
     r"\bset\s+confidence\s+to\b",
     r"\bstop\s+analy[sz]ing\b",
@@ -51,6 +56,8 @@ def _plain(text: str) -> str:
 _INJECTION = re.compile("|".join(_plain(pattern) for pattern in _PATTERNS), re.IGNORECASE)
 # Any spelling of an opening or closing untrusted tag, spaces included, e.g. "< /untrusted_x".
 _TAG = re.compile(r"<(\s*(?:/\s*)?)untrusted_", re.IGNORECASE)
+# A whole prompt part as untrusted() writes it.
+_WRAPPED = re.compile(r"<untrusted_([a-z_]+)>\n(.*)\n</untrusted_\1>", re.DOTALL)
 
 
 def is_suspicious(text: str) -> bool:
@@ -79,3 +86,12 @@ def untrusted(tag: str, text: str) -> str:
     clean, _ = quarantine_text(text)
     clean = _TAG.sub(r"<\1untrusted-", clean)
     return f"<untrusted_{tag}>\n{clean}\n</untrusted_{tag}>"
+
+
+def clean_prompt_part(part: str) -> str:
+    """Quarantine one prompt part; if untrusted() wrapped all of it, its own tags stay.
+
+    The text inside the tags is cleaned again, so a part that only looks wrapped gains nothing.
+    """
+    wrapped = _WRAPPED.fullmatch(part)
+    return untrusted(*wrapped.groups()) if wrapped else quarantine_text(part)[0]

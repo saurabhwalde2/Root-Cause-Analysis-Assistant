@@ -19,6 +19,11 @@ GRANT SELECT, INSERT ON app.incident_status_events TO rca_app;  -- history is ap
 GRANT SELECT, INSERT ON app.review_step_verdicts TO rca_app;    -- like reviews: append-only
 GRANT SELECT, INSERT ON app.kb_drafts TO rca_app;
 GRANT UPDATE (status, decided_by, decided_at) ON app.kb_drafts TO rca_app;
+GRANT SELECT, INSERT ON app.users TO rca_app;
+GRANT UPDATE (role, active, password_hash) ON app.users TO rca_app;
+GRANT SELECT, INSERT, DELETE ON app.sessions TO rca_app;
+GRANT SELECT, INSERT ON app.incident_assignments TO rca_app;  -- history is append-only
+GRANT UPDATE (seen_at) ON app.incident_assignments TO rca_app;
 GRANT SELECT ON ALL TABLES IN SCHEMA kb TO rca_app;
 -- The LangGraph checkpointer creates unqualified tables in the first schema on the search
 -- path, so orchestration goes first. public stays on the path for the pgvector type/operators.
@@ -38,6 +43,7 @@ ALTER ROLE rca_agent_ro SET default_transaction_read_only = on;
 -- ------------------------------------------------------------------ rca_eval (evaluation harness)
 GRANT USAGE ON SCHEMA app, kb, eval TO rca_eval;
 GRANT SELECT ON ALL TABLES IN SCHEMA app, kb TO rca_eval;
+REVOKE ALL ON app.users, app.sessions, app.incident_assignments FROM rca_eval;  -- people
 GRANT SELECT ON eval.ground_truth TO rca_eval;
 GRANT SELECT, INSERT ON eval.results TO rca_eval;
 

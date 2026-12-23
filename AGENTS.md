@@ -20,7 +20,8 @@ docker compose up -d api ui                          # API :8000, UI http://127.
 uv run rca-eval --split dev [--limit 3] [--no-llm]    # evaluation; the test split runs once
 uv run python -m rca.eval.perf --eval-run <id>       # latency and token report for an eval run
 uv run uvicorn rca.api.main:app --reload             # or: API on the host
-uv run streamlit run src/rca/ui/streamlit_app.py     # or: UI on the host (modules in src/rca/ui/)
+uv run streamlit run src/rca/ui/app.py               # or: UI on the host (modules in src/rca/ui/)
+uv run rca-user make-lead <username>                 # make a registered account a lead
 ```
 
 Definition of done for any task: code and tests pass, Ruff is clean, and TASK.md is updated.
@@ -90,14 +91,16 @@ End each answer with: files changed, commands to run, how to verify, a TASK.md u
 |---|---|---|---|---|
 | intake_guard (node) | `incident` | — | 0 | always |
 | log_analysis | `log_findings` | get_error_summary, query_logs | 1–2 (low) | always |
-| error_correlation | `correlation` | get_failing_spans, get_trace, get_service_graph | 0 | always |
-| cascade_analyzer | `cascade` | get_failing_spans, get_service_graph, get_trace | 0 | cascade pattern |
+| error_correlation | `correlation` | get_failing_spans, get_deploy_events | 0 | always |
+| cascade_analyzer | `cascade` | get_service_graph | 0 | cascade pattern |
 | change_analyzer | `change` | get_deploy_events | 0 | change ≤ 30 min before first error on a suspected service |
 | knowledge_search | `knowledge` | search_kb, get_kb_doc | 0 | always |
 | expand_search (node) | `knowledge` | search_kb | 0–1 (low) | not relevant, first attempt |
 | solution | `report` | — | 1 (medium), +1 on regeneration | always |
-| verifier | `verification` | — | 0–1 (low) | always; LLM part only if not UNKNOWN and budget left |
+| verifier | `verification` | — | 0–1 (low) | always; LLM part only if the model wrote the report (UNKNOWN included) and budget left |
 | human_review (node) | `review` | — | 0 | confidence < 0.6, UNKNOWN, needs_human, fact check skipped on a model report, origin differs from correlation, SEV1, no single origin, competing evidence, busy window cut short (a log tool hit its row cap), errors already present at the earliest logs read |
+
+The Tools column lists what an agent calls. What it may call is the allow-list, `TOOLS_BY_AGENT` in `tools/registry.py`, which also gives error_correlation and cascade_analyzer a few they do not use.
 
 Budget reservation: an optional call (log-analysis tool round, expand rewrite) runs only if 2 calls remain for solution and verifier afterwards.
 
@@ -106,48 +109,48 @@ Budget reservation: an optional call (log-analysis tool round, expand rewrite) r
 Every agent in the catalogue is built. Each module's docstring says what the agent decides and how. Shared pieces: `agents/context.py` (`AgentContext`, the agent's ports and LLM allowance), `agents/tool_round.py` (one manual tool round), `log_analysis.digest` / `incident_block` (prompt blocks reused by later agents), and `taxonomy.parse_service` / `parse_category` / `blamed_dependency` (turning model or log strings into enums).
 
 #### log_analysis (`agents/log_analysis.py`)
-- **Purpose:** what the logs in the window say: clusters by (service, level, error code), first/last seen, latency shifts (window p95 ≥ 2× baseline p95), injection flags.
-- **Reads:** `incident`. **Writes:** `LogFindings` (`schemas/findings.py`).
-- **Tools:** `get_error_summary(start, end)`, `query_logs(service, start, end, level?, error_code?, limit ≤ 200)`; window ≤ 6 h.
-- **LLM:** up to 2 calls (low thinking): one tool round (`agents/tool_round.py`) in which the model may request up to 3 `query_logs` calls (taken only if the summary call is still affordable afterwards), then `LogObservationsLLM` (observations, suspected services, specialist hint). Prompt `llm/prompts/log_analysis.md` v1.
-- **Without the LLM:** SQL clusters with benign codes dropped, injection lines quarantined and counted, suspected services ordered by first failure. At most 15 clusters are kept, the earliest and the loudest; leaving any out sets `truncated`, which sends the run to review. An empty window is widened once (±30 min). If a non-benign error code repeats (≥ 3 lines) in the window's first 10 minutes, the start moves back 30 min at a time until it is quiet, at most 6 h in all; a fault still under way there sets `started_earlier`, which sends the run to review.
-- **Tests:** `tests/unit/test_agents.py`.
+- Purpose: what the logs in the window say: clusters by (service, level, error code), first/last seen, latency shifts (window p95 ≥ 2× baseline p95), injection flags.
+- Reads: `incident`. Writes: `LogFindings` (`schemas/findings.py`).
+- Tools: `get_error_summary(start, end)`, `query_logs(service, start, end, level?, error_code?, limit ≤ 200)`; window ≤ 6 h.
+- LLM: up to 2 calls (low thinking): one tool round (`agents/tool_round.py`) in which the model may request up to 3 `query_logs` calls (taken only if the summary call is still affordable afterwards), then `LogObservationsLLM` (observations, suspected services, specialist hint). Prompt `llm/prompts/log_analysis.md`.
+- Without the LLM: SQL clusters with benign codes dropped, injection lines quarantined and counted, suspected services ordered by first failure. At most 15 clusters are kept, the earliest and the loudest; leaving any out sets `truncated`, which sends the run to review. An empty window is widened once (±30 min). If a non-benign error code repeats (≥ 3 lines) in the window's first 10 minutes, the start moves back 30 min at a time until it is quiet, at most 6 h in all; a fault still under way there sets `started_earlier`, which sends the run to review.
+- Tests: `tests/unit/test_agents.py`.
 
 #### error_correlation (`agents/correlation.py`)
-- **Purpose:** find the origin. For each failing request, the earliest failing span: an error at its timestamp, or a slow span (≥ 3× its service's baseline p95, ≥ 100 ms) at `start + 3 × p95`. Spans within the 50 ms skew tolerance tie, and the deeper dependency wins. The most common first failure is the origin. With no failing request at all, the loudest coded, non-benign error names the origin (consumer lag); uncoded warnings never do, so a quiet window has no origin. Blame then moves to a dependency that can't log for itself (external provider via `taxonomy.blamed_dependency`, the error catalogue's `points_to`; a pod whose own signals have no trace, e.g. OOM kills, when most callers name it in their message as "call to X" or "upstream X").
-- **Reads:** `log_findings` (its window). **Writes:** `CorrelationReport` (origin, share, pattern, timeline with `log:` refs, ≤ 3 hypotheses).
-- **Tools:** `get_failing_spans`, `get_trace`, `get_service_graph`. **LLM:** none.
-- **Deliberately does not assign categories:** hypotheses carry `UNKNOWN`. Category knowledge comes only from the knowledge base.
-- **Tests:** `tests/unit/test_correlation.py` (TC-02, skew, latency, blame, external, multiple, untraced).
+- Purpose: find the origin. For each failing request, the earliest failing span: an error at its timestamp, or a slow span (≥ 3× its service's baseline p95, ≥ 100 ms) at `start + 3 × p95`. Spans within the 50 ms skew tolerance tie, and the deeper dependency wins. The most common first failure is the origin. With no failing request at all, the loudest coded, non-benign error names the origin (consumer lag); uncoded warnings never do, so a quiet window has no origin. Blame then moves to a dependency that can't log for itself (external provider via `taxonomy.blamed_dependency`, the error catalogue's `points_to`; a pod whose own signals have no trace, e.g. OOM kills, when most callers name it in their message as "call to X" or "upstream X").
+- Reads: `log_findings` (its window). Writes: `CorrelationReport` (origin, share, pattern, timeline with `log:` refs, ≤ 3 hypotheses).
+- Tools: `get_failing_spans`, and `get_deploy_events` to see if the change analyser should run. LLM: none.
+- Deliberately does not assign categories: hypotheses carry `UNKNOWN`. Category knowledge comes only from the knowledge base.
+- Tests: `tests/unit/test_correlation.py` (TC-02, skew, latency, blame, external, multiple, untraced).
 
 #### knowledge_search (`agents/knowledge_search.py`)
-- **Purpose:** retrieve evidence. The query is built in code: the origin's main error code first, then other non-benign codes, the origin service, its sample message, a high-relevance change type, and the ticket title.
-- **Reads:** `incident`, `log_findings`, `correlation`, and `change` when the change analyser ran. **Writes:** `KnowledgeResult` (≤ 5 hits with `kb:` IDs, `relevant`, `top_cosine`, `origin_code`, `origin_code_known`).
-- **Tools:** `search_kb`, `get_kb_doc`. **LLM:** none. `expand` (the `expand_search` node) asks for one query rewrite if the budget allows, otherwise adds the origin's dependencies and failure synonyms to the query.
-- **Origin code:** the origin's first coded error; for an origin that cannot log, the code another service uses to blame it (PAY-5041 for the external provider).
-- **Relevant** = an exact error-code match, or top cosine ≥ τ (0.80, tuned on dev). After `expand`, only an exact code match counts: the added words can lift a document over τ by themselves (a cache-timeout document reached 0.804 for the dev unknowns). The expanded result goes straight to the solution.
+- Purpose: retrieve evidence. The query is built in code: the origin's main error code first, then other non-benign codes, the origin service, its sample message, a high-relevance change type, and the ticket title.
+- Reads: `incident`, `log_findings`, `correlation`, and `change` when the change analyser ran. Writes: `KnowledgeResult` (≤ 5 hits with `kb:` IDs, `relevant`, `top_cosine`, `origin_code`, `origin_code_known`).
+- Tools: `search_kb`, `get_kb_doc`. LLM: none. `expand` (the `expand_search` node) asks for one query rewrite if the budget allows, otherwise adds the origin's dependencies and failure synonyms to the query.
+- Origin code: the origin's first coded error; for an origin that cannot log, the code another service uses to blame it (PAY-5041 for the external provider).
+- Relevant = an exact error-code match, or top cosine ≥ τ (0.80, tuned on dev). After `expand`, only an exact code match counts: the added words can lift a document over τ by themselves (a cache-timeout document reached 0.804 for the dev unknowns). The expanded result goes straight to the solution.
 
 #### solution (`agents/solution.py`)
-- **Purpose:** the root-cause report. One call (medium thinking) fills `RootCauseDraftLLM`. Code maps it onto `RootCauseReport`: unknown categories become UNKNOWN, unknown services fall back to the correlation origin, values are clamped, escalation defaults to the origin's owning team. Then the confidence caps apply.
-- **Prompt:** `llm/prompts/solution.md` v3. Lists the categories, the services and owners, and the exact **citable references**. Each fix step has an action, where, how, check, risk and the `kb:` reference it came from; when a document's Resolution is shown, its steps and their Where/How/Check text come first. A fix step's source must be a chunk the model was shown, or it is dropped.
-- **Without the LLM, or on any LLM failure:** the deterministic report.
+- Purpose: the root-cause report. One call (medium thinking) fills `RootCauseDraftLLM`. Code maps it onto `RootCauseReport`: unknown categories become UNKNOWN, unknown services fall back to the correlation origin, values are clamped, escalation defaults to the origin's owning team. Then the confidence caps apply.
+- Prompt: `llm/prompts/solution.md`. Lists the categories, the services and owners, and the exact **citable references**. Each fix step has an action, where, how, check, risk and the `kb:` reference it came from; when a document's Resolution is shown, its steps and their Where/How/Check text come first. A fix step's source must be a chunk the model was shown, or it is dropped.
+- Without the LLM, or on any LLM failure: the deterministic report.
 
 #### cascade_analyzer (`agents/cascade.py`)
-- **Purpose:** how the failure spread. From the origin it climbs to the callers that also failed, earliest first, giving the chain (origin first, edge last) and the blast radius.
-- **Tools:** `get_service_graph`. **LLM:** none. Non-critical: a failure is recorded and the run continues.
+- Purpose: how the failure spread. From the origin it climbs to the callers that also failed, earliest first, giving the chain (origin first, edge last) and the blast radius.
+- Tools: `get_service_graph`. LLM: none. Non-critical: a failure is recorded and the run continues.
 
 #### change_analyzer (`agents/change.py`)
-- **Purpose:** was a deploy or config change involved? Changes on the suspected services between `CHANGE_LOOKBACK_MIN` before the first error and the first error. A change on the origin is high relevance; others are listed as low so a red herring is visibly ruled out.
-- **Tools:** `get_deploy_events`. **LLM:** none.
+- Purpose: was a deploy or config change involved? Changes on the suspected services between `CHANGE_LOOKBACK_MIN` before the first error and the first error. A change on the origin is high relevance; others are listed as low so a red herring is visibly ruled out.
+- Tools: `get_deploy_events`. LLM: none.
 
 #### verifier (`agents/verifier.py`)
-- **Always, in code:** every cited ID was shown to the solution in this run; a named category cites at least one valid reference; the category is grounded (a retrieved, relevant KB document carries it).
-- **LLM (0–1, low):** which summary or reasoning sentences the evidence doesn't support, only when the report isn't UNKNOWN and the budget allows.
-- **Verdict:** `revise` (one regeneration with feedback), `needs_human` or `ok`. If the model does not support the report but names no claim or step, the verdict is `needs_human`. `apply_verification` removes invalid refs, demotes an ungrounded category to UNKNOWN (keeping it as an alternative) and caps confidence.
+- Always, in code: every cited ID was shown to the solution in this run; a named category cites at least one valid reference; the category is grounded (a retrieved, relevant KB document carries it).
+- LLM (0–1, low): which summary or reasoning sentences, and which fix steps without a document source, the evidence doesn't support. Only for a report the model wrote, UNKNOWN included, and when the budget allows.
+- Verdict: `revise` (one regeneration with feedback), `needs_human` or `ok`. A claim the model names as unsupported counts even if its own verdict says "supported". If the model does not support the report but names no claim or step, the verdict is `needs_human`. `apply_verification` removes invalid refs, demotes an ungrounded category to UNKNOWN (keeping it as an alternative) and caps confidence.
 
 #### fallback (`agents/fallback.py`): the deterministic report and the `--no-llm` baseline
 - Category from the best relevant KB document (preferring an exact code match); UNKNOWN if none is relevant or the origin's main code is in no document. Origin from correlation. Fix steps from that document's Resolution section, with the Where/How/Check of each step and the Resolution chunk as their source. Cites the KB chunk and the origin's first log line, or, for an origin that logs nothing, the line that blames it. Confidence 0.4 (0.2 when UNKNOWN). Always needs review.
-- **Tools:** `get_kb_doc`.
+- Tools: `get_kb_doc`.
 
 #### Running them
 

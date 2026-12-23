@@ -55,7 +55,6 @@ def _page() -> None:
     status_view.render(
         {"incident_id": "INC-2702", "severity": "SEV2", "title": "Checkout failing"},
         None,
-        "Ops 1",
     )
 
 
@@ -75,7 +74,7 @@ def fake_api(monkeypatch) -> list[tuple[str, str, dict | None]]:
                 {
                     "from_status": "open",
                     "to_status": json["status"],
-                    "changed_by": json["changed_by"],
+                    "changed_by": "ops-1",
                     "changed_at": "2026-12-17T10:00:00Z",
                     "comment": json.get("comment"),
                     "verified_check": None,
@@ -102,7 +101,6 @@ def test_marking_in_progress_sends_the_change_and_shows_it(fake_api) -> None:
                 "status": "in_progress",
                 "version": 0,
                 "comment": "Rolling back the release",
-                "changed_by": "Ops 1",
             },
         )
     ]
@@ -128,7 +126,6 @@ def test_a_review_comment_only_offers_the_change(fake_api) -> None:
             "status": "resolved",
             "version": 0,
             "comment": "Recovered after the rollback",
-            "changed_by": "Ops 1",
         }
     ]
 

@@ -55,13 +55,8 @@ def learned_document(draft: dict) -> KbDocument:
     ]
     if draft.get("verification"):
         sections.append(("Verification", _one_line(draft["verification"])))
-    sections.append(
-        (
-            "Source",
-            f"Written by {draft['created_by']} after {draft['incident_id']} was fixed; "
-            f"approved by {draft['decided_by']}.",
-        )
-    )
+    # Who wrote and approved it stays in app.kb_drafts: the model can read this text.
+    sections.append(("Source", f"Saved after {draft['incident_id']} was fixed."))
     doc_id = doc_id_for(draft["draft_id"])
     content = json.dumps(
         {"sections": sections, "title": draft["title"], "codes": draft["error_codes"]},
@@ -96,8 +91,8 @@ def publish_approved(
     with conn.cursor(row_factory=dict_row) as cursor:
         drafts = cursor.execute(
             "SELECT d.draft_id, d.incident_id, d.title, d.category, d.origin_service, "
-            "d.error_codes, d.symptoms, d.cause, d.fix, d.verification, d.created_by, "
-            "d.decided_by FROM app.kb_drafts d JOIN app.incidents i USING (incident_id) "
+            "d.error_codes, d.symptoms, d.cause, d.fix, d.verification "
+            "FROM app.kb_drafts d JOIN app.incidents i USING (incident_id) "
             "WHERE d.status = 'approved' AND i.status = 'resolved' ORDER BY d.draft_id"
         ).fetchall()
     published = []

@@ -1,6 +1,7 @@
 """The Evidence, Review and Dashboard screens, drawn by Streamlit's test runner with a fake API."""
 
 import json
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -28,6 +29,7 @@ class _Response:
     def __init__(self, status_code: int, body: Any) -> None:
         """A response with this status and JSON body."""
         self.status_code = status_code
+        self.headers: dict[str, str] = {}
         self._body = body
 
     def json(self) -> Any:
@@ -118,7 +120,7 @@ def _review_page(run: dict) -> None:
 
     from rca.ui import review_view
 
-    updated = review_view.render(run, "Ops 1")
+    updated = review_view.render(run)
     if updated:
         st.text(f"saved {updated['status']}")
 
@@ -146,7 +148,7 @@ def review(**run: Any) -> AppTest:
     return page
 
 
-def test_approving_sends_the_decision_the_reviewer_and_judged_steps(sent) -> None:
+def test_approving_sends_the_decision_and_judged_steps(sent) -> None:
     page = review()
     page.radio(key="step-verdict-r1-1").set_value("good")
     page.button[0].click().run()
@@ -157,7 +159,6 @@ def test_approving_sends_the_decision_the_reviewer_and_judged_steps(sent) -> Non
             {
                 "decision": "approved",
                 "comments": None,
-                "reviewer": "Ops 1",
                 "step_verdicts": [{"order": 1, "verdict": "good", "note": None}],
                 "reviews_seen": 0,
             },
@@ -197,7 +198,7 @@ def _two_reports_page(report: dict) -> None:
 
     run_id = st.radio("run", ["r1", "r2"], key="run")
     run = {"run_id": run_id, "status": "awaiting_review", "report": report, "reviews": []}
-    review_view.render(run, "Ops 1")
+    review_view.render(run)
 
 
 def test_answers_left_after_a_failed_save_do_not_move_to_another_report(monkeypatch) -> None:
@@ -243,7 +244,92 @@ def _learned_page() -> None:
     """The Learned fixes page."""
     from rca.ui import learned_view
 
-    learned_view.render_page("Ops 1")
+    learned_view.render_page(can_decide=True)
+
+
+def _drafts_page(can_decide: bool) -> None:
+    """The Learned fixes page of a lead or a member."""
+    from rca.ui import learned_view
+
+    learned_view.render_page(can_decide)
+
+
+def drafts_api(drafts: list[dict]) -> Callable[..., _Response]:
+    """GET /kb-drafts and the decision on a draft, over this list, as the API answers them."""
+
+    def api(method: str, path: str, params: dict | None = None, json: dict | None = None) -> Any:
+        """One status and page of the list, or a decided draft."""
+        if method == "POST":
+            draft = next(d for d in drafts if str(d["draft_id"]) == path.split("/")[2])
+            draft["status"] = {"approve": "approved", "reject": "rejected"}[json["decision"]]
+            return _Response(200, draft)
+        params = params or {}
+        wanted = {key: value for key, value in params.items() if key in ("status", "incident_id")}
+        found = [d for d in drafts if all(d[key] == value for key, value in wanted.items())]
+        start = params.get("offset", 0)
+        answer = _Response(200, found[start : start + params.get("limit", 100)])
+        answer.headers["x-total-count"] = str(len(found))
+        return answer
+
+    return api
+
+
+def waiting_drafts(count: int) -> list[dict]:
+    """Drafts waiting for approval, newest first; draft 1 is the oldest."""
+    base = {"incident_id": "INC-5001", "status": "draft", "created_by": "ops-2", "created_at": SEEN}
+    return [base | {"draft_id": n, "title": f"Fix {n}"} for n in range(count, 0, -1)]
+
+
+def test_the_oldest_waiting_fix_can_be_reached_and_approved(monkeypatch) -> None:
+    import rca.ui.learned_view as learned_view
+
+    drafts = waiting_drafts(learned_view.PAGE_SIZE + 1)
+    monkeypatch.setattr(learned_view, "api", drafts_api(drafts))
+    page = AppTest.from_function(_drafts_page, args=(True,), default_timeout=LOAD_S).run()
+    assert page.markdown[0].value == f"**Waiting for approval ({len(drafts)})**"
+    assert "Fix 1  (INC-5001)" not in [text.value for text in page.text]
+    page.selectbox[0].set_value(2).run()
+    assert "Fix 1  (INC-5001)" in [text.value for text in page.text]
+    page.button(key="approve-1").click().run()
+    assert not page.exception
+    assert drafts[-1]["status"] == "approved"
+    # The second page is gone, so the first one is shown and not an empty one.
+    assert "Fix 2  (INC-5001)" in [text.value for text in page.text] and not page.selectbox
+
+
+def _offer_page() -> None:
+    """The box under a fixed incident."""
+    from rca.ui import learned_view
+
+    learned_view.offer({"incident_id": "INC-5002", "title": "Disk full"}, None, [])
+
+
+def test_a_fixed_incident_finds_its_own_draft_behind_many_newer_ones(monkeypatch) -> None:
+    import rca.ui.learned_view as learned_view
+
+    own = waiting_drafts(1)[0] | {"incident_id": "INC-5002", "draft_id": 999}
+    monkeypatch.setattr(learned_view, "api", drafts_api([*waiting_drafts(150), own]))
+    page = AppTest.from_function(_offer_page, default_timeout=LOAD_S).run()
+    assert not page.exception
+    assert "waiting for approval" in texts(page) and not page.expander
+
+
+@pytest.mark.parametrize(("lead", "buttons"), [(True, ["Approve", "Reject"]), (False, [])])
+def test_only_a_lead_can_decide_on_a_waiting_fix(monkeypatch, lead: bool, buttons) -> None:
+    import rca.ui.learned_view as learned_view
+
+    draft = {
+        "draft_id": 1,
+        "incident_id": "INC-5001",
+        "title": "Disk full",
+        "status": "draft",
+        "created_by": "ops-2",
+        "created_at": SEEN,
+    }
+    monkeypatch.setattr(learned_view, "api", drafts_api([draft]))
+    page = AppTest.from_function(_drafts_page, args=(lead,), default_timeout=LOAD_S).run()
+    assert not page.exception
+    assert [button.label for button in page.button] == buttons
 
 
 def test_an_approved_fix_shows_no_command_to_run(monkeypatch) -> None:
@@ -257,7 +343,7 @@ def test_an_approved_fix_shows_no_command_to_run(monkeypatch) -> None:
         "created_by": "Ops 2",
         "created_at": SEEN,
     }
-    monkeypatch.setattr(learned_view, "api", lambda *_, **__: _Response(200, [draft]))
+    monkeypatch.setattr(learned_view, "api", drafts_api([draft]))
     page = AppTest.from_function(_learned_page, default_timeout=LOAD_S).run()
     assert not page.exception
     assert not page.code and "docker" not in texts(page)
@@ -290,6 +376,7 @@ def dashboard_body(rows: list[dict]) -> dict:
     """What GET /dashboard answers for these rows, built by the code the API uses."""
     body = figures.summarize(rows, [figures.incident_status(row) for row in rows])
     body["trend"] = figures.trend(body["incidents"], "day")
+    body["review_threshold"] = 0.6
     return json.loads(json.dumps(body, default=lambda moment: moment.isoformat()))
 
 
@@ -322,7 +409,36 @@ def test_the_dashboard_shows_the_counts_and_every_incident(monkeypatch) -> None:
     listed = incident_rows(page)
     assert [row["Incident"] for row in listed] == ["INC-5001", "INC-5002", "INC-5003"]
     assert listed[0]["Title"] == MARKUP  # ticket text stays in the table
+    assert [row["How sure"] for row in listed] == ["", "", "Low"]
     assert all(MARKUP not in item.value for item in page.markdown)
+
+
+def test_a_long_incident_list_has_pages_newest_first(monkeypatch) -> None:
+    import rca.ui.dashboard as dashboard
+
+    asked = []
+
+    def api(method: str, path: str, params: dict) -> _Response:
+        asked.append(params)
+        number = 3 - params["offset"] // params["limit"]
+        return _Response(200, dashboard_body([incident(number, "SEV1", "open")]) | {"total": 1200})
+
+    monkeypatch.setattr(dashboard, "api", api)
+    page = AppTest.from_function(_dashboard_page, default_timeout=LOAD_S).run()
+    assert asked[-1]["newest_first"] and asked[-1]["offset"] == 0
+    pages = page.selectbox(key="dashboard_page")
+    assert pages.options == ["1", "2", "3"]
+    pages.set_value(3).run()
+    assert not page.exception
+    assert asked[-1]["offset"] == 2 * asked[-1]["limit"]
+    assert [row["Incident"] for row in incident_rows(page)] == ["INC-5001"]
+
+
+def test_a_short_incident_list_has_no_page_choice(monkeypatch) -> None:
+    page = drawn_dashboard(
+        monkeypatch, _Response(200, dashboard_body([incident(1, "SEV1", "open")]))
+    )
+    assert not page.selectbox
 
 
 def test_the_incident_list_can_be_filtered(monkeypatch) -> None:
@@ -346,7 +462,7 @@ def test_a_picked_row_opens_that_incident(monkeypatch) -> None:
 @pytest.mark.parametrize(
     ("response", "expected"),
     [
-        (_Response(200, {"total": 0}), "There are no incidents yet"),
+        (_Response(200, {"total": 0}), "There are no incidents for you yet"),
         (_Response(503, {"error": "the database is busy"}), "the database is busy"),
         (None, "is not answering"),
     ],

@@ -18,7 +18,6 @@ from rca.schemas.tools import (
     FailingSpansArgs,
     QueryLogsArgs,
     ServiceGraphArgs,
-    TraceArgs,
 )
 from rca.taxonomy import ERROR_CODES
 
@@ -237,19 +236,6 @@ def query_logs(args: QueryLogsArgs, conn: psycopg.Connection) -> list[LogLine]:
                 "code": args.error_code,
                 "limit": args.limit,
             },
-        ).fetchall()
-
-
-def get_trace(args: TraceArgs, conn: psycopg.Connection) -> list[LogLine]:
-    """Every line carrying one correlation ID, oldest first."""
-    with conn.cursor(row_factory=class_row(LogLine)) as cursor:
-        return cursor.execute(
-            """
-            SELECT log_id, ts, service_id AS service, host, level, error_code,
-                   left(message, %(message_limit)s) AS message, correlation_id, latency_ms
-            FROM app.log_events WHERE correlation_id = %(trace_id)s ORDER BY ts LIMIT 200
-            """,
-            {"trace_id": args.correlation_id, "message_limit": MESSAGE_LIMIT},
         ).fetchall()
 
 

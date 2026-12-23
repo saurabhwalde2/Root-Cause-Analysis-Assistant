@@ -11,7 +11,15 @@ docker compose up -d db api ui
 Invoke-RestMethod http://127.0.0.1:8000/health
 ```
 
-You want `status: ok`, `db: True` and `llm: True`. Then open http://127.0.0.1:8501.
+You want `status: ok`, `db: True` and `llm: True`. Then open http://127.0.0.1:8501 and sign in.
+
+**First time:** choose **Register** and pick a username (3 to 40 letters, numbers, dots, dashes or underscores) and a password of at least 12 characters. You are signed in straight away, as a member. To see the demo incidents you need to be a lead, so run this once with your username, then reload the page:
+
+```powershell
+docker compose --profile seed run --rm seed rca-user make-lead <username>
+```
+
+A sign-in lasts 12 hours. **Sign out** is in the sidebar, under your username. **Change password**, just above it, asks for your current password and signs you out everywhere else. If you forgot the password, ask whoever runs the app to reset it.
 
 **Point to make:** everything runs on this one machine: a database, an API that runs the agents, and this web page. The only thing that leaves the machine is masked text sent to the Gemini model.
 
@@ -28,7 +36,19 @@ At the top of the sidebar you will see one of these:
 
 **Point to make:** the model is optional. If it is unavailable, every agent has a rule-based path, so a run always ends with a report.
 
-Type your name in **Your name** under the menu. It is shown on your reviews and status changes (letters, digits, spaces, dots, dashes, underscores). Left empty, they are signed `Unnamed user`. It is a label, not a login.
+Your username and role are above that message. The username goes on your reviews, status changes and learned fixes.
+
+## 1a. Members and leads
+
+A **member** sees the incidents they added and the ones assigned to them, on every page. On those they can do everything in this guide: analyze, review, say it is fixed. A **lead** sees all incidents and also:
+
+- assigns one: open it, choose a person in **Assigned to** and press **Assign**. That person then sees it, and whoever had it before no longer does, unless they added it. Choose *Nobody* to take it back.
+- approves or rejects learned fixes.
+- opens the **Team** page to make someone a lead or a member, or to switch off **Can sign in** when they leave. The last lead cannot be changed until there is another.
+
+When a lead assigns you an incident, a notice appears in the sidebar on every page, within 30 seconds if the app is already open. Press the incident in it to open it; it then leaves the notice. **Only assigned to me**, above the incident list, hides the rest of the list. It does not change the Dashboard.
+
+**Point to make:** the check is made on the server, so a copied link to someone else's incident says it was not found.
 
 ## 2. Pick an incident
 
@@ -41,9 +61,9 @@ Choose a ticket in the **Incident** list in the sidebar. Each line shows the ID,
 
 These numbers are for the 15-day demo data (62 incidents). Loading another size gives the same numbers to different problems.
 
-The top of the page shows the ticket: ID, title, severity, when it was reported (in India time, or the zone set in `DISPLAY_TIMEZONE`, with the UTC time after it, because tickets often use UTC) and the services named in it. Long titles are cut off in the list, so the full title is shown under it. **What users are seeing** is the text of the ticket.
+The top of the page shows the ticket: ID, title, severity, when it was reported and the services named in it. Times are in India time unless `DISPLAY_TIMEZONE` sets another zone. The report time is followed by the UTC time, which tickets often use. Long titles are cut off in the list, so the full title is shown under it. **What users are seeing** is the text of the ticket.
 
-An incident that was analysed before opens with its latest saved report, and the button then says **Analyze again**. The page address names the incident, so you can share it. On the **Dashboard**, tick the box at the start of a row in **List of incidents** to open that incident.
+An incident that was analysed before opens with its latest saved report, and the button then says **Analyze again**. The page address names the incident, so you can share it. On the **Dashboard**, tick the box at the start of a row in **List of incidents** to open that incident. With more than 500 incidents the list has pages, newest first; the filters search the page you are on.
 
 ## 2a. Say whether it is fixed
 
@@ -55,7 +75,7 @@ Under the ticket is the **Is it fixed?** box: **Not fixed yet**, **Being worked 
 
 **Past updates** lists every change with who, when, how it was confirmed and the note. If someone else updated the incident after you opened the page, you are told so; reload and try again.
 
-Once an incident is **Fixed**, **Save this as a known problem** appears under the box. It is filled in from the ticket, the report (if the incident was analysed on this page; a reviewer's correction replaces the report's cause and starting system) and the note you saved with **It's fixed**; correct anything that is wrong and press **Save as a draft**. The draft waits on the **Learned fixes** page in the sidebar, where a person presses **Approve** or **Reject**. Approved fixes join the knowledge base when whoever runs the system publishes them (`rca-kb-learn`), unless the incident was reopened since, in which case the fix waits until it is fixed again; after that the assistant can find the fix for similar incidents and cites it as a *Learned fix* `LRN-0001`.
+Once an incident is **Fixed**, **Save this as a known problem** appears under the box. It is filled in from the ticket, the report (if the incident was analysed on this page; a reviewer's correction replaces the report's cause and starting system) and the note you saved with **It's fixed**; correct anything that is wrong and press **Save as a draft**. The draft waits on the **Learned fixes** page in the sidebar, where a person presses **Approve** or **Reject**. Each group there shows 25 fixes at a time; choose another page above the list to reach older ones. Approved fixes join the knowledge base when whoever runs the system publishes them (`rca-kb-learn`), unless the incident was reopened since, in which case the fix waits until it is fixed again; after that the assistant can find the fix for similar incidents and cites it as a *Learned fix* `LRN-0001`.
 
 **Point to make:** this is the input, what an on-call engineer would write in a ticket. The assistant reads the logs from 30 minutes before to 10 minutes after the reported time, and further back (up to 6 hours) if errors were already under way.
 
@@ -78,7 +98,7 @@ Checked the report against the evidence (1.2 seconds)
 - **Analysis finished: a person needs to check the report**: a person must check it before anyone acts on it;
 - **The analysis could not finish**, with the reason.
 
-**Point to make:** nobody steers it. A fixed workflow runs each agent in turn. Agents do not talk to each other; each reads and writes one shared case file. The model writes the explanation; finding the failing service and searching the knowledge base are plain code.
+**Point to make:** a fixed workflow runs each agent in turn, with nobody steering it. The agents do not talk to each other; they read and write one shared case file. The model writes the explanation; finding the failing service and searching the knowledge base are plain code.
 
 ## 4. Read the verdict
 
@@ -86,11 +106,11 @@ At the top of the result:
 
 - **Most likely cause** in plain words (for example "An outside provider is too slow") and a short summary. With no log lines for the reported time it says *No logs found for this time*;
 - **Where it started**: the origin service;
-- **How sure the assistant is** (the confidence), with a bar. Under it: *Under 60 %, so a person must check it before anyone acts*, or *60 % or more, so a check is not required for this reason* (60 % is the default of `REVIEW_CONFIDENCE`);
+- **How sure the assistant is** (the confidence): *Low*, *Medium* or *High*, with what it means underneath. *Low* is a score under 0.6 (the default of `REVIEW_CONFIDENCE`), and a person must check the report. *High* is 0.9 or more. It is the assistant's own estimate and not a measured chance of being right: a *High* answer can still be wrong, and *Low* often means that no known problem matched;
 - **Type of problem**: the cause category's name; hover for the category code;
-- warnings, if any: *Please have a person check this report before anyone acts on it, because ...*, with the reasons in plain words (for example *the assistant is only 20% sure*, *the cause is not known*, *this is a critical (SEV1) incident*, *the AI's answer was not fact-checked*, or *the report says it started in X, but the logs point to Y*); a note saying why the AI model was not used (no logs, no AI requests left, or no answer) and where the cause came from; or *A backup AI model wrote part of this report*.
+- warnings, if any: *Please have a person check this report before anyone acts on it, because ...*, with the reasons in plain words (for example *the assistant is not sure enough of its answer*, *the cause is not known*, *this is a critical (SEV1) incident*, *the AI's answer was not fact-checked*, or *the report says it started in X, but the logs point to Y*); a note saying why the AI model was not used (no logs, no AI requests left, or no answer) and where the cause came from; or *A backup AI model wrote part of this report*.
 
-**Point to make:** the confidence is not just the model's opinion. It is capped when no document matches, when the error code is in no document, or when the failure pattern is unclear.
+**Point to make:** the evidence limits the confidence, whatever the model says. It is capped when no document matches, when the error code is in no document, or when the failure pattern is unclear.
 
 ## 5. Tab: What to do
 
@@ -118,7 +138,7 @@ One panel per agent step, in the order they ran, named for what it did (*Read th
 - **Wrote the report** and **Checked the report against the evidence**: what was written, and any citation that was never retrieved or claim that was not supported;
 - **A person checked it**, if the run paused: the reviewer's decision.
 
-**Point to make:** this is the audit trail. You can see exactly how it reached the answer and which steps used the model.
+**Point to make:** you can see how it reached the answer and which steps used the model.
 
 ## 7. Tab: Supporting evidence
 
@@ -129,7 +149,7 @@ One panel per agent step, in the order they ran, named for what it did (*Read th
 
 Personal data shows as `[hidden email 3fa2c1]`; it was replaced before it was stored. The same code always stands for the same value.
 
-**Point to make:** every claim in the report points at something on this tab, and the fact checker removes any citation the run did not actually retrieve.
+**Point to make:** every claim in the report points at something on this tab, and the fact checker removes any citation the run did not retrieve.
 
 ## 8. Tab: Check the report
 
@@ -141,11 +161,11 @@ Personal data shows as `[hidden email 3fa2c1]`; it was replaced before it was st
 3. Optionally judge each suggested step: **Good** (it was right, or it worked), **Wrong** (it would not help or is unsafe) or **Not tried**, with a short reason. Leave a step on **Not judged** to say nothing about it.
 4. Add a note if you like, then press **Save: looks right**, **Save my correction** or **Save: not useful**.
 
-A paused run then completes. Earlier answers are listed with who gave them and when, and the steps judged. Once a report has an answer, the form is hidden; turn on **Change this answer** to record a new one. If someone else reviewed the report after you opened it, your answer is not saved: reload the page to see theirs.
+A paused run then completes. Earlier answers are listed with who gave them and when, and the steps judged. Once a report has an answer, the form is hidden; turn on **Change this answer** to record a new one. If someone else reviewed the report after you opened it, your answer is not saved: the page shows theirs and keeps what you typed. Save again only if you want to change their answer.
 
 The review is about the diagnosis. If your comment says the incident is resolved, still in progress or not resolved (for example "recovered after the rollback"), the page offers to set the incident status to match. Nothing changes until you press the button, so "not resolved yet" never closes an incident by accident.
 
-**Point to make:** the human decision is stored with the run, which is how we measure where the assistant is right and where it is wrong.
+**Point to make:** the human decision is stored with the run, so we can measure where the assistant is right or wrong.
 
 ## 9. Add your own incident (optional)
 
@@ -158,13 +178,14 @@ The logs are synthetic and cover **1 to 15 November 2026 (UTC)**. A ticket repor
 - **What it is:** a first-pass investigator. It reads the logs, finds the service that failed first, checks recent changes, searches known issues, postmortems and runbooks, and proposes a cause with evidence and fix steps.
 - **What it is not:** it does not fix anything, it does not watch alerts (a person starts each run), and the demo runs on synthetic data only.
 - **Safety:** each run is bounded (at most 5 model calls and 180 seconds), personal data is masked, the agents have read-only database access, and a person signs off whenever it is unsure.
-- **Results so far:** on the 25 held-out test incidents it named the right cause in all 17 known, noisy and cascading cases, the right origin in all 25, and said UNKNOWN on all 4 unknown ones. A baseline with no model scored the same on these clean synthetic cases, so the real test is real incidents in a pilot. Details are in [EVALUATION.md](../EVALUATION.md).
+- **Results so far:** on the 25 held-out test incidents it named the right cause in all 17 known, noisy and cascading cases, the right origin in all 25, and said UNKNOWN on all 4 unknown ones. A baseline with no model scored the same on these clean synthetic cases, so it still has to be tried on real incidents in a pilot. Details are in [EVALUATION.md](../EVALUATION.md).
 
 ## If something goes wrong
 
 | What you see | What to do |
 |---|---|
 | The app's server is not answering | `docker compose up -d api ui`, then reload the page |
+| Another copy of the app is using this database | two APIs were started; stop one, then reload the page |
 | The database is not answering | `docker compose up -d db`; the API reconnects on its own |
 | The analysis could not finish (interrupted by a restart) | the API restarted during the run; press Analyze again |
 | No incidents in the list | load the dataset: `docker compose --profile seed run --rm seed` (this clears saved runs and reviews) |

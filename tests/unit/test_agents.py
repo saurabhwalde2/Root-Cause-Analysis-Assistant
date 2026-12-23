@@ -7,7 +7,15 @@ import pytest
 from tests.agent_fakes import FakeTools, make_ctx, make_settings
 from tests.fakes import FakeLLMGateway
 
-from rca.agents import change, correlation, fallback, knowledge_search, log_analysis, solution
+from rca.agents import (
+    change,
+    correlation,
+    fallback,
+    knowledge_search,
+    log_analysis,
+    solution,
+    verifier,
+)
 from rca.data_gen.kb_resolutions import RESOLUTIONS
 from rca.errors import LLMUnavailable, ToolError
 from rca.schemas.findings import CorrelationReport, TimelineEntry
@@ -16,6 +24,7 @@ from rca.schemas.knowledge import ChangeCandidate, ChangeReport, KbHit, Knowledg
 from rca.schemas.llm import (
     AlternativeLLM,
     FixStepLLM,
+    GroundingLLM,
     LogObservationsLLM,
     RootCauseDraftLLM,
     ToolRequest,
@@ -831,3 +840,56 @@ def test_a_confidence_that_is_not_a_usable_number_is_brought_into_range(raw, kep
     report = solution.to_report(draft, CORR)
     assert report.confidence == kept
     assert [alternative.score for alternative in report.alternative_hypotheses] == [kept]
+
+
+def test_all_text_from_outside_or_from_a_model_is_wrapped_as_untrusted() -> None:
+    marker = "zebra"  # stands for text the app did not write
+    ticket = INC.model_copy(update={"title": f"{marker} title", "symptom": f"{marker} symptom"})
+    findings = FINDINGS.model_copy(deep=True)
+    findings.clusters[0].sample_message = f"{marker} log line"
+    knowledge = KNOW.model_copy(
+        update={"hits": [KNOW.hits[0].model_copy(update={"content": f"{marker} document"})]}
+    )
+    changes = ChangeReport(
+        candidates=[
+            ChangeCandidate(
+                change_id="CHG-145",
+                service=PAY,
+                change_type="config",
+                ts=T0,
+                minutes_before_first_error=5.0,
+                summary=f"{marker} change",
+                relevance="high",
+            )
+        ]
+    )
+    gateway = FakeLLMGateway(
+        {
+            "log_analysis.tool_round": [],
+            "log_analysis.summary": LogObservationsLLM(
+                observations=[f"{marker} observation"],
+                suspected_services=[],
+                requested_specialists=[],
+            ),
+            "solution.report": DRAFT.model_copy(update={"summary": f"{marker} summary"}),
+            "verifier.grounding": GroundingLLM(
+                unsupported_claims=[], verdict="supported", unsupported_steps=[]
+            ),
+        }
+    )
+    summary = SUMMARY.model_copy(deep=True)
+    summary.clusters[1].sample_message = f"{marker} log line"
+    ctx = make_ctx(FakeTools({"get_error_summary": summary}), gateway, allowance=9)
+    findings.observations = log_analysis.run(ticket, ctx).observations
+    assert findings.observations == [f"{marker} observation"]
+    report = solution.run(
+        ticket, findings, CORR, knowledge, ctx, changes, [f"{marker} ref"], [f"{marker} claim"]
+    )
+    verifier.run(report, findings, CORR, knowledge, ctx, change=changes)
+
+    assert {call["task"] for call in gateway.calls} == set(gateway.responses)
+    parts = [part for call in gateway.calls for part in call["user_parts"] if marker in part]
+    unwrapped = [part for part in parts if not part.startswith("<untrusted_")]
+    assert unwrapped == []
+    for kind in "title log document change observation ref claim summary".split():
+        assert any(f"{marker} {kind}" in part for part in parts), kind

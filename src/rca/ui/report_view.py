@@ -10,6 +10,7 @@ from rca.ui.style import RISK_COLOURS
 from rca.ui.text import (
     agreed_diagnosis,
     category_name,
+    confidence_level,
     label_safe,
     plain_reason,
     reference,
@@ -19,6 +20,13 @@ from rca.ui.text import (
 
 NO_MODEL_MARK = "Produced without the LLM: "  # how agents/fallback.py records why
 NO_LOGS_HEADLINE = "No logs found for this time"
+CONFIDENCE_MEANING = {
+    "High": "the assistant finds its answer well backed by the evidence, but it can still be "
+    "wrong. Look at the evidence before you act.",
+    "Medium": "the assistant has some doubt about its answer. Look at the evidence before you act.",
+    "Low": "a person must check this before anyone acts. Often it means that no known problem "
+    "matched.",
+}
 
 
 def verdict(run: dict) -> None:
@@ -48,26 +56,20 @@ def verdict(run: dict) -> None:
         started_in or "Not found",
         help="The system where the problem began. Others may have failed because of it.",
     )
+    level = confidence_level(float(report["confidence"]), run["review_threshold"])
     confidence.metric(
         "How sure the assistant is",
-        f"{report['confidence']:.0%}",
-        help="Based on how well the logs and known problems back up the answer.",
+        level,
+        help="Low, Medium or High. The assistant's own estimate, held down when no known problem "
+        "matches or the evidence is unclear. It is not a measured chance of being right.",
     )
     if unknown:
         why = "there were no logs to analyse" if no_logs else "no known problem matched"
         category.metric("Type of problem", "Unknown", help=f"Unknown because {why}.")
     else:
         category.metric("Type of problem", category_name(code), help=f"Category code: {code}")
-    confidence.progress(min(max(float(report["confidence"]), 0.0), 1.0))
-    confidence.caption(_confidence_note(float(report["confidence"]), run["review_threshold"]))
+    confidence.caption(f"{level}: {CONFIDENCE_MEANING[level]}")
     _warnings(run)
-
-
-def _confidence_note(score: float, threshold: float) -> str:
-    """What the score means for review, said only as it applies to this report."""
-    if score < threshold:
-        return f"Under {threshold:.0%}, so a person must check it before anyone acts."
-    return f"{threshold:.0%} or more, so a check is not required for this reason."
 
 
 def _warnings(run: dict) -> None:

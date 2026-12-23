@@ -234,9 +234,10 @@ def digest(findings: LogFindings) -> str:
 
 def incident_block(incident: IncidentInput) -> str:
     """The incident as a prompt section (ticket text is already masked)."""
-    return (
-        f"<incident>{incident.incident_id} [{incident.severity.value}] {incident.title}\n"
-        f"{incident.symptom}\nreported {incident.reported_at:%Y-%m-%d %H:%M}Z</incident>"
+    return untrusted(
+        "incident",
+        f"{incident.incident_id} [{incident.severity.value}] {incident.title}\n"
+        f"{incident.symptom}\nreported {incident.reported_at:%Y-%m-%d %H:%M}Z",
     )
 
 

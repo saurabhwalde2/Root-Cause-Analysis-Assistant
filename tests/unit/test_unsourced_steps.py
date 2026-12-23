@@ -141,6 +141,37 @@ def test_a_failed_fact_check_that_names_no_claim_goes_to_a_human(verdict: str) -
     assert any("named no claim" in note for note in result.notes)
 
 
+@pytest.mark.parametrize(
+    ("claims", "regenerations_left", "verdict", "confidence"),
+    [
+        (["the pool was resized"], 1, "revise", 0.5),
+        (["the pool was resized"], 0, "needs_human", verifier.UNSUPPORTED_CAP),
+        ([], 1, "ok", 0.5),
+        ([" "], 1, "ok", 0.5),
+    ],
+)
+def test_a_claim_counts_even_if_the_fact_check_says_supported(
+    claims: list[str], regenerations_left: int, verdict: str, confidence: float
+) -> None:
+    answer = GroundingLLM(unsupported_claims=claims, verdict="supported")
+    gateway = FakeLLMGateway({"verifier.grounding": answer})
+    ctx = make_ctx(FakeTools({}), gateway, allowance=1)
+    report = own_steps_report().model_copy(update={"confidence": 0.5})
+
+    result = verifier.run(
+        report,
+        FINDINGS,
+        CORRELATION,
+        NO_MATCH,
+        ctx,
+        regenerations_left=regenerations_left,
+    )
+
+    assert result.verdict == verdict
+    assert result.unsupported_claims == [claim for claim in claims if claim.strip()]
+    assert verifier.apply_verification(report, result).confidence == confidence
+
+
 def test_a_report_built_by_rules_is_not_sent_to_the_model_check() -> None:
     gateway = FakeLLMGateway({})
     report = own_steps_report().model_copy(update={"deterministic": True})
@@ -152,7 +183,7 @@ def test_a_report_built_by_rules_is_not_sent_to_the_model_check() -> None:
 
 def test_review_reasons_read_as_plain_words() -> None:
     assert plain_reason("confidence 0.20 < 0.6") == (
-        "the assistant is only 20% sure, and a check is needed under 60%"
+        "the assistant is not sure enough of its answer"
     )
     assert plain_reason("root cause unknown") == "the cause is not known"
     assert plain_reason("SEV1 incident") == "this is a critical (SEV1) incident"

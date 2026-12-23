@@ -105,7 +105,7 @@ def prompt_parts(
         _timeline_block(correlation, time_format(findings)),
     ]
     if findings.observations:
-        parts.append("<observations>\n" + "\n".join(findings.observations) + "\n</observations>")
+        parts.append(untrusted("observations", "\n".join(findings.observations)))
     if change and change.candidates:
         parts.append(_changes_block(change))
     for hit in knowledge.shown_hits:
@@ -149,7 +149,7 @@ def _changes_block(change: ChangeReport) -> str:
         f"{candidate.summary}; relevance {candidate.relevance}"
         for candidate in change.candidates
     ]
-    return "<changes>\n" + "\n".join(lines) + "\n</changes>"
+    return untrusted("changes", "\n".join(lines))
 
 
 def _knowledge_warnings(knowledge: KnowledgeResult) -> list[str]:
@@ -168,20 +168,23 @@ def _knowledge_warnings(knowledge: KnowledgeResult) -> list[str]:
 def _regeneration_feedback(
     invalid_refs: list[str] | None, unsupported_claims: list[str] | None
 ) -> list[str]:
-    """What was wrong with the previous report, for a regeneration."""
+    """What was wrong with the previous report, for a regeneration.
+
+    The model wrote the references and claims, so each list is an untrusted part of its own.
+    """
     feedback = []
     if invalid_refs:
-        feedback.append(
-            "Your previous report cited references that were not provided: "
-            + ", ".join(invalid_refs)
-            + ". Cite only the listed references."
-        )
+        feedback += [
+            "Your previous report cited these references, which were not provided. "
+            "Cite only the listed references.",
+            untrusted("invalid_references", ", ".join(invalid_refs)),
+        ]
     if unsupported_claims:
-        feedback.append(
+        feedback += [
             "A reviewer found these statements in your previous report unsupported by the "
-            "evidence. Remove them or support them with the evidence shown:\n- "
-            + "\n- ".join(unsupported_claims)
-        )
+            "evidence. Remove them or support them with the evidence shown.",
+            untrusted("unsupported_claims", "- " + "\n- ".join(unsupported_claims)),
+        ]
     return feedback
 
 

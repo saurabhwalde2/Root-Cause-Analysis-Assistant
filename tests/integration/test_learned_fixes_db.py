@@ -82,6 +82,8 @@ def test_an_approved_draft_is_published_and_found_only_when_learned_docs_are_on(
         (doc_id,),
     ).fetchone()
     assert row == ("learned", "published", doc_id)
+    chunks = owner.execute("SELECT content FROM kb.chunks WHERE doc_id = %s", (doc_id,)).fetchall()
+    assert chunks and not [text for (text,) in chunks if "Ops 1" in text or "Lead 2" in text]
 
     reader = connect_as("agent_ro")
     register_vector(reader)

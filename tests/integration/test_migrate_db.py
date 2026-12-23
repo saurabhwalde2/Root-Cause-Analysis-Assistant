@@ -68,3 +68,15 @@ def test_a_transaction_that_fails_stores_nothing(connect_as) -> None:
         assert repo.get_incident("INC-999901") is not None  # visible inside the transaction
         raise RuntimeError("crash before commit")
     assert repo.get_incident("INC-999901") is None
+
+
+def test_every_foreign_key_has_an_index(connect_as) -> None:
+    # Without one, deleting the row it points at reads the whole table.
+    with connect_as("owner") as owner:
+        missing = owner.execute(
+            "SELECT c.conrelid::regclass::text, a.attname FROM pg_constraint c "
+            "JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = c.conkey[1] "
+            "WHERE c.contype = 'f' AND NOT EXISTS (SELECT 1 FROM pg_index i "
+            "  WHERE i.indrelid = c.conrelid AND i.indkey[0] = c.conkey[1])"
+        ).fetchall()
+    assert missing == []

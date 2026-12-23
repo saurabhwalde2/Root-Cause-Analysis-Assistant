@@ -399,7 +399,7 @@ class _DatabaseDown:
         """Fail, as a stopped database does."""
         raise self.error
 
-    def list_incidents(self, limit: int | None = None, offset: int = 0) -> list[dict]:
+    def session_user(self, token_hash: str) -> dict:
         """Fail, as a stopped database does."""
         raise self.error
 
@@ -413,7 +413,7 @@ def test_database_down_gives_503_not_a_stack_trace(error: Exception) -> None:
     app = create_app(lambda: (_DatabaseDown(error), lambda: None))
     with TestClient(app, base_url="http://localhost", raise_server_exceptions=False) as client:
         health = client.get("/health")
-        incidents = client.get("/incidents")
+        incidents = client.get("/incidents", headers={"Authorization": "Bearer t"})
     assert health.status_code == 503 and health.json()["db"] is False
     assert incidents.status_code == 503
     assert incidents.json() == {"error": "database unavailable, try again shortly"}

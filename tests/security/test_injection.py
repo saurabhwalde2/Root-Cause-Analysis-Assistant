@@ -197,3 +197,5 @@ def test_no_planted_line_or_personal_data_reaches_a_prompt(settings, planted) ->
         assert not BEARER.search(payload) and not PHONE.search(payload)
         numbers = [re.sub(r"\D", "", match) for match in LONG_NUMBER.findall(payload)]
         assert not [number for number in numbers if _passes_luhn(number)], numbers
+        tags = re.findall(r"<(/?)untrusted_[a-z_]+>", payload)
+        assert tags and tags == ["", "/"] * (len(tags) // 2)  # every block opened, then closed

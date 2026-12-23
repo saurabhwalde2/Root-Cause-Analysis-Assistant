@@ -65,7 +65,6 @@ TOOLS: dict[str, ToolSpec] = {
             ("baseline_min",),
         ),
         ToolSpec("query_logs", tool_args.QueryLogsArgs, log_tools.query_logs),
-        ToolSpec("get_trace", tool_args.TraceArgs, log_tools.get_trace),
         ToolSpec(
             "get_failing_spans",
             tool_args.FailingSpansArgs,
@@ -83,11 +82,10 @@ TOOLS_BY_AGENT: dict[str, tuple[str, ...]] = {
     "log_analysis": ("get_error_summary", "query_logs"),
     "error_correlation": (
         "get_failing_spans",
-        "get_trace",
         "get_service_graph",
         "get_deploy_events",
     ),
-    "cascade_analyzer": ("get_failing_spans", "get_service_graph", "get_trace"),
+    "cascade_analyzer": ("get_failing_spans", "get_service_graph"),
     "change_analyzer": ("get_deploy_events",),
     "knowledge_search": ("search_kb", "get_kb_doc"),
     "solution": (),

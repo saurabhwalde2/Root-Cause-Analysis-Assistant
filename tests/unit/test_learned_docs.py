@@ -40,7 +40,7 @@ def test_an_approved_draft_reads_like_a_curated_document() -> None:
     assert doc.services == ("order-service",) and doc.error_codes == ("CFG-4001",)
     sections = dict(doc.sections)
     assert list(sections) == ["Symptoms", "Root cause", "Resolution", "Verification", "Source"]
-    assert sections["Source"] == ("Written by Ops 1 after INC-2702 was fixed; approved by Lead 2.")
+    assert sections["Source"] == "Saved after INC-2702 was fixed."
     step = _parse_steps(sections["Resolution"])
     assert step == [
         {
@@ -59,6 +59,11 @@ def test_draft_text_cannot_open_a_section_of_its_own() -> None:
     chunks = chunk_document(doc)
     assert all(chunk.chunk_id.startswith("LRN-0007#c") for chunk in chunks)
     assert all(chunk.content.startswith("[learned LRN-0007 | order-service") for chunk in chunks)
+
+
+def test_no_account_name_is_in_the_document() -> None:
+    names = {"created_by": "ops-kim", "decided_by": "lead-ravi"}
+    assert not [name for name in names.values() if name in repr(learned_document(DRAFT | names))]
 
 
 def test_the_same_draft_gives_the_same_hash_and_a_change_a_new_one() -> None:

@@ -93,6 +93,7 @@ class StepError(BaseModel):
     critical: bool = False
 
 
+RunMode = Literal["demo", "eval", "test"]
 RunStatus = Literal["running", "awaiting_review", "completed", "failed"]
 
 
@@ -100,7 +101,7 @@ class RCAState(BaseModel):
     """Everything one run knows; each agent writes its own field."""
 
     run_id: str
-    run_mode: Literal["demo", "eval", "test"] = "demo"
+    run_mode: RunMode = "demo"
     deadline_at: float  # epoch seconds
     incident: IncidentInput
     log_findings: LogFindings | None = None

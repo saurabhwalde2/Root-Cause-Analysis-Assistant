@@ -4,6 +4,7 @@ import re
 from pathlib import Path
 
 import pytest
+import yaml
 from pydantic import SecretStr, ValidationError
 
 from rca.config import ConfigError, Settings, get_settings
@@ -186,5 +187,14 @@ def test_the_github_checks_do_not_use_the_example_passwords() -> None:
     workflow = ROOT / ".github" / "workflows" / "checks.yml"
     if not workflow.exists():
         pytest.skip("the workflow is not in the Docker image")
-    # With them every database test would be skipped, and the checks would still pass.
+    # With them no database test could run.
     assert "s/change-me-/ci-only-/" in workflow.read_text(encoding="utf-8")
+
+
+def test_the_github_checks_fail_without_the_database() -> None:
+    workflow = ROOT / ".github" / "workflows" / "checks.yml"
+    if not workflow.exists():
+        pytest.skip("the workflow is not in the Docker image")
+    steps = yaml.safe_load(workflow.read_text(encoding="utf-8"))["jobs"]["checks"]["steps"]
+    pytest_step = next(step for step in steps if "pytest" in step.get("run", ""))
+    assert pytest_step["env"] == {"REQUIRE_DB": "1"}  # read by db_available in conftest.py

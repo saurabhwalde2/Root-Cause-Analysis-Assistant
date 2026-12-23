@@ -4,6 +4,7 @@ The service behind the app is a recorder, so these tests need no database and sh
 what got through validation.
 """
 
+import asyncio
 import json
 import random
 import string
@@ -14,7 +15,7 @@ import pytest
 from fastapi.testclient import TestClient
 from tests.agent_fakes import make_settings
 
-from rca.api.main import create_app
+from rca.api.main import MAX_BODY_BYTES, create_app
 from rca.services.rca_service import NotFound
 
 RUN_ID = "00000000-0000-4000-8000-000000000001"
@@ -38,19 +39,33 @@ class _RecordingService:
         settings = make_settings(api_post_per_min=0)
         self.deps = SimpleNamespace(repo=self, settings=settings, gateway=None)
 
+    def session_user(self, token_hash: str) -> dict:
+        """Every token belongs to a lead, so requests get as far as validation."""
+        return {"username": "lead-1", "role": "lead"}
+
+    def password_hash(self, username: str) -> None:
+        """No account can sign in."""
+
+    def change_user(self, username: str, role: str | None, active: bool | None) -> bool:
+        """Record the name and refuse the change (409)."""
+        self.received.append(("change_user", username))
+        return False
+
     def requests_today(self, model: str) -> int:
         """No requests used."""
         return 0
 
-    def list_incidents(self, limit: int | None = None, offset: int = 0) -> list[dict]:
+    def list_incidents(
+        self, limit: int, offset: int, viewer: str | None, assigned_to: str | None
+    ) -> list[dict]:
         """No incidents."""
         return []
 
-    def count_incidents(self) -> int:
+    def count_incidents(self, viewer: str | None, assigned_to: str | None) -> int:
         """No incidents."""
         return 0
 
-    def create_incident(self, incident: dict) -> dict:
+    def create_incident(self, incident: dict, created_by: str) -> dict:
         """Record the incident as stored."""
         self.received.append(("create", incident))
         return incident
@@ -79,7 +94,10 @@ def api() -> tuple[TestClient, _RecordingService]:
     """A TestClient whose service only records what reached it."""
     service = _RecordingService()
     app = create_app(lambda: (service, lambda: None))
-    with TestClient(app, base_url="http://localhost", raise_server_exceptions=False) as client:
+    signed_in = {"Authorization": "Bearer t"}
+    with TestClient(
+        app, base_url="http://localhost", raise_server_exceptions=False, headers=signed_in
+    ) as client:
         yield client, service
 
 
@@ -133,6 +151,49 @@ def test_sql_meta_characters_in_free_text_are_accepted_as_plain_text(api) -> Non
     assert service.received[0][1]["title"] == hostile[:200]  # parameterised SQL stores it as is
 
 
+def test_a_body_of_unstated_size_is_read_only_up_to_the_limit(api) -> None:
+    client, service = api
+    chunk = b"x" * 16 * 1024
+    read = 0
+    sent: list[dict] = []
+
+    async def receive() -> dict:
+        """The next chunk of a 32 MB body, counted as it is read."""
+        nonlocal read
+        read += len(chunk)
+        return {"type": "http.request", "body": chunk, "more_body": read < 32 * 1024 * 1024}
+
+    async def send(message: dict) -> None:
+        """Keep the answer."""
+        sent.append(message)
+
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": "POST",
+        "scheme": "http",
+        "path": "/incidents",
+        "raw_path": b"/incidents",
+        "query_string": b"",
+        "headers": [(b"host", b"localhost"), (b"transfer-encoding", b"chunked")],
+    }
+    asyncio.run(client.app(scope, receive, send))
+    assert sent[0]["status"] == 413 and service.received == []
+    assert read <= MAX_BODY_BYTES + len(chunk)
+
+
+@pytest.mark.parametrize(("extra", "status"), [(0, 201), (1, 413)])
+def test_a_body_sent_in_pieces_may_be_as_large_as_the_limit(api, extra: int, status: int) -> None:
+    client, service = api
+    body = json.dumps(GOOD_INCIDENT).encode()
+    body += b" " * (MAX_BODY_BYTES + extra - len(body))
+    pieces = (body[start : start + 10_000] for start in range(0, len(body), 10_000))
+    headers = {"content-type": "application/json"}
+    assert client.post("/incidents", content=pieces, headers=headers).status_code == status
+    assert len(service.received) == (status == 201)  # the whole body reached the route
+
+
 def test_oversized_and_malformed_bodies(api) -> None:
     client, _ = api
     big = json.dumps({**GOOD_INCIDENT, "symptom": "x" * 70_000})
@@ -150,6 +211,21 @@ def test_malformed_run_ids_are_404(api, run_id) -> None:
     assert client.get(f"/runs/{run_id}").status_code == 404
 
 
+@pytest.mark.parametrize(
+    "name", ["ops%001", "%00", "ab", "a" * 41, "ops%201", "ops'--", "%C3%BCser"]
+)
+def test_malformed_usernames_in_the_address_are_422(api, name) -> None:
+    client, service = api
+    assert client.post(f"/users/{name}", json={"active": False}).status_code == 422
+    assert service.received == []
+
+
+def test_a_username_in_the_address_is_read_in_lower_case(api) -> None:
+    client, service = api
+    assert client.post("/users/OPS-1", json={"active": False}).status_code == 409
+    assert service.received == [("change_user", "ops-1")]
+
+
 def test_review_decisions_are_checked(api) -> None:
     client, service = api
     for body in (
@@ -158,10 +234,7 @@ def test_review_decisions_are_checked(api) -> None:
         {"decision": "corrected"},  # a correction must say what is right
         {"decision": "approved", "corrected_category": "DNS_FAILURE"},
         {"decision": "approved", "comments": "x" * 2001},
-        # The reviewer is a typed label, not a login: plain characters only, at most 60.
-        {"decision": "approved", "reviewer": "<b>admin</b>"},
-        {"decision": "approved", "reviewer": "x" * 61},
-        {"decision": "approved", "reviewer": ""},
+        {"decision": "approved", "reviewer": "ops-2"},  # the name comes from the session
     ):
         assert client.post(f"/runs/{RUN_ID}/review", json=body).status_code == 422
     assert service.received == []
@@ -186,7 +259,8 @@ def test_random_garbage_never_causes_a_500(api) -> None:
     client, _ = api
     rng = random.Random(7)
     alphabet = string.printable + "ü€‮\x00"
-    paths = ["/analyze", "/incidents", f"/runs/{RUN_ID}/review"]
+    paths = ["/analyze", "/incidents", f"/runs/{RUN_ID}/review", "/sign-in", "/register"]
+    paths += ["/users/ops-1", "/incidents/INC-5001/assign"]
     for _ in range(200):
         text = "".join(rng.choice(alphabet) for _ in range(rng.randint(0, 300)))
         body = rng.choice([text, json.dumps(text), json.dumps({"incident_id": text})])

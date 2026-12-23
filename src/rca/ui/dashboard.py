@@ -6,13 +6,14 @@ far the assistant's analysis got. Incident titles come from tickets, so they are
 tables, never as Markdown.
 """
 
+import math
 from collections.abc import Callable
 from datetime import UTC, datetime
 
 import streamlit as st
 
 from rca.ui.api_client import api, error_message
-from rca.ui.text import ZONE_LABEL, category_name, local_time, severity_name
+from rca.ui.text import ZONE_LABEL, category_name, confidence_level, local_time, severity_name
 
 # Diagnosis status, worked out from the latest analysis and its review.
 STATUS_LABELS = {
@@ -64,6 +65,8 @@ LEVEL_COLORS = {
 RESOLUTION_COLORS = {"resolved": "#0aac23", "in_progress": "#257de0", "unresolved": "#f47230"}
 BUCKETS = {"hour": "Hour", "day": "Day"}
 REFRESH_SECONDS = 10
+PAGE_SIZE = 500  # the most incidents one GET /dashboard returns
+PAGE_KEY = "dashboard_page"
 
 
 def render(open_incident: Callable[[str], None] | None = None) -> None:
@@ -93,13 +96,20 @@ def render(open_incident: Callable[[str], None] | None = None) -> None:
 
 def _figures(bucket: str, open_incident: Callable[[str], None] | None = None) -> None:
     """Fetch the dashboard and draw tiles, charts and tables, or an error."""
-    response = api("GET", "/dashboard", params={"bucket": bucket})
+    page = st.session_state.get(PAGE_KEY, 1)
+    params = {
+        "bucket": bucket,
+        "limit": PAGE_SIZE,
+        "offset": (page - 1) * PAGE_SIZE,
+        "newest_first": True,
+    }
+    response = api("GET", "/dashboard", params=params)
     if response is None or response.status_code != 200:
         st.error(error_message(response, "Could not load the dashboard."))
         return
     body = response.json()
     if not body["total"]:
-        st.info("There are no incidents yet. Add one on the left, under Investigate.")
+        st.info("There are no incidents for you yet. Add one on the left, under Investigate.")
         return
     _resolution_tiles(body)
     _level_tiles(body["by_level"])
@@ -119,7 +129,18 @@ def _figures(bucket: str, open_incident: Callable[[str], None] | None = None) ->
     with severity_tab:
         _by_severity(body["by_level"], body["by_severity"])
     with list_tab:
-        _incident_table(body["incidents"], open_incident)
+        _page_choice(body["total"])
+        _incident_table(body["incidents"], body["review_threshold"], open_incident)
+
+
+def _page_choice(total: int) -> None:
+    """Which page of the incident list to show, if there is more than one."""
+    pages = math.ceil(total / PAGE_SIZE)
+    if pages > 1:
+        st.selectbox(
+            f"Page (of {pages}, newest incidents first)", range(1, pages + 1), key=PAGE_KEY
+        )
+        st.caption("The choices below search this page only.")
 
 
 def _resolution_tiles(body: dict) -> None:
@@ -325,9 +346,11 @@ def picked_incident(rows: list[dict], selected: list[int]) -> str | None:
 
 
 def _incident_table(
-    incidents: list[dict], open_incident: Callable[[str], None] | None = None
+    incidents: list[dict],
+    review_threshold: float,
+    open_incident: Callable[[str], None] | None = None,
 ) -> None:
-    """Every incident with its severity and status; empty filters show all, a row opens it."""
+    """These incidents with severity and status; empty filters show all, a row opens it."""
     level_box, resolution_box, status_box = st.columns(3)
     levels = level_box.multiselect(
         "Severity",
@@ -353,6 +376,7 @@ def _incident_table(
             "Severity": severity_name(item["severity"]),
             "Fixed?": RESOLUTION_LABELS[item["resolution"]],
             "Assistant's report": STATUS_LABELS[item["status"]],
+            "Assigned to": item.get("assigned_to") or "",
             "Title": item["title"],
             "Reported on": local_time(item["reported_at"]),
             "Fixed on": local_time(item["resolved_at"]),
@@ -360,7 +384,9 @@ def _incident_table(
             if item["root_cause_category"]
             else "",
             "Where it started": item["origin_service"] or "",
-            "How sure": item["confidence"],
+            "How sure": confidence_level(item["confidence"], review_threshold)
+            if item["confidence"] is not None
+            else "",
             "Last analysed": local_time(item["last_run_at"]),
         }
         for item in incidents
@@ -378,9 +404,6 @@ def _incident_table(
         width="stretch",
         on_select="rerun",
         selection_mode="single-row",
-        column_config={
-            "How sure": st.column_config.NumberColumn(format="percent"),
-        },
     )
     picked = picked_incident(rows, table.selection.rows)
     if picked and open_incident:

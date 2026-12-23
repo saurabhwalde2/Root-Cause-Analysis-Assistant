@@ -40,7 +40,7 @@ def suggest(incident_id: str, status: str | None, comment: str) -> None:
         }
 
 
-def render(incident: dict, run: dict | None, user: str) -> None:
+def render(incident: dict, run: dict | None) -> None:
     """The status badge, any offer from a review note, the update form and the history."""
     incident_id = incident["incident_id"]
     response = api("GET", f"/incidents/{incident_id}/history")
@@ -58,14 +58,14 @@ def render(incident: dict, run: dict | None, user: str) -> None:
             INCIDENT_STATUS_LABELS[state["status"]], color=STATUS_COLOURS[state["status"]]
         )
         info_column.caption(label_safe(_last_change(state)))
-        _offer(incident, state, user)
+        _offer(incident, state)
         with st.expander("Update this"):
-            _form(incident, state, run, user)
+            _form(incident, state, run)
         if state["history"]:
             with st.expander(f"Past updates ({len(state['history'])})"):
                 _history(state["history"])
         if state["status"] == "resolved":
-            learned_view.offer(incident, run, state["history"], user)
+            learned_view.offer(incident, run, state["history"])
 
 
 def _last_change(state: dict) -> str:
@@ -79,7 +79,7 @@ def _last_change(state: dict) -> str:
     return f"Updated by {person(last['changed_by'])} on {local_time(last['changed_at'])}."
 
 
-def _offer(incident: dict, state: dict, user: str) -> None:
+def _offer(incident: dict, state: dict) -> None:
     """If the latest review note read as a status, offer that change as one click."""
     offer = st.session_state.get(SUGGESTION_KEY)
     if not offer or offer["incident_id"] != incident["incident_id"]:
@@ -96,7 +96,6 @@ def _offer(incident: dict, state: dict, user: str) -> None:
             "status": offer["status"],
             "version": state["version"],
             "comment": offer["comment"],
-            "changed_by": user,
         }
         _send(incident["incident_id"], body, offer["status"])
     if no.button("No, leave it"):
@@ -104,7 +103,7 @@ def _offer(incident: dict, state: dict, user: str) -> None:
         st.rerun()
 
 
-def _form(incident: dict, state: dict, run: dict | None, user: str) -> None:
+def _form(incident: dict, state: dict, run: dict | None) -> None:
     """Choose what is happening now (fixed asks how it was confirmed), then save."""
     incident_id = incident["incident_id"]
     current = state["status"]
@@ -155,7 +154,6 @@ def _form(incident: dict, state: dict, run: dict | None, user: str) -> None:
         "status": target,
         "version": state["version"],
         "comment": note.strip() or None,
-        "changed_by": user,
     }
     if check and check != OTHER_CHECK:
         body["verified_check"] = check

@@ -1,5 +1,7 @@
-"""The Gemini adapter turns SDK and network errors into rca.errors types (no network used)."""
+"""The Gemini adapter turns SDK and network errors into rca.errors types (no internet used)."""
 
+import socket
+import threading
 from types import SimpleNamespace
 
 import httpx
@@ -42,3 +44,23 @@ def call(client: GeminiClient) -> None:
 def test_sdk_and_network_errors_become_rca_errors(raised, expected) -> None:
     with pytest.raises(expected):
         call(client_raising(raised))
+
+
+@pytest.mark.parametrize(
+    ("server", "expected"),
+    [("closed", LLMServerError), ("hangs up", LLMServerError), ("silent", LLMTimeout)],
+)
+def test_real_connection_failures_become_rca_errors(server, expected, monkeypatch) -> None:
+    """The SDK chooses its HTTP library, so its real errors are tested, not ones made here."""
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+        port = listener.getsockname()[1]
+        monkeypatch.setenv("GOOGLE_GEMINI_BASE_URL", f"http://127.0.0.1:{port}")
+        if server == "closed":
+            listener.close()
+        elif server == "hangs up":
+            threading.Thread(target=lambda: listener.accept()[0].close(), daemon=True).start()
+        # Windows needs about 2 s to refuse a connection; a shorter limit would be a timeout.
+        client = GeminiClient(api_key="test-key", timeout_s=1 if server == "silent" else 10)
+        with pytest.raises(expected):
+            call(client)

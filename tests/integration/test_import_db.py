@@ -10,7 +10,7 @@ import pytest
 
 from rca.data_gen.seed import clear_tables
 from rca.db.catalog import check_catalog, save_catalog
-from rca.importing import cli
+from rca.importing import cli, load
 from rca.importing.load import (
     ImportRefused,
     documents_plan,
@@ -20,7 +20,7 @@ from rca.importing.load import (
     read_documents,
 )
 from rca.importing.mapping import ChangeExport, IncidentExport, LogExport, Mapping
-from rca.schemas.tools import ErrorSummaryArgs, TraceArgs
+from rca.schemas.tools import ErrorSummaryArgs, QueryLogsArgs
 from rca.taxonomy import CatalogError
 from rca.tools import log_tools
 
@@ -80,6 +80,30 @@ def write_logs(path: Path, count: int) -> Path:
     return path
 
 
+def write_tickets(path: Path, count: int) -> Path:
+    """`count` tickets, OPS-0 onwards."""
+    ticket = {"title": "Down", "text": "It is down", "sev": "SEV2", "ts": START.isoformat()}
+    path.write_text(json.dumps([{**ticket, "id": f"OPS-{n}"} for n in range(count)]), "utf-8")
+    return path
+
+
+def add_incident(conn: psycopg.Connection, incident_id: str, ref: str | None = None) -> None:
+    """Store an incident as the form does, or as an import does if `ref` is given."""
+    conn.execute(
+        "INSERT INTO app.incidents (incident_id, title, reported_at, severity, symptom, "
+        "external_ref) VALUES (%s, 'Down', %s, 'SEV3', 'It is down', %s)",
+        (incident_id, START, ref),
+    )
+
+
+def imported_numbers(conn: psycopg.Connection) -> list[str]:
+    """The incident IDs given to imported tickets."""
+    rows = conn.execute(
+        "SELECT incident_id FROM app.incidents WHERE external_ref IS NOT NULL ORDER BY 1"
+    )
+    return [incident_id for (incident_id,) in rows]
+
+
 def count(conn: psycopg.Connection) -> int:
     """How many log lines are stored."""
     return conn.execute("SELECT count(*) FROM app.log_events").fetchone()[0]
@@ -96,11 +120,13 @@ def test_logs_load_once_and_the_log_tools_read_them(owner, tmp_path: Path) -> No
     grown = import_logs(owner, write_logs(path, 7), MAPPING, SECRET)  # a longer export of the same
     assert (grown.loaded, grown.known, count(owner)) == (2, 5, before + 7)
 
-    trace_id, message = owner.execute(
-        "SELECT correlation_id, message FROM app.log_events WHERE ts = %s", (START,)
+    service, trace_id, message = owner.execute(
+        "SELECT service_id, correlation_id, message FROM app.log_events WHERE ts = %s", (START,)
     ).fetchone()
     assert "customer.one" not in message
-    assert len(log_tools.get_trace(TraceArgs(correlation_id=trace_id), owner)) == 7
+    window = QueryLogsArgs(service=service, start=START, end=START + timedelta(hours=1))
+    lines = log_tools.query_logs(window, owner)
+    assert [line.correlation_id for line in lines] == [trace_id] * 7
     assert owner.execute(
         "SELECT rows_read, rows_loaded, rows_known FROM app.imports ORDER BY import_id DESC LIMIT 1"
     ).fetchone() == (7, 2, 5)
@@ -124,23 +150,44 @@ def test_changes_and_tickets_load_once(owner, tmp_path: Path) -> None:
     assert (first.loaded, first.known) == (1, 1)
     assert import_changes(owner, path, MAPPING, SECRET).loaded == 0
 
-    highest = owner.execute(
-        "SELECT max(substr(incident_id, 5)::int) FROM app.incidents"
-    ).fetchone()[0]
-    tickets = [
-        {"id": f"OPS-{n}", "title": "Down", "text": "It is down", "sev": "SEV2", "ts": row["ts"]}
-        for n in range(2)
-    ]
-    path.write_text(json.dumps(tickets), encoding="utf-8")
+    write_tickets(path, 2)
     assert import_incidents(owner, path, MAPPING, SECRET).loaded == 2
     assert import_incidents(owner, path, MAPPING, SECRET).known == 2
     assert owner.execute(
         "SELECT incident_id, external_ref, status FROM app.incidents "
         "WHERE external_ref IS NOT NULL ORDER BY 1"
     ).fetchall() == [
-        (f"INC-{highest + 1}", "my-system:OPS-0", "open"),
-        (f"INC-{highest + 2}", "my-system:OPS-1", "open"),
+        ("INC-1001", "my-system:OPS-0", "open"),
+        ("INC-1002", "my-system:OPS-1", "open"),
     ]
+
+
+def test_a_high_typed_number_does_not_stop_imports(owner, tmp_path: Path) -> None:
+    add_incident(owner, "INC-999999")
+    add_incident(owner, "INC-1002")
+    path = write_tickets(tmp_path / "tickets.json", 2)
+    assert import_incidents(owner, path, MAPPING, SECRET).loaded == 2
+    assert import_incidents(owner, path, MAPPING, SECRET).known == 2
+    grown = import_incidents(owner, write_tickets(path, 3), MAPPING, SECRET)
+    assert (grown.loaded, grown.known) == (1, 2)
+    assert imported_numbers(owner) == ["INC-1001", "INC-1003", "INC-1004"]
+
+
+def test_numbers_start_again_after_an_import_reached_the_last_one(owner, tmp_path: Path) -> None:
+    add_incident(owner, "INC-999998", "my-system:OLD-1")  # as an earlier import stored it
+    path = write_tickets(tmp_path / "tickets.json", 2)
+    assert import_incidents(owner, path, MAPPING, SECRET).loaded == 2
+    assert imported_numbers(owner) == ["INC-1001", "INC-999998", "INC-999999"]
+
+
+def test_an_import_with_no_number_left_says_so(
+    owner, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(load, "LAST_NUMBER", 1002)
+    path = write_tickets(tmp_path / "tickets.json", 3)
+    with pytest.raises(ImportRefused, match="no free INC- number"), owner.transaction():
+        import_incidents(owner, path, MAPPING, SECRET)
+    assert imported_numbers(owner) == []
 
 
 def test_the_demo_loader_will_not_wipe_imported_data(owner, tmp_path: Path) -> None:

@@ -17,7 +17,6 @@ FINISHED_LABELS = {
     "awaiting_review": "Analysis finished: a person needs to check the report",
     "failed": "The analysis could not finish",
 }
-DASHBOARD_PAGE = 500  # the most rows one GET /dashboard returns
 
 
 def header(incident: dict) -> None:
@@ -63,22 +62,10 @@ def open_saved(incident_id: str) -> dict | None:
 
 def _latest_run(incident_id: str) -> tuple[bool, dict | None]:
     """Whether the API could answer, and the incident's latest run if it has one."""
-    offset = 0
-    while True:
-        response = api("GET", "/dashboard", params={"offset": offset})
-        if response is None or response.status_code != 200:
-            return False, None
-        body = response.json()
-        row = next((r for r in body["incidents"] if r["incident_id"] == incident_id), None)
-        offset += DASHBOARD_PAGE
-        if row or offset >= body["total"]:
-            break
-    if not row or not row["run_id"]:
-        return True, None
-    response = api("GET", f"/runs/{row['run_id']}")
+    response = api("GET", f"/incidents/{incident_id}/latest-run")
     if response is None or response.status_code != 200:
         return False, None
-    return True, response.json()
+    return True, response.json()["run"]
 
 
 def analyze_button(incident_id: str, again: bool = False) -> dict | None:

@@ -16,13 +16,13 @@ When an incident is reported, an on-call engineer usually spends the first half 
 
 For each incident it:
 
-1. **Reads the logs** around the reported time (30 minutes before to 10 minutes after, and further back if errors were already under way) and groups the warnings and errors by service and error code.
-2. **Finds the origin.** It follows each failing request through its trace to the first span that failed, so a database problem is not blamed on the gateway that reported it.
-3. **Checks for recent changes** (deploys, config changes, key rotations) on the suspected services, and whether the failure spread up a chain of services.
-4. **Searches the knowledge base** (known issues, postmortems, runbooks) with a hybrid of vector and keyword search.
-5. **Writes a report** with a Gemini model: the cause category, the origin service, the reasoning, the evidence IDs it relies on, a confidence score, and fix steps that say what to do, where, how, and how to check it worked.
-6. **Checks the report.** Every citation must be something the run actually retrieved, and unsupported claims lower the confidence.
-7. **Asks a person** when it is not sure: low confidence, unknown cause, SEV1 incident, failed or skipped checks, a starting service the logs do not point to, or signs of a second possible cause.
+1. Reads the logs around the reported time (30 minutes before to 10 minutes after, and further back if errors were already under way) and groups the warnings and errors by service and error code.
+2. Finds the origin. It follows each failing request through its trace to the first span that failed, so a database problem is not blamed on the gateway that reported it.
+3. Checks for recent changes (deploys, config changes, key rotations) on the suspected services, and whether the failure spread up a chain of services.
+4. Searches the knowledge base (known issues, postmortems, runbooks) with a hybrid of vector and keyword search.
+5. Writes a report with a Gemini model: the cause category, the origin service, the reasoning, the evidence IDs it relies on, a confidence score, and fix steps that say what to do, where, how, and how to check it worked.
+6. Checks the report. Every citation must be something the run retrieved, and unsupported claims lower the confidence.
+7. Asks a person when it is not sure: low confidence, unknown cause, SEV1 incident, failed or skipped checks, a starting service the logs do not point to, or signs of a second possible cause.
 
 If the model is unavailable, over budget or out of time, every step has a deterministic fallback, so a run always ends with a report.
 
@@ -30,28 +30,28 @@ If the model is unavailable, over budget or out of time, every step has a determ
 
 ### Input
 
-An incident, either one of the 40 seeded incidents or one you add in the UI or the API:
+An incident, either one of the seeded incidents or one you add in the UI or the API (the example is from the 15-day demo data):
 
 | Field | Example | Rules |
 |---|---|---|
 | `incident_id` | `INC-2004` | `INC-` followed by 4 to 6 digits |
-| `title` | `Checkout failing for some users` | 3 to 200 characters |
-| `symptom` | `Card payments time out at checkout since ~10:40 UTC` | 3 to 2,000 characters |
-| `severity` | `SEV2` | `SEV1` to `SEV4` |
-| `reported_at` | `2026-11-02T10:48:00Z` | the time the logs are read around |
-| `affected_services` | `["api-gateway", "payment-service"]` | optional, up to 10 known service IDs |
+| `title` | `MFA prompts not arriving` | 3 to 200 characters |
+| `symptom` | `Every sign-in stops at the MFA step since about 09:12 UTC` | 3 to 2,000 characters |
+| `severity` | `SEV1` | `SEV1` to `SEV4` |
+| `reported_at` | `2026-11-08T09:20:00Z` | the time the logs are read around |
+| `affected_services` | `["vpn-gateway"]` | optional, up to 10 known service IDs |
 
 The assistant also reads, but you do not type in:
 
-- **Logs** in `app.log_events`: about 154,000 synthetic lines over 72 hours from 10 services, with trace IDs, error codes and latency.
-- **Changes** in `app.change_events`: deploys, config changes, feature flags, key rotations and migrations.
-- **Knowledge base** in `kb.*`: 52 Markdown documents (known issues, postmortems, runbooks), split into chunks and embedded.
+- Logs in `app.log_events`: about 284,000 synthetic lines over 110 hours, with trace IDs, error codes and latency. The 15-day demo data has about 936,000.
+- Changes in `app.change_events`: deploys, config changes, feature flags, key rotations and migrations.
+- Knowledge base in `kb.*`: 61 Markdown documents (known issues, postmortems, runbooks), split into chunks and embedded.
 
 Personal data in logs and ticket text (emails, card numbers, IPs, phone numbers, tokens) is replaced with keyed-hash placeholders such as `<EMAIL_3fa2c1>` before it is stored, and again before anything is sent to the model.
 
 ### Output
 
-A run ends in one of three states: `completed`, `awaiting_review` or `failed`. A finished run carries a report like this (an illustrative example, shortened; the fix step is the first step of known issue KI-008):
+A run ends in one of three states: `completed`, `awaiting_review` or `failed`. A finished run carries a report like this (an illustrative example from the online-shop dataset, shortened; the fix step is the first step of known issue KI-008):
 
 ```json
 {
@@ -113,14 +113,14 @@ flowchart TB
 In plain steps:
 
 1. You pick an incident and press **Analyze**. The API creates a run and answers at once with its ID; the run continues on a background thread. The UI asks for its state about once a second.
-2. **Intake** checks the ticket and sets the log window around `reported_at`.
-3. **Log analysis** asks the database for error clusters and latency changes in the window. If the budget allows, the model reads a masked digest and may ask for up to three more log queries.
-4. **Error correlation** is plain Python. For each failing request it finds the earliest failing span, allowing 50 ms of clock skew. The most common first failure is the origin. If the origin is an external provider that writes no logs, the blame moves to it through the callers' messages.
-5. **Specialists** run only when their trigger fires: the cascade analyser when the failure moved up a dependency chain, the change analyser when something changed on a suspected service in the 30 minutes before the first error.
-6. **Knowledge search** builds its query in code from error codes, the origin service and the ticket title, and decides whether the best match is relevant. If nothing is, it expands the query once.
-7. **Solution** sends the evidence to the model and gets back a structured report. Fix steps from a document's Resolution section are kept with their where, how and check text.
-8. **Verifier** removes citations the run never retrieved and asks the model whether the claims, and any fix steps without a document source, are supported. It may ask for one rewrite.
-9. **Review or finish.** If a person must look, the run pauses (`awaiting_review`) until someone approves, corrects or rejects it. Otherwise it completes. You can still review a completed run.
+2. Intake checks the ticket and sets the log window around `reported_at`.
+3. Log analysis asks the database for error clusters and latency changes in the window. If the budget allows, the model reads a masked digest and may ask for up to three more log queries.
+4. Error correlation is plain Python. For each failing request it finds the earliest failing span, allowing 50 ms of clock skew. The most common first failure is the origin. If the origin is an external provider that writes no logs, the blame moves to it through the callers' messages.
+5. Specialists run only when their trigger fires: the cascade analyser when the failure moved up a dependency chain, the change analyser when something changed on a suspected service in the 30 minutes before the first error.
+6. Knowledge search builds its query in code from error codes, the origin service and the ticket title, and decides whether the best match is relevant. If nothing is, it expands the query once.
+7. Solution sends the evidence to the model and gets back a structured report. Fix steps from a document's Resolution section are kept with their where, how and check text.
+8. Verifier removes citations the run never retrieved and asks the model whether the claims, and any fix steps without a document source, are supported. It may ask for one rewrite.
+9. Review or finish: if a person must look, the run pauses (`awaiting_review`) until someone approves, corrects or rejects it. Otherwise it completes. You can still review a completed run.
 
 ## 4. High-level design
 
@@ -165,11 +165,11 @@ All four app containers use one image built from [docker/app.Dockerfile](docker/
 
 ### Main design choices
 
-- **The graph is fixed; the model fills in steps.** The model never chooses what to do next. Clustering is SQL, correlation and change matching are Python, and the search query is built in code. The model summarises logs, writes the report and checks claims.
-- **Every run is bounded:** at most 5 model calls (2 kept for the solution and the verifier), 18,000 tokens, 8,000 input tokens per prompt, 2 searches, 1 rewrite, 3 tool calls per agent turn, 25 graph steps and 180 seconds. When a step cannot afford the model, it uses its deterministic path.
-- **Confidence is capped by evidence,** not taken from the model: no relevant document, an error code no document mentions, an unclear failure pattern, or claims the verifier could not support all lower the ceiling.
-- **Read-only, typed tools.** The model can only call allow-listed tools with validated arguments, which map to fixed, parameterised SQL. It never writes SQL.
-- **Untrusted text stays untrusted.** Logs, tickets and documents are wrapped in `<untrusted_*>` tags for the model, lines that look like instructions are hidden from it, and the UI shows them as plain text, never as Markdown or HTML.
+- The graph is fixed; the model fills in steps. The model never chooses what to do next. Clustering is SQL, correlation and change matching are Python, and the search query is built in code. The model summarises logs, writes the report and checks claims.
+- Every run is bounded: at most 5 model calls (2 kept for the solution and the verifier), 18,000 tokens, 8,000 input tokens per prompt, 2 searches, 1 rewrite, 3 tool calls per agent turn, 25 graph steps and 180 seconds. When a step cannot afford the model, it uses its deterministic path.
+- Evidence caps the confidence, whatever the model says: no relevant document, an error code no document mentions, an unclear failure pattern, or claims the verifier could not support all lower the ceiling.
+- Tools are read-only and typed. The model can only call allow-listed tools with validated arguments, which map to fixed, parameterised SQL. It never writes SQL.
+- Logs, tickets and documents are treated as untrusted. They are wrapped in `<untrusted_*>` tags for the model, lines that look like instructions are hidden from it, and the UI shows them as plain text, never as Markdown or HTML.
 
 ## 5. Low-level design
 
@@ -195,8 +195,8 @@ Agents never call each other. They read from and write to one shared state objec
 | Agent | Writes | Tools it may call | Model calls |
 |---|---|---|---|
 | `log_analysis` | `log_findings` | `get_error_summary`, `query_logs` | 0 to 2 |
-| `error_correlation` | `correlation` | `get_failing_spans`, `get_trace`, `get_service_graph` | 0 |
-| `cascade_analyzer` | `cascade` | `get_failing_spans`, `get_service_graph`, `get_trace` | 0 |
+| `error_correlation` | `correlation` | `get_failing_spans`, `get_service_graph`, `get_deploy_events` | 0 |
+| `cascade_analyzer` | `cascade` | `get_failing_spans`, `get_service_graph` | 0 |
 | `change_analyzer` | `change` | `get_deploy_events` | 0 |
 | `knowledge_search` (and `expand_search`) | `knowledge` | `search_kb`, `get_kb_doc` | 0 (1 to rewrite the query) |
 | `solution` | `report` | none | 1 (+1 on a rewrite) |
@@ -222,7 +222,7 @@ Every request, including failures and cache hits, is recorded in `app.llm_calls`
 
 ### How RAG works (knowledge search)
 
-RAG (retrieval-augmented generation) means: before the model writes anything, the system looks up passages in the knowledge base that match the incident and puts them in the prompt. The model then writes its report from those passages and may cite only them. In this project the knowledge base is 52 Markdown documents: 14 known issues, 20 postmortems, 12 runbooks and 6 other documents (on-call handbook, service ownership, severity definitions and the like).
+RAG (retrieval-augmented generation) means: before the model writes anything, the system looks up passages in the knowledge base that match the incident and puts them in the prompt. The model then writes its report from those passages and may cite only them. In this project the knowledge base is 61 Markdown documents: 28 known issues, 15 postmortems, 11 runbooks and 7 other documents (on-call handbook, service ownership, severity definitions and the like).
 
 RAG has two halves. **Indexing** happens once, when the dataset is loaded. **Retrieval and generation** happen in every run.
 
@@ -273,13 +273,13 @@ PAY-5041 "The payment provider did not respond" after about five seconds; ...
 
 The seed job (`rca-seed`, which calls `rag/ingest.py`) does this for every file:
 
-1. **Parse.** Read the front-matter and split the body at each `##` heading (Symptoms, Root cause, Resolution, Verification and so on).
-2. **Chunk.** One chunk per section. A section longer than `CHUNK_MAX_CHARS` (1,200 characters, header included) is cut into overlapping windows of up to that size, with `CHUNK_OVERLAP` (150) characters shared between neighbours and cuts made at a space, never mid-word. Chunks are numbered in document order: `KI-008#c1`, `KI-008#c2`, and so on. These numbers are the IDs the report cites (`kb:KI-008#c1`).
-3. **Add a header.** Every chunk starts with one line naming its document, so both the vector and the keyword index know where it came from:
+1. Parse. Read the front-matter and split the body at each `##` heading (Symptoms, Root cause, Resolution, Verification and so on).
+2. Chunk. One chunk per section. A section longer than `CHUNK_MAX_CHARS` (1,200 characters, header included) is cut into overlapping windows of up to that size, with `CHUNK_OVERLAP` (150) characters shared between neighbours and cuts made at a space, never mid-word. Chunks are numbered in document order: `KI-008#c1`, `KI-008#c2`, and so on. These numbers are the IDs the report cites (`kb:KI-008#c1`).
+3. Add a header. Every chunk starts with one line naming its document, so both the vector and the keyword index know where it came from:
    `[known_issue KI-008 | payment-service, ext-payment-provider | PAY-5041] Payment provider slow responses cause checkout timeouts`
-4. **Mask.** Personal data in the text is replaced with placeholders, as for logs.
-5. **Embed.** FastEmbed turns each chunk into 384 numbers with `BAAI/bge-small-en-v1.5`, on the CPU. Nothing leaves the machine.
-6. **Store.** The document row goes into `kb.documents` (type, title, services, error codes, category, content hash) and the chunks into `kb.chunks`. Each chunk row has its `embedding` (with an HNSW index for fast cosine search) and a `tsv` column that PostgreSQL fills in itself for full-text search (with a GIN index).
+4. Mask. Personal data in the text is replaced with placeholders, as for logs.
+5. Embed. FastEmbed turns each chunk into 384 numbers with `BAAI/bge-small-en-v1.5`, on the CPU. Nothing leaves the machine.
+6. Store. The document row goes into `kb.documents` (type, title, services, error codes, category, content hash) and the chunks into `kb.chunks`. Each chunk row has its `embedding` (with an HNSW index for fast cosine search) and a `tsv` column that PostgreSQL fills in itself for full-text search (with a GIN index).
 
 Indexing can be repeated safely. A document whose SHA-256 hash has not changed is skipped, a changed document has its chunks replaced, and a document deleted from disk is removed from the database.
 
@@ -290,7 +290,7 @@ Indexing can be repeated safely. A document whose SHA-256 hash has not changed i
 1. The **origin's error code** first. For an origin that writes no logs of its own (the external payment provider), this is the code its callers use to blame it, such as `PAY-5041`.
 2. The other **error codes** in the failure timeline and in the log clusters, up to 6 in total.
 3. The **origin service** name and a sample of its **error message** (with instruction-like lines removed). When the origin has no message of its own (none was found, or it is an outside service with no logs), up to two **plain-language warnings** without an error code from the services that failed take its place, such as "Inspection engine CPU at 97 %". Edge services are skipped, because their code-less lines are client retry notes.
-4. **What the suspected change changed** ("after config; config tls_inspection: off -> on"), if the change analyser found a change on the origin or on a service that itself failed.
+4. What the suspected change changed ("after config; config tls_inspection: off -> on"), if the change analyser found a change on the origin or on a service that itself failed.
 5. The **ticket title**.
 
 The text is capped at 500 characters. The error codes are also passed separately, for the exact-match boost.
@@ -337,13 +337,13 @@ Before sending, the gateway masks the prompt again and hides any line that looks
 
 #### 7. Grounding checks after generation
 
-RAG only helps if the answer really comes from what was retrieved, so the code checks:
+The code checks that the answer comes from what was retrieved:
 
-- **Citations.** The verifier removes any `kb:`, `log:` or `chg:` ID that this run did not retrieve and show to the model.
-- **Category.** A named cause must be backed by a retrieved, relevant document with that category, and the origin's error code must appear in the knowledge base. Otherwise the category is demoted to UNKNOWN and kept only as an alternative.
-- **Confidence caps.** The final confidence is the lowest of the model's own value and every cap that applies: 0.5 when no document passed the relevance gate, 0.5 when the origin's error code is in no document, 0.6 when the failure pattern is unclear, and 0.4 when claims stay unsupported after a rewrite.
-- **Fix steps of the model's own.** A step with no document source is sent to the same grounding check as the summary, also when the cause is UNKNOWN. A step the evidence does not back is kept but marked *Not backed by the evidence* and the report goes to review; it does not lower the confidence, since the cause may still be right. A step taken from a shown document is grounded by that document and is never flagged.
-- **Without the model,** the deterministic report takes its category from the same best document and its fix steps from the same Resolution, so the no-model baseline uses exactly the same retrieval. With no log lines at all, it gives four standard first checks instead (logs being sent, the reported time, health dashboards, recent changes) and names no cause.
+- Citations: the verifier removes any `kb:`, `log:` or `chg:` ID that this run did not retrieve and show to the model.
+- Category: a named cause must be backed by a retrieved, relevant document with that category, and the origin's error code must appear in the knowledge base. Otherwise the category is demoted to UNKNOWN and kept only as an alternative.
+- Confidence caps: the final confidence is the lowest of the model's own value and every cap that applies: 0.5 when no document passed the relevance gate, 0.5 when the origin's error code is in no document, 0.6 when the failure pattern is unclear, and 0.4 when claims stay unsupported after a rewrite.
+- Fix steps of the model's own. A step with no document source is sent to the same grounding check as the summary, also when the cause is UNKNOWN. A step the evidence does not back is kept but marked *Not backed by the evidence* and the report goes to review; it does not lower the confidence, since the cause may still be right. A step taken from a shown document is grounded by that document and is never flagged.
+- Without the model, the deterministic report takes its category from the same best document and its fix steps from the same Resolution, so the no-model baseline uses exactly the same retrieval. With no log lines at all, it gives four standard first checks instead (logs being sent, the reported time, health dashboards, recent changes) and names no cause.
 
 #### Where it lives, and how well it works
 
@@ -420,20 +420,31 @@ sequenceDiagram
 
 | Method | Path | Body | Returns |
 |---|---|---|---|
-| GET | `/health` | | `{"status": "ok", "db": true, "llm": true}`; `status` is `degraded` with HTTP 503 when the database is down, and `llm` is false when no gateway is configured |
-| GET | `/incidents` | | every incident, oldest first |
-| GET | `/dashboard` | `?bucket=day` or `hour` | incident counts by status and by severity level (critical, high, medium, low), each split into resolved, in progress and unresolved; a reported/resolved/open trend per day or hour; one row per incident. Each incident counts once, by its latest `demo` run |
+| GET | `/health` | | `{"status": "ok", "db": true, "llm": true}`; `status` is `degraded` with HTTP 503 when the database is down or another API has taken it over, and `llm` is false when no gateway is configured |
+| POST | `/register` | `{"username", "password"}` | a new member account; 409 if the name is taken |
+| POST | `/sign-in` | `{"username", "password"}` | `{"token", "expires_in_s"}`. Send the token as `Authorization: Bearer <token>` with every request below; without it they answer 401 |
+| POST | `/sign-out` | | 204; the token stops working |
+| GET | `/me` | | your username, your role and the incidents newly assigned to you |
+| POST | `/me/password` | `{"current_password", "new_password"}` | 204, and your other sign-ins end; 403 if the current password is wrong |
+| GET | `/users` | | every account (leads only) |
+| POST | `/users/{username}` | `{"role"}` and/or `{"active"}` | the changed account (leads only); 409 if no active lead would be left |
+| POST | `/incidents/{id}/assign` | `{"assigned_to": "<username>"}` or null | the incident (leads only) |
+| POST | `/incidents/{id}/seen` | | 204; an incident assigned to you is no longer listed as new |
+| GET | `/incidents` | `?limit=` (at most 500), `?offset=` and `?assigned_to_me=true` | a page of incidents, oldest first; the `X-Total-Count` header holds how many there are |
+| GET | `/incidents/{id}` | | one incident; 404 for an unknown one |
+| GET | `/dashboard` | `?bucket=day` or `hour`, `?limit=`, `?offset=`, `?newest_first=true` | incident counts by status and by severity level (critical, high, medium, low), each split into resolved, in progress and unresolved; a reported/resolved/open trend per day or hour; one row per incident. Each incident counts once, by its latest `demo` run |
+| GET | `/incidents/{id}/latest-run` | | `{"run": ...}`: the incident's latest run, as `/runs/{run_id}` returns it, or null if it was never analysed |
 | POST | `/incidents` | an incident (section 2) | the stored, masked incident; 409 if the ID exists; 422 if masking makes the text too long, or if `reported_at` is before 2000 or more than a day ahead |
 | POST | `/analyze` | `{"incident_id": "INC-2004"}` | 202 `{"run_id", "status": "running"}`; the run already in progress for that incident, if there is one |
 | GET | `/runs/{run_id}` | | the run: status, steps, report, references, reviews, review reasons, and the confidence below which a report goes to review (`review_threshold`) |
 | GET | `/runs/{run_id}/evidence` | | the log lines the report cites, and the lines hidden from the model (`quarantined: true`) |
-| POST | `/runs/{run_id}/review` | `{"decision": "approved" \| "corrected" \| "rejected", "corrected_category", "corrected_origin", "comments", "step_verdicts", "reviews_seen"}` | the updated run; comments are masked, and a repeated click is stored once. `reviews_seen` (optional) is how many reviews the page showed: 409 if there are others by now. `step_verdicts` optionally marks fix steps `good`, `wrong` or `not_tried`, with a note |
+| POST | `/runs/{run_id}/review` | `{"decision": "approved" \| "corrected" \| "rejected", "corrected_category", "corrected_origin", "comments", "step_verdicts", "reviews_seen"}` | the updated run; comments are masked, and a repeated click is stored once. `reviews_seen` (optional) is how many reviews the page showed; the API answers 409 if there are more by now. `step_verdicts` optionally marks fix steps `good`, `wrong` or `not_tried`, with a note |
 | POST | `/incidents/{id}/kb-drafts` | title, symptoms, cause, fix, and optional verification, category, origin, error codes | a learned-fix draft from an incident marked fixed; 409 if the incident is not fixed or already has one waiting |
-| GET | `/kb-drafts` | `?status=` | learned-fix drafts, newest first |
+| GET | `/kb-drafts` | `?status=`, `?incident_id=`, `?limit=` (at most 100), `?offset=` | a page of learned-fix drafts, newest first; `X-Total-Count` has the full count |
 | POST | `/kb-drafts/{id}/decision` | `{"decision": "approve" \| "reject"}` | the decided draft; 409 if it was already decided |
 | GET | `/quota` | | model requests used and left today, and when the quota resets |
 
-Bodies over 64 KB get 413; invalid bodies get 422 without echoing the input. Requests must name the API as `127.0.0.1`, `localhost` or `api` (the Compose service name); any other `Host` gets 400. A correction must name the right category or origin. Interactive docs are at `http://127.0.0.1:8000/docs` while the API runs.
+Bodies over 64 KB get 413; invalid bodies get 422 without echoing the input. Requests must name the API as `127.0.0.1`, `localhost` or `api` (the Compose service name); any other `Host` gets 400. A correction must name the right category or origin.
 
 ## 6. Tech stack
 
@@ -463,9 +474,9 @@ Bodies over 64 KB get 413; invalid bodies get 422 without echoing the input. Req
 
 ### Steps
 
-1. **Get the code** and open PowerShell in the project folder.
+1. Get the code and open PowerShell in the project folder.
 
-2. **Create your `.env`** from the example and fill it in:
+2. Create your `.env` from the example and fill it in:
 
    ```powershell
    Copy-Item .env.example .env
@@ -473,7 +484,7 @@ Bodies over 64 KB get 413; invalid bodies get 422 without echoing the input. Req
 
    Set `GEMINI_API_KEY`, the four database passwords and `PSEUDONYM_SECRET` (any long random strings), and the model IDs and rate limits from AI Studio. The app refuses the example values (`change-me-...`). `.env` is git-ignored; never commit it. Set the passwords before the first start: a database that already exists keeps its old ones. Every variable is explained in [section 11](#11-environment-variables).
 
-3. **Install the Python dependencies** (needed for host-side tests and tools only):
+3. Install the Python dependencies (needed for host-side tests and tools only):
 
    ```powershell
    uv sync
@@ -485,7 +496,7 @@ Bodies over 64 KB get 413; invalid bodies get 422 without echoing the input. Req
    git config core.hooksPath .githooks
    ```
 
-4. **Start the database:**
+4. Start the database:
 
    ```powershell
    docker compose up -d db
@@ -493,7 +504,7 @@ Bodies over 64 KB get 413; invalid bodies get 422 without echoing the input. Req
 
    On first start it creates the roles, schemas and grants from `db/init/`.
 
-5. **Load the dataset** (generates about 154,000 log lines, 40 incidents and 52 documents, masks them and embeds the knowledge base; a few minutes):
+5. Load the dataset (generates about 284,000 log lines, 52 incidents and 61 documents, masks them and embeds the knowledge base; a few minutes):
 
    ```powershell
    docker compose --profile seed run --rm seed
@@ -501,13 +512,13 @@ Bodies over 64 KB get 413; invalid bodies get 422 without echoing the input. Req
 
    Re-running the seed job replaces the incidents and logs and **clears all saved runs, reviews and evaluation results**. Run it on an existing database only when you mean to.
 
-6. **Start the API and UI:**
+6. Start the API and UI:
 
    ```powershell
    docker compose up -d api ui
    ```
 
-7. **Check it is up:**
+7. Check it is up:
 
    ```powershell
    Invoke-RestMethod http://127.0.0.1:8000/health
@@ -527,19 +538,43 @@ Bodies over 64 KB get 413; invalid bodies get 422 without echoing the input. Req
 6. **Supporting evidence**: the cited log lines (with where each service first failed), documents and changes.
 7. **Check the report**: say it looks right, is partly wrong (choose the right cause or starting service) or is not useful, with an optional comment.
 
-**Incident status.** Under each ticket, in the **Is it fixed?** box, engineers set the incident **Not fixed yet**, **Being worked on** or **Fixed** (stored as open, in progress and resolved) (resolving asks which check showed recovery; a SEV1 also needs a comment). Every change is kept with who, when and why. A review comment that says "resolved" or "not resolved yet" only offers the matching change; nothing changes without a click.
+**Incident status.** Under each ticket, in the **Is it fixed?** box, engineers set the incident **Not fixed yet**, **Being worked on** or **Fixed** (stored as open, in progress and resolved). Resolving asks which check showed recovery, and a SEV1 also needs a comment. Every change is kept with who, when and why. A review comment that says "resolved" or "not resolved yet" only offers the matching change; nothing changes without a click.
 
-**Dashboard** (in the menu) counts the incidents as fixed, being worked on and not fixed yet by the incident status engineers set, with a row underneath for the diagnosis (not analysed, analysing, awaiting review, diagnosis settled, rejected, failed) and a breakdown by severity level (Critical = SEV1, High = SEV2, Medium = SEV3, Low = SEV4). It shows a stacked bar chart of resolved, in progress and unresolved incidents per level, a line chart of incidents reported, resolved and still open per day or hour (India time), a line chart of incidents reported per level, a table of the figures behind the charts, and an incident list filterable by level, resolution and status. "Auto-refresh" is on by default and reloads the figures every 10 seconds; a status change made on this page shows at once. The assistant never applies fixes, so only the engineer's status says an incident is resolved; an approved diagnosis does not. Evaluation and test runs are not counted in the diagnosis row.
+**Dashboard** (in the menu) counts the incidents as fixed, being worked on and not fixed yet by the incident status engineers set, with a row underneath for the diagnosis (not analysed, analysing, awaiting review, diagnosis settled, rejected, failed) and a breakdown by severity level (Critical = SEV1, High = SEV2, Medium = SEV3, Low = SEV4). It shows a stacked bar chart of resolved, in progress and unresolved incidents per level, a line chart of incidents reported, resolved and still open per day or hour (India time, unless `DISPLAY_TIMEZONE` is changed), a line chart of incidents reported per level, a table of the figures behind the charts, and an incident list filterable by level, resolution and status. "Auto-refresh" is on by default and reloads the figures every 10 seconds; a change made in the app is in the next reload, and one made by an import can take 10 seconds longer. The assistant never applies fixes, so only the engineer's status says an incident is resolved; an approved diagnosis does not. Evaluation and test runs are not counted in the diagnosis row.
 
 Good first incidents in the 15-day demo data: `INC-2004` (a rotated key breaks MFA, and the failure spreads to sign-in and the VPN) and `INC-2655` (a fault no document describes: the assistant says UNKNOWN and asks for review). A dataset of another size gives these numbers to different problems.
+
+### Accounts and roles
+
+Everyone registers their own account on the sign-in page. A new account is a member.
+
+| | Member | Lead |
+|---|---|---|
+| Incidents they see | those they added or are assigned | all |
+| Analyze, review, update the status, save a known problem | on those incidents | on all |
+| Assign an incident to someone | no | yes |
+| Approve a learned fix, manage accounts (Team page) | no | yes |
+
+The first lead is made from the command line, after that person has registered. Leads can then make others on the Team page:
+
+```powershell
+docker compose --profile seed run --rm seed rca-user make-lead <username>
+```
+
+Generated and imported incidents belong to nobody, so only leads see them until they assign them. A sign-in lasts 12 hours. Everyone can change their own password under **Change password** in the sidebar. For a forgotten password, run the same command with `reset-password` instead of `make-lead`; it asks for the new one.
 
 ### From PowerShell, through the API
 
 ```powershell
-$run = Invoke-RestMethod -Method Post http://127.0.0.1:8000/analyze `
+$account = Get-Credential -Message 'RCA Assistant account'
+$login = @{ username = $account.UserName; password = $account.GetNetworkCredential().Password }
+$session = Invoke-RestMethod -Method Post http://127.0.0.1:8000/sign-in `
+  -ContentType 'application/json' -Body ($login | ConvertTo-Json)
+$headers = @{ Authorization = "Bearer $($session.token)" }
+$run = Invoke-RestMethod -Method Post http://127.0.0.1:8000/analyze -Headers $headers `
   -ContentType 'application/json' -Body '{"incident_id": "INC-2004"}'
 Start-Sleep -Seconds 15
-$result = Invoke-RestMethod "http://127.0.0.1:8000/runs/$($run.run_id)"
+$result = Invoke-RestMethod "http://127.0.0.1:8000/runs/$($run.run_id)" -Headers $headers
 $result.status
 $result.report | ConvertTo-Json -Depth 6
 ```
@@ -550,7 +585,7 @@ With the database running in Docker:
 
 ```powershell
 uv run uvicorn rca.api.main:app --reload          # API on http://127.0.0.1:8000
-uv run streamlit run src/rca/ui/streamlit_app.py  # UI on http://127.0.0.1:8501
+uv run streamlit run src/rca/ui/app.py            # UI on http://127.0.0.1:8501
 ```
 
 On the host the app reads `config/rca.env` and `.env` directly and connects to the database on `127.0.0.1:5433`.
@@ -564,6 +599,7 @@ On the host the app reads `config/rca.env` and `.env` directly and connects to t
 | Restart after a code change | `docker compose build api ui` then `docker compose up -d api ui` |
 | Stop everything, keep the data | `docker compose down` |
 | Apply schema changes to an existing database | `docker compose --profile seed run --rm seed rca-migrate` (or `uv run rca-migrate` on the host); no rebuild or reseed. How to write one: `src/rca/db/migrations/README.md` |
+| Make a registered account a lead | `docker compose --profile seed run --rm seed rca-user make-lead <username>` |
 | Load your own exported logs | see [Your own data](#your-own-data) below |
 | Publish approved learned fixes to the knowledge base | `docker compose --profile seed run --rm seed rca-kb-learn` (or `uv run rca-kb-learn` on the host). Each becomes a `learned` document `LRN-0001`… that the knowledge search can find. A draft whose incident was reopened is skipped until it is fixed again. To remove them all: `DELETE FROM kb.documents WHERE doc_type = 'learned'` as `rca_owner` |
 | List old data, and delete it with `--apply` | `docker compose --profile seed run --rm seed rca-purge` (or `uv run rca-purge` on the host); see [Deleting old data](#deleting-old-data) below |
@@ -630,13 +666,14 @@ All tests run without the Gemini API: unit tests use `FakeLLMGateway`, a scripte
 | Full suite inside Docker | `docker compose --profile test run --rm test` | the database up |
 | Lint | `uv run ruff check .` | nothing |
 | Formatting | `uv run ruff format --check .` | nothing |
+| Types in `services/` and `api/` | `uv run mypy` | nothing |
 | Search quality and the no-model baseline | `uv run python -m rca.eval.retrieval_check --split dev` | seeded database; no model calls |
 | Evaluation on the dev split | `uv run rca-eval --split dev` (add `--limit 3` to try it, `--no-llm` for the baseline) | seeded database; uses model quota |
 | Latency and token report for an evaluation | `uv run python -m rca.eval.perf --eval-run <id>` | a finished evaluation run |
 
 The integration tests run in their own database, `rca_test`, on the same server. The first run builds it and loads the medium IT dataset (`SEED=42`), so it takes longer and needs about 150 MB. The demo database is never touched. After changing the generator or the schema files, drop it so the next run rebuilds it: `docker compose exec db sh -c 'dropdb -U "$POSTGRES_USER" rca_test'`. The held-out test split (`rca-eval --split test`) is meant to run once; the harness refuses a second run unless you pass `--allow-rerun`. Evaluation reports go to `reports/`, which is git-ignored.
 
-**On GitHub**, `.github/workflows/checks.yml` runs the same checks on every push and pull request.
+**On GitHub**, `.github/workflows/checks.yml` runs the same checks on every push and pull request. A type error is shown there but does not fail the job yet; mypy starts with `services/` and `api/`, and the next folder goes into `files` in `pyproject.toml` once it passes. There `REQUIRE_DB=1` makes the database tests fail if the database cannot be reached; without it, as on a laptop, they are skipped. It also scans the locked packages for known vulnerabilities; to run that yourself, use `uv audit --locked`. Four in `orjson` and one in Pillow (`ImageMath`) are listed in the workflow and ignored until a fix is released, because the app does not call that code.
 
 **Before each commit**, `.githooks/pre-commit` runs Ruff and the full suite (about 100 seconds) and stops the commit if anything fails. Turn it on once per copy of the project with `git config core.hooksPath .githooks`. It warns when the database is off, because its tests are then skipped, and when changed files are not in the commit, because the tests read the folder as it is. `git commit --no-verify` skips it. To turn it off: `git config --unset core.hooksPath`.
 
@@ -669,7 +706,16 @@ docker compose --profile seed run --rm seed rca-migrate
 docker compose up -d api ui
 ```
 
-The second command applies any new schema changes; the API refuses to start on a database that is behind its code. The stored data is untouched. A stopping API gives running analyses 30 seconds to finish and marks the rest, and queued ones, `failed` ("interrupted by restart"). After a crash that happens when the API starts or the run is next read. Only one API process may use a database: a second one stops with "another API process is using the database". Re-seed only if the dataset itself changed, since seeding clears saved runs and reviews.
+The second command applies any new schema changes; the API refuses to start on a database that is behind its code. The stored data is untouched. A stopping API gives running analyses 30 seconds to finish and marks the rest, and queued ones, `failed` ("interrupted by restart"). After a crash that happens as soon as the API starts again. Only one API process may use a database: a second one stops with "another API process is using the database". Re-seed only if the dataset itself changed, since seeding clears saved runs and reviews.
+
+**Images and GitHub actions** are named by digest or commit (`docker/app.Dockerfile`, `docker-compose.yml`, `.github/workflows/checks.yml`), so they change only when we change them. Security fixes to them do not arrive by themselves either: once a month, look up the newest and replace the part after the `@`.
+
+```powershell
+docker buildx imagetools inspect python:3.12-slim          # the "Digest:" near the top; same for the other images
+git ls-remote https://github.com/actions/checkout "v5*"    # a line ending in ^{} is the commit, where there is one
+```
+
+Then rebuild and run the tests. A new database digest makes the next `docker compose up` replace the database container; its data stays in the volume, but take a backup first.
 
 A cold start from nothing (`docker compose down -v` to a working UI) is targeted at under 10 minutes, mostly data generation and embedding.
 
@@ -677,8 +723,8 @@ A cold start from nothing (`docker compose down -v` to a working UI) is targeted
 
 The POC deliberately leaves these out. They are listed in the production backlog in [SECURITY.md](SECURITY.md):
 
-- authentication and access control (the API and UI have none);
-- TLS and a reverse proxy in front of the API and UI;
+- company single sign-on, and an email step for a forgotten password (today accounts are local);
+- TLS and a reverse proxy in front of the API and UI: without it, passwords cross the network as plain text;
 - a secrets manager instead of `.env`;
 - a paid or self-hosted model, so real data is not used to improve a provider's products;
 - real log sources with streaming ingestion instead of the synthetic batch load;
@@ -688,8 +734,8 @@ The POC deliberately leaves these out. They are listed in the production backlog
 
 Settings are read by `src/rca/config.py` (pydantic-settings) from two files, plus the process environment, which overrides both:
 
-- **`.env`**: secrets, model IDs and quota limits. Private, git-ignored. Start from `.env.example`.
-- **`config/rca.env`**: tunable numbers. Committed; must never contain secrets (a test checks this).
+- `.env`: secrets, model IDs and quota limits. Private, git-ignored. Start from `.env.example`.
+- `config/rca.env`: tunable numbers. Committed; must never contain secrets (a test checks this).
 
 Values in `.env` override `config/rca.env`. A value that would break the app or weaken a limit stops the start, and the error names the setting. In Docker, `docker-compose.yml` passes each secret only to the containers that need it.
 
@@ -780,9 +826,9 @@ Values in `.env` override `config/rca.env`. A value that would break the app or 
 | `DB_WAIT_S` | `5` | longest wait for a pooled connection before the API answers 503 |
 | `DB_POOL_SIZE` | `5` | connections in each API pool (`rca_app` and `rca_agent_ro`) |
 | `CHECKPOINT_POOL_SIZE` | `4` | connections for the LangGraph checkpointer |
-| `DISPLAY_TIMEZONE` | `Asia/Kolkata` | time zone of the times on the pages and of the dashboard's hours and days, for example `Europe/London` or `UTC`. Restart the API and the UI after changing it |
+| `DISPLAY_TIMEZONE` | `Asia/Kolkata` | time zone for the pages and for the dashboard's hours and days, for example `Europe/London` or `UTC`. Restart the API and the UI after changing it |
 | `LOG_LEVEL` | `INFO` | API log level; log lines are JSON |
-| `API_POST_PER_MIN` | `10` | POST requests per client address per minute, shared by everyone using the UI; past this the API answers 429 (0 turns it off) |
+| `API_POST_PER_MIN` | `10` | POST requests per signed-in user per minute, signing out not counted; past this the API answers 429 (0 turns it off) |
 
 ### Used only by Compose or the UI
 
@@ -823,7 +869,7 @@ src/rca/
   importing/            loader for exported real data (rca-import)
   data_gen/             synthetic dataset generator and loader (rca-gen, rca-seed)
   eval/                 evaluation harness, scoring, reports (rca-eval)
-scripts/                smoke test for Gemini, agent try-out, edge-case audit
+scripts/                smoke test for Gemini, agent try-out
 tests/                  unit, integration, security and evaluation tests
 docs/                   user guide, demo script, dataset, progress log, diagrams; older material in history/
 ```
@@ -832,7 +878,7 @@ docs/                   user guide, demo script, dataset, progress log, diagrams
 
 The POC is complete. On the held-out test split (25 synthetic incidents, run once with a frozen configuration) it named the right cause category in 17 of 17 known, noisy and cascading cases and the right origin service in 25 of 25. It answered UNKNOWN and asked for review on all 4 unknown cases, every citation was valid, and the median analysis took 6.7 seconds. On that first run, a baseline with no model scored the same on category and origin and better on automatic fix coverage (0.83 against 0.57). The cause was fixed (the model never saw the matched document's Resolution section), and a second test run on 2026-12-01 put the full system ahead on fix coverage: 0.88 against 0.83 under the same scoring rule, and 0.93 against 0.88 when each step's where and how are scored as well. Category and origin still tie, so on this clean synthetic data the model's value is complete fix steps, calibration (10 of 25 reports sent to review, against all 25) and explanation. The spec asks the full system to beat the baseline on top-1 and fix coverage; it now does on fix coverage, and ties on top-1. Details and caveats are in [EVALUATION.md](EVALUATION.md); a one-page summary is in [docs/manager_summary.md](docs/manager_summary.md).
 
-Limits: measured on synthetic data only, one user, no authentication, batch log loading, one model provider. Two of six ambiguous incidents (two concurrent causes) still finish without review. The proposed next step is a 4 to 6 week pilot with one real log source, a paid or self-hosted model, authentication, and evaluation on 50 to 100 real past incidents.
+Limits: measured on synthetic data only, tried by one person at a time, batch log loading, one model provider. Two of six ambiguous incidents (two concurrent causes) still finish without review. The proposed next step is a 4 to 6 week pilot with one real log source, a paid or self-hosted model, single sign-on, and evaluation on 50 to 100 real past incidents.
 
 ## 14. More documents
 

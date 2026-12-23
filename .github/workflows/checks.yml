@@ -13,13 +13,39 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v5
-      - uses: astral-sh/setup-uv@v6
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5.1.0
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e  # v6.8.0
       - run: uv sync --locked
       - run: uv run --no-sync ruff check .
       - run: uv run --no-sync ruff format --check .
-      # Passwords for a throwaway database: the app refuses the example ones, which would skip every
+      # Reports only for now: a type error shows here but does not fail the job.
+      - run: uv run --no-sync mypy
+        continue-on-error: true
+      # Passwords for a throwaway database: the app refuses the example ones, which would fail every
       # database test. No Gemini key, so nothing calls the model.
       - run: sed 's/change-me-/ci-only-/' .env.example > .env
       - run: docker compose up -d --wait db
+      # Without the database the tests must fail here, not skip.
       - run: uv run --no-sync pytest -q
+        env:
+          REQUIRE_DB: "1"
+
+  packages:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5.1.0
+      # A fixed version, because uv still calls this command experimental.
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e  # v6.8.0
+        with:
+          version: "0.11.8"
+      # Fails on a known vulnerability in any locked package. Four below are in orjson, which
+      # LangGraph installs and the app does not call. The last is in Pillow's ImageMath, which nothing
+      # here calls. The check fails again once a fix is released.
+      - run: >-
+          uv audit --locked --preview-features audit
+          --ignore-until-fixed PYSEC-2026-4403
+          --ignore-until-fixed PYSEC-2026-4404
+          --ignore-until-fixed PYSEC-2026-4405
+          --ignore-until-fixed PYSEC-2026-4406
+          --ignore-until-fixed GHSA-rr9w-vmjp-9cg9

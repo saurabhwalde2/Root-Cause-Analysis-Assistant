@@ -47,5 +47,5 @@ def test_a_tool_outside_the_allow_list_raises_tool_not_allowed() -> None:
 
 
 def test_invalid_arguments_raise_a_tool_error() -> None:
-    with pytest.raises(ToolError, match="get_trace"):
-        runner().call("error_correlation", "get_trace", {"correlation_id": "nope"}, None)
+    with pytest.raises(ToolError, match="get_deploy_events"):
+        runner().call("error_correlation", "get_deploy_events", {"services": ["nope"]}, None)

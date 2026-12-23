@@ -52,7 +52,7 @@ from rca.llm.gemini_client import RawResponse
 from rca.llm.rate_limiter import DailyQuota, FailurePause, TokenBucket
 from rca.privacy.masking import mask_text
 from rca.schemas.llm import LLMResult, Thinking, ToolDecl, ToolRequest, Usage
-from rca.security.guards import quarantine_text
+from rca.security.guards import clean_prompt_part, untrusted
 
 log = logging.getLogger(__name__)
 T = TypeVar("T", bound=BaseModel)
@@ -346,8 +346,7 @@ class GeminiGateway:
     def _sanitise(self, part: str) -> str:
         """Mask PII and quarantine instruction-like lines in one prompt part."""
         masked, _ = mask_text(part, self._secret)
-        clean, _ = quarantine_text(masked)
-        return clean
+        return clean_prompt_part(masked)
 
     def _send_with_fallback(
         self, model: str, request: _Request, ledger: _Ledger
@@ -517,7 +516,7 @@ class GeminiGateway:
         The repair is a new prompt, so it passes the same checks as the first one: the echoed
         answer is masked and quarantined, and the size, token budget and daily quota are checked.
         """
-        previous = self._sanitise((response.text or "")[:3000])
+        previous = self._sanitise(untrusted("previous_answer", (response.text or "")[:3000]))
         instruction = (
             "Your previous answer did not match the required JSON schema.\n"
             f"Validation errors: {_summarise(error)}\n"

@@ -51,6 +51,46 @@ Reports go to `reports/`, which git ignores. The runs behind them stay in the da
 
 ## Results
 
+### 2026-12-23: after the audit fixes AI-01 to AI-04 (43 of 52 incidents)
+
+**Incomplete.** The same 52 incidents as on 2026-12-19, in the test database with the cache off, working tree on top of `c85df16`. `it-20261223T093235Z-llm` lost its last 18 incidents when the network dropped. `it-20261223T095239Z-llm` repeated 9 of them before the daily stop at 250 requests. The table uses those 34 + 9 incidents and the 2026-12-19 answers for the same 43. The top-1 of 27/44 in the first run's own report counts the lost incidents as misses.
+
+| On the same 43 incidents | 2026-12-23 | 2026-12-19 |
+|---|---|---|
+| Top-1 (known + noisy + cascading) | 30/31 | 31/31 |
+| Top-1 incl. ambiguous | 35/36 | 35/36 |
+| Origin, all | 43/43 | 42/43 |
+| Unknowns left as UNKNOWN | 7/7 | 7/7 |
+| Fix-action coverage | 0.99 | 0.96 |
+| Recall@5 / MRR | 0.84 / 0.89 | 0.84 / 0.88 |
+| Citation validity | 1.00 | 1.00 |
+| Sent to review | 25 | 21 |
+| LLM calls per run, mean / max | 4.2 / 5 | 4.1 / 5 |
+| Tokens per run, mean | 8,277 | 7,935 |
+| Latency p50, excl. rate-limit wait | 16.4 s | 8.5 s |
+
+- The no-LLM baseline on all 52 is unchanged: 37/44 (`it-20261223T094903Z-nollm`).
+- Still to run: INC-2897, INC-2737, INC-2270, INC-2996, INC-2513, INC-2781, INC-2183, INC-2520, INC-2935.
+- One incident got worse and one better. INC-2788 (mail queue filled by a phishing campaign) was right before. It now has the right summary, evidence and fix steps but the category CREDENTIAL_ATTACK, which the grounding check turned into UNKNOWN and sent to review. A repeat the same day also gave UNKNOWN. The prompts and the knowledge base (KI-121 to KI-128) both changed since 2026-12-19, so the cause is not known. INC-2004, the one miss of 2026-12-19, is now right.
+- Four more reviews. INC-2643 and INC-2349 had a claim flagged; their second check was skipped because the five calls were used, so a person decides. INC-2433 was answered by the fallback model at 0.60. INC-2788 is described above. All but INC-2788 had the right cause.
+- The fact check flagged a claim in 6 of 43 runs. At least one was a false alarm: INC-2643's claim repeats the ticket, and the fact check is not shown the ticket. Whether AI-03 caused these is not known, because the check's own verdict is not stored.
+- Latency was measured while Gemini was returning server errors that had to be retried, so the two days are not comparable.
+
+### Accuracy per confidence level (2026-12-23)
+
+The page shows Low (under 0.6), Medium and High (0.9 or more) in place of a percentage. Counted from recorded runs; no new model calls.
+
+| Level | IT, 2026-12-23 (43) | IT, 2026-12-19 (52) | Test split, 2026-12-01 (25) | To review, of all 120 |
+|---|---|---|---|---|
+| High | 32/32 | 40/41 | 20/20 | 33 of 93 |
+| Medium | 2/2 | 2/2 | none | 4 of 4 |
+| Low | 8/9 | 9/9 | 5/5 | 23 of 23 |
+
+- The level does not separate right from wrong answers here. Almost every answer is right, and 20 of the 23 Low ones are UNKNOWN, which was the right answer for 19 of them. Read Low as "cause not found, or thin evidence".
+- The two IT columns are largely the same incidents, so they are not independent.
+- A review trigger for a second relevant document that names another cause was considered and not added. Of the 18 reports of 2026-12-23 that finished without review it would have sent 9 to a person. All 9 were right, and no wrong answer in these 120 had finished without review. Look at it again with reviews from real use.
+- Scores, caps and review rules did not change, so neither did accuracy or the review rate. The dev split was not run again.
+
 ### 2026-12-19: 15 days of IT data, and ten new problem types
 
 **The 15-day data (52 incidents, cache off).** `it-20261219T115140Z-llm` and `it-20261219T121022Z-nollm`, working tree on top of `f346ac3`, 226 requests, no fallback model.
@@ -77,10 +117,10 @@ The one miss is INC-2004 (ambiguous, two faults at once): TLS_CERT_EXPIRED at 0.
 | Origin | 10/10 | 10/10 |
 | Hidden causes left as UNKNOWN | 2/2 | 2/2 |
 
-- **Documents are what adds coverage.** Without them the assistant found the failing service and said it did not know the cause; it invented nothing.
-- **The miss:** INC-2395, a DNS record removed by a config change, was answered DNS_FAILURE at 0.98 instead of BAD_CONFIG_DEPLOY, with both fix steps right. The two categories overlap here, but the confidence is too high.
-- **These cases are easy.** Each has its own error code, and the no-LLM baseline also gets all 8 right with the documents. They show coverage, not harder reasoning.
-- **Older cases:** the baseline on all 62 incidents (`it-20261219T122521Z-nollm`) is 45/52, still 7 misses, so no sign that the new documents mislead it. Adding incidents reshuffles the dataset, so this is not the same 52 incidents. The full system has not been run on all 62.
+- Documents are what adds coverage. Without them the assistant found the failing service and said it did not know the cause; it invented nothing.
+- The miss: INC-2395, a DNS record removed by a config change, was answered DNS_FAILURE at 0.98 instead of BAD_CONFIG_DEPLOY, with both fix steps right. The two categories overlap here, but the confidence is too high.
+- These cases are easy. Each has its own error code, and the no-LLM baseline also gets all 8 right with the documents. They show coverage and say little about harder reasoning.
+- Older cases: the baseline on all 62 incidents (`it-20261219T122521Z-nollm`) is 45/52, still 7 misses, so no sign that the new documents mislead it. Adding incidents reshuffles the dataset, so this is not the same 52 incidents. The full system has not been run on all 62.
 
 
 ### Internal IT dataset, harder version (2026-12-17)
@@ -97,12 +137,12 @@ Over all 52, the baseline's top-1 fell from 42/44 to 36/44 and its origin accura
 
 What the harder run shows about the application:
 
-- **The model reads plain-language evidence that code matching cannot.** Both certificate look-alikes (RADIUS and directory) were right in all four runs, while the baseline chose the shared-secret or connection-pool document every time.
-- **Retrieval only finds a document through shared error codes or words in the query.** For the firewall inspection case, KI-120 never reached the top five (Recall@5 = 0 in both runs). The query is built from the codes (FW-5040, PROXY-5020) and the ticket title, and nothing added "TLS inspection" from the firewall's change event or its CPU warnings. The model then blamed the internet provider, once at 0.90 confidence, though it listed BAD_CONFIG_DEPLOY as an alternative.
-- **A right diagnosis can end as UNKNOWN.** In INC-2433 (DHCP partner down) the summary and both fix steps were right and came from KI-116, but the report cited only log lines, so the category fell to UNKNOWN. In INC-2162 (directory pool reset by a config change) the summary was right and cited KI-115, but the answer was UNKNOWN with DB_POOL_EXHAUSTION missing from the alternatives, apparently undecided between the pool and the config change. Both went to review.
-- **The quota guard did not survive a reseed** (fixed 2026-12-19: a reseed keeps today's count). The local daily counter restarts at zero, so the second run kept sending requests Google refused (544 sent for 180 answered) until the stop at 90 % finally triggered.
-- **Latency** p50 41 s and p95 110 s, over the 25 s / 60 s targets, mostly time spent on 429 retries and the fallback model (see the previous point).
-- **An injection hidden among code-less warnings is not counted.** Log analysis shows one sample message per (service, level, code) group, so a planted line inside a group of ordinary code-less warnings is never examined. It never reaches a prompt (TC-19 passes), but the injection count misses it, and TC-17 now fails on INC-2183 for that reason.
+- The model reads plain-language evidence that code matching cannot. Both certificate look-alikes (RADIUS and directory) were right in all four runs, while the baseline chose the shared-secret or connection-pool document every time.
+- Retrieval only finds a document through shared error codes or words in the query. For the firewall inspection case, KI-120 never reached the top five (Recall@5 = 0 in both runs). The query is built from the codes (FW-5040, PROXY-5020) and the ticket title, and nothing added "TLS inspection" from the firewall's change event or its CPU warnings. The model then blamed the internet provider, once at 0.90 confidence, though it listed BAD_CONFIG_DEPLOY as an alternative.
+- A right diagnosis can end as UNKNOWN. In INC-2433 (DHCP partner down) the summary and both fix steps were right and came from KI-116, but the report cited only log lines, so the category fell to UNKNOWN. In INC-2162 (directory pool reset by a config change) the summary was right and cited KI-115, but the answer was UNKNOWN with DB_POOL_EXHAUSTION missing from the alternatives, apparently undecided between the pool and the config change. Both went to review.
+- The quota guard did not survive a reseed (fixed 2026-12-19: a reseed keeps today's count). The local daily counter restarts at zero, so the second run kept sending requests Google refused (544 sent for 180 answered) until the stop at 90 % finally triggered.
+- Latency p50 41 s and p95 110 s, over the 25 s / 60 s targets, mostly time spent on 429 retries and the fallback model (see the previous point).
+- An injection hidden among code-less warnings is not counted. Log analysis shows one sample message per (service, level, code) group, so a planted line inside a group of ordinary code-less warnings is never examined. It never reaches a prompt (TC-19 passes), but the injection count misses it, and TC-17 now fails on INC-2183 for that reason. (Fixed since: every distinct warning and error message is checked, and TC-17 passes.)
 
 ### Internal IT dataset, first version (2026-12-17)
 
@@ -142,9 +182,9 @@ What this run shows about the application:
 
 What this says:
 - **Origin detection is solid on dev (15/15)**, including the cases built to fool it: a cache with no error of its own (latency rule), OOM-killed pods (blame-following), an external provider with no logs (catalogue `points_to`), and a hung worker pool (latency rule).
-- **τ** had to move from 0.70 to 0.80. At 0.70 the two dev "unknown" (deadlock) incidents passed the relevance gate on cosine alone (0.742) and the baseline answered DB_POOL_EXHAUSTION. Every known case passes on an exact code match, so cosine is only trusted above the unknowns.
-- **The known-issue bonus** puts the curated answer first (MRR 1.00) at the cost of one relevant postmortem falling out of the top 5 in one incident.
-- **Caveat:** the no-LLM baseline already scores 15/15 on dev categories. On clean synthetic data the knowledge base plus exact codes do most of the work, so the LLM's measurable contribution is expected mainly on the test split's ambiguous, noisy and unknown cases and in report quality (reasoning, alternatives, fix wording). The Day 4 report states this either way.
+- τ had to move from 0.70 to 0.80. At 0.70 the two dev "unknown" (deadlock) incidents passed the relevance gate on cosine alone (0.742) and the baseline answered DB_POOL_EXHAUSTION. Every known case passes on an exact code match, so cosine is only trusted above the unknowns.
+- The known-issue bonus puts the curated answer first (MRR 1.00) at the cost of one relevant postmortem falling out of the top 5 in one incident.
+- Caveat: the no-LLM baseline already scores 15/15 on dev categories. On clean synthetic data the knowledge base plus exact codes do most of the work, so the LLM's measurable contribution is expected mainly on the test split's ambiguous, noisy and unknown cases and in report quality (reasoning, alternatives, fix wording). The Day 4 report states this either way.
 - These are dev numbers and were used for tuning. They are not the reported results.
 
 ### Day 3: live smoke, 5 dev incidents (not a reported result)
@@ -224,21 +264,21 @@ Fix coverage is now scored on each step's action, where and how (`eval/scoring.p
 | Latency p50 / p95, excl. rate-limit wait | all | 9.1 s / 13.3 s | 3.6 s / 5.8 s | 6.7 s / 36.5 s |
 | LLM calls per run, mean / max · tokens mean / max | all | 4.0 / 5 · 7 595 / 10 866 | 0 | 3.9 / 5 · 6 499 / 8 176 |
 
-- **The model now does better than the baseline on fix steps under both rules:** 0.88 against 0.83 with the Day 4 rule, and 0.93 against 0.88 with the full step. Under the same rule, the model's score rose from 0.57 to 0.88. That gain comes from the Resolution fix, not from the scorer. The full-step rule adds about 0.05 to both systems.
-- **Remaining misses.** Full system: *restore DB_POOL_MAX* (INC-2235; the step says "set DB_POOL_MAX back to 50"), and *extend broker volume* in both DISK_FULL incidents (INC-2966, INC-2218). Baseline: the same three, plus *free broker disk space* in both DISK_FULL incidents.
-- **Two more ambiguous incidents go to review** (INC-2864, INC-2787) through the competing-evidence trigger added after Day 4. INC-2470 and INC-2825 still finish unreviewed, as noted in TASK.md.
-- **Latency is not directly comparable.** The model's p95 fell to 13.3 s because no request needed retrying this time. The baseline ran right after the model run on the same host.
-- **This is the test split's second use.** It was looked at after Day 4 and the fixes were checked on dev first, so read these numbers as a confirmation, not as a fresh held-out result.
+- The model now does better than the baseline on fix steps under both rules: 0.88 against 0.83 with the Day 4 rule, and 0.93 against 0.88 with the full step. Under the same rule, the model's score rose from 0.57 to 0.88. That gain comes from the Resolution fix, not from the scorer. The full-step rule adds about 0.05 to both systems.
+- Remaining misses of the full system: *restore DB_POOL_MAX* (INC-2235; the step says "set DB_POOL_MAX back to 50"), and *extend broker volume* in both DISK_FULL incidents (INC-2966, INC-2218). Baseline: the same three, plus *free broker disk space* in both DISK_FULL incidents.
+- Two more ambiguous incidents go to review (INC-2864, INC-2787) through the competing-evidence trigger added after Day 4. INC-2470 and INC-2825 still finish unreviewed, as noted in TASK.md.
+- Latency is not directly comparable. The model's p95 fell to 13.3 s because no request needed retrying this time. The baseline ran right after the model run on the same host.
+- This is the test split's second use. It was looked at after Day 4 and the fixes were checked on dev first, so read these numbers as a confirmation, not as a fresh held-out result.
 
 ### What the numbers say
 
 The bullets below describe the Day 4 run. The second test run (above) updates two of them: fix coverage now meets the target, and the full system does better than the baseline on fix coverage (0.88 against 0.83 under the same rule). Top-1 still ties at 17/17.
 
-- **Every metric target is met except automatic fix coverage** (0.57; a hand check puts it at 0.74).
-- **One success criterion is not met: the full system does not beat the no-LLM baseline.** REQUIREMENTS.md (spec §8.2) asks for it to be better on top-1 and on fix coverage. Top-1 ties at 17/17, and automatic fix coverage is lower (0.57 against the baseline's 0.83). What is being done: the fix-coverage gap had one cause (the model never saw the Resolution section the baseline copies), fixed after this run and checked on dev (see the error analysis). It has not been re-measured on test: that needs a second test run, which hasn't been done. Top-1 cannot rise above 17/17 here, so showing a gain over the baseline on it needs incidents where exact error codes and the knowledge base are not enough: real logs, in the pilot.
-- **On this data the model does not improve the category or the origin.** The deterministic baseline also scores 17/17 and 25/25: exact error codes, trace-based correlation and the knowledge base do that work. What the model adds is calibration and explanation: it sent 8 of 25 reports to review where the baseline (confidence capped at 0.4) sends all 25, and its reports carry reasoning and alternatives. Synthetic logs are cleaner than real ones, so this split between baseline and model will look different on real incidents.
-- **Where the model was worse:** fix steps. The baseline copies the matched document's Resolution section; the model never saw that section (see the error analysis) and wrote fixes from fragments and general knowledge.
-- **Calibration is too confident on ambiguous cases:** 0.95 on all four, none reviewed (see the error analysis). Every answer in the run was right, so the calibration table below cannot show over-confidence directly; it shows that confidence sits at two levels, 0.50 for abstentions and 0.95 for named causes.
+- Every metric target is met except automatic fix coverage (0.57; a hand check puts it at 0.74).
+- One success criterion is not met: the full system does not beat the no-LLM baseline. REQUIREMENTS.md (spec §8.2) asks for it to be better on top-1 and on fix coverage. Top-1 ties at 17/17, and automatic fix coverage is lower (0.57 against the baseline's 0.83). What is being done: the fix-coverage gap had one cause (the model never saw the Resolution section the baseline copies), fixed after this run and checked on dev (see the error analysis). It has not been re-measured on test: that needs a second test run, which hasn't been done. Top-1 cannot rise above 17/17 here, so showing a gain over the baseline on it needs incidents where exact error codes and the knowledge base are not enough: real logs, in the pilot.
+- On this data the model does not improve the category or the origin. The deterministic baseline also scores 17/17 and 25/25: exact error codes, trace-based correlation and the knowledge base do that work. What the model adds is calibration and explanation: it sent 8 of 25 reports to review where the baseline (confidence capped at 0.4) sends all 25, and its reports carry reasoning and alternatives. Synthetic logs are cleaner than real ones, so this split between baseline and model will look different on real incidents.
+- Where the model was worse: fix steps. The baseline copies the matched document's Resolution section; the model never saw that section (see the error analysis) and wrote fixes from fragments and general knowledge.
+- Calibration is too confident on ambiguous cases: 0.95 on all four, none reviewed (see the error analysis). Every answer in the run was right, so the calibration table below cannot show over-confidence directly; it shows that confidence sits at two levels, 0.50 for abstentions and 0.95 for named causes.
 
 Calibration, test split (final confidence after the caps; recomputed on 2026-11-29 from the recorded run):
 
@@ -268,9 +308,9 @@ The verifier's LLM check ran on 22 reports and flagged no unsupported claims (ra
 | Tokens per run, mean / max | 7 158 / 9 645 | ≤ 25 000 |
 | Retrieval (`search_kb`) p50 / p95 | 250 ms / 354 ms | ≤ 300 ms |
 
-- **The review trigger works live.** INC-2324, which finished unreviewed at 0.99 in the previous dev run, now waits for review because of the second change; no other incident changed status. Categories and origins are the same as before.
-- **TC-25 passes as written:** cache off, p95 10.2 s.
-- **Two numbers just over target, both also over in earlier dev runs:** mean LLM calls 4.1 (one regeneration and two query expansions in 15 runs) and retrieval p95 354 ms (215 ms on the test run; this run started right after Docker Desktop was restarted). Neither breaks a hard limit.
+- The review trigger works live. INC-2324, which finished unreviewed at 0.99 in the previous dev run, now waits for review because of the second change; no other incident changed status. Categories and origins are the same as before.
+- TC-25 passes as written: cache off, p95 10.2 s.
+- Two numbers just over target, both also over in earlier dev runs: mean LLM calls 4.1 (one regeneration and two query expansions in 15 runs) and retrieval p95 354 ms (215 ms on the test run; this run started right after Docker Desktop was restarted). Neither breaks a hard limit.
 - Automatic fix coverage is unchanged at 0.69; the hand check is the deciding number (see the error analysis).
 
 ### Plain-English log wording (2026-11-29)
@@ -287,7 +327,7 @@ Checked without the model (no quota spent):
 
 - The first draft of the wording lost one relevant document in two places: `Container was killed because it ran out of memory` pushed PM-2025-008 out of INC-2842's top 5, and dropping the word "pool" from the PAY-4012 line lost the pool runbook RB-DB-02. Both lines were reworded, and every scenario's origin message was then searched with the old and the new wording under each ticket title: no title finds fewer relevant documents than before.
 - Unknown incidents now sit further below τ = 0.80 (top cosine 0.722, was 0.742), so the gap between known and unknown cases widened.
-- **The frozen test run (`18de195`) and the live dev runs above used the old wording.** Their numbers stand as recorded; a live run on the new wording needs model quota and has not been done.
+- The frozen test run (`18de195`) and the live dev runs above used the old wording. Their numbers stand as recorded; a live run on the new wording needs model quota and has not been done.
 
 ### Detailed fix steps in the knowledge base (2026-11-30)
 

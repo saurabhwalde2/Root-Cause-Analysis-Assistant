@@ -28,7 +28,7 @@ x-in-docker-db: &in-docker-db
 
 services:
   db:
-    image: pgvector/pgvector:0.8.7-pg18
+    image: pgvector/pgvector:0.8.7-pg18@sha256:38681dc6eaf55308e2a4c6de392d131652dcfac70e1263e35cd9b5ea3fe39782
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-rca}
       POSTGRES_USER: ${POSTGRES_USER:-rca_owner}
@@ -130,23 +130,10 @@ services:
     command:
       - streamlit
       - run
-      - /app/src/rca/ui/streamlit_app.py
+      - /app/src/rca/ui/app.py
       - --server.address=0.0.0.0
       - --server.port=8501
-      - --server.headless=true
-      - --browser.gatherUsageStats=false
-      - --client.toolbarMode=minimal
-      # the theme in .streamlit/config.toml (the container does not read that file)
-      - --theme.base=light
-      - --theme.primaryColor=#0F6973
-      - --theme.backgroundColor=#F6F7F9
-      - --theme.secondaryBackgroundColor=#EAEDF2
-      - --theme.textColor=#1C2433
-      - --theme.borderColor=#D9DEE6
-      - --theme.font=sans-serif
-      - --theme.headingFont=serif
-      - --theme.codeFont=monospace
-      - --theme.baseRadius=small
+      # the rest, with the theme, is in .streamlit/config.toml
     ports: ["127.0.0.1:8501:8501"]
     restart: unless-stopped
     depends_on: { api: { condition: service_healthy } }

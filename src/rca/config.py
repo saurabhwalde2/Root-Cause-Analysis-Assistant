@@ -114,7 +114,7 @@ class Settings(BaseSettings):
     # --- app ---
     log_level: str = "INFO"
     display_timezone: str = "Asia/Kolkata"  # of the times on the page and the dashboard's days
-    api_post_per_min: ZeroOrMore = 10  # POST requests per client address per minute; 0 turns it off
+    api_post_per_min: ZeroOrMore = 10  # POST requests per signed-in user per minute; 0 = no limit
 
     @field_validator("display_timezone")
     @classmethod

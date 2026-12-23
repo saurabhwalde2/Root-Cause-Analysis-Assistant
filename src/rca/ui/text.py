@@ -26,6 +26,7 @@ SEVERITY_NAMES = {"SEV1": "Critical", "SEV2": "High", "SEV3": "Medium", "SEV4": 
 DEFAULT_USER = "Unnamed user"
 API_DEFAULT_USER = "local-user"  # what the API stores when a client sends no name
 SERVICE_IDS = {service.value for service in ServiceId}
+HIGH_CONFIDENCE = 0.9
 
 CATEGORY_NAMES = {
     "DB_POOL_EXHAUSTION": "Database connection pool exhausted",
@@ -193,14 +194,22 @@ def sentence_start(text: str) -> str:
     return text[:1].upper() + text[1:]
 
 
+def confidence_level(score: float, review_threshold: float) -> str:
+    """The confidence in one word; Low is what the API sends to a person.
+
+    A percentage would promise a precision the score does not have: it is the model's opinion of
+    itself, held down by a few fixed limits (EVALUATION.md has the accuracy of each level).
+    """
+    if score < review_threshold:
+        return "Low"
+    return "High" if score >= HIGH_CONFIDENCE else "Medium"
+
+
 # Review reasons as the workflow words them (orchestration/routing.py), and in plain words.
 _REASONS = [
     (
         re.compile(r"^confidence ([\d.]+) < ([\d.]+)$"),
-        lambda m: (
-            f"the assistant is only {float(m[1]):.0%} sure, and a check is needed under "
-            f"{float(m[2]):.0%}"
-        ),
+        lambda m: "the assistant is not sure enough of its answer",
     ),
     (re.compile(r"^root cause unknown$"), lambda m: "the cause is not known"),
     (

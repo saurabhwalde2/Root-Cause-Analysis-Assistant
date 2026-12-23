@@ -3,6 +3,7 @@
 import hashlib
 import re
 from collections.abc import Callable, Iterator
+from itertools import chain
 from pathlib import Path
 
 import psycopg
@@ -26,6 +27,7 @@ from rca.taxonomy import RootCauseCategory, parse_service
 
 MAX_REFUSED = 0.05  # a file with a larger share of refused rows is not loaded at all
 KB_DOC_ID = re.compile(r"[A-Z]{2,4}-[\w-]{2,16}")  # what the document tool accepts
+FIRST_NUMBER, LAST_NUMBER = 1001, 999_999  # INC- numbers an import may give; six digits at most
 DOC_TYPES = ("known_issue", "postmortem", "runbook", "other")
 
 
@@ -157,6 +159,20 @@ def import_changes(conn: psycopg.Connection, path: Path, mapping: Mapping, secre
     return _finish(conn, import_id, report)
 
 
+def _free_numbers(conn: psycopg.Connection) -> Iterator[int]:
+    """Unused INC- numbers: those after the last imported ticket, then the lower ones.
+
+    Numbers typed by people are only skipped, so a high one cannot use up the range.
+    """
+    rows = conn.execute(
+        "SELECT substr(incident_id, 5)::int, external_ref IS NOT NULL FROM app.incidents"
+    ).fetchall()
+    taken = {number for number, _ in rows}
+    start = max((number + 1 for number, imported in rows if imported), default=FIRST_NUMBER)
+    candidates = chain(range(start, LAST_NUMBER + 1), range(FIRST_NUMBER, start))
+    return (number for number in candidates if number not in taken)
+
+
 def import_incidents(
     conn: psycopg.Connection, path: Path, mapping: Mapping, secret: bytes
 ) -> Report:
@@ -164,18 +180,24 @@ def import_incidents(
     report = Report("incidents")
     reader = RowReader(mapping.incidents, mapping.source, secret, report)
     import_id = _start(conn, "incidents", mapping.source, path)
-    number = conn.execute(
-        "SELECT greatest(1000, max(substr(incident_id, 5)::int)) FROM app.incidents"
-    ).fetchone()[0]
+    numbers = _free_numbers(conn)
+    number = next(numbers, None)
     for ticket in _records(path, mapping.incidents, reader, incident_record):
+        if number is None:
+            raise ImportRefused(
+                "incidents: no free INC- number is left; nothing loaded. Old incidents can be "
+                "deleted with rca-purge",
+                report,
+            )
         added = conn.execute(
             "INSERT INTO app.incidents (incident_id, title, reported_at, severity, symptom, "
             "affected_services, external_ref) VALUES (%(incident_id)s, %(title)s, "
             "%(reported_at)s, %(severity)s, %(symptom)s, %(services)s, %(external_ref)s) "
             "ON CONFLICT (external_ref) DO NOTHING",
-            {**ticket, "incident_id": f"INC-{number + 1}"},
+            {**ticket, "incident_id": f"INC-{number}"},
         ).rowcount
-        number += added
+        if added:
+            number = next(numbers, None)
         report.loaded += added
         report.known += 1 - added
     return _finish(conn, import_id, report)

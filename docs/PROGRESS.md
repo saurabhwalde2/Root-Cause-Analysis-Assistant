@@ -12,12 +12,12 @@ Updated 21 December 2026. The POC is finished and works on synthetic data. Work 
 | Accuracy, held-out test split (shop data, second run 2026-12-01) | right cause 17/17, right origin 25/25, unknown causes left as UNKNOWN 4/4 |
 | Accuracy, 15-day IT data (52 incidents, 2026-12-19) | right cause 43/44 with the model, 37/44 without; origin 51/52; unknown causes 8/8 |
 | Real incidents | not measured; needs a sample export |
-| Launch review | first batch (screens) and second batch (clean-up) done; login, customer log connections, hosting, paid Gemini plan, backups and legal basics need decisions |
+| Launch review | first batch (screens) and second batch (clean-up) done, and login with member and lead roles; customer log connections, hosting, paid Gemini plan, backups and legal basics need decisions |
 | Code | committed on the branch `launch-readiness`; `main` does not have it yet |
 
 ### Waiting on you
 1. Decide on the third batch of the launch review.
-2. Push `launch-readiness`, and merge it into `main` once its GitHub checks pass.
+2. Merge `launch-readiness` into `main`; its GitHub checks passed on 2026-12-21.
 3. Confirm the RPM and RPD limits in AI Studio, and that the project has no billing account.
 4. Rehearse the demo twice (`docs/demo_script.md`) and record a backup.
 5. For a trial on real data: a sample export, past incidents with confirmed causes, and permission to hold the data (TASK.md, Next steps).
@@ -45,10 +45,30 @@ The main ones are at the repo root. `docs/` holds the guides and this log, and `
 
 ## Change log
 
+### 2026-12-21: New assignments and a filter
+- People are told in the sidebar when an incident is assigned to them, until they open it.
+- The incident list can show only what is assigned to you. The demo has it. Details in TASK.md.
+
+### 2026-12-21: Accounts and sign-in
+- Everyone registers and signs in. Members see their own and assigned incidents; leads see all of them and assign them.
+- Leads have a Team page to change roles and switch accounts off.
+- Reviews and status changes carry the account that made them, where they used to carry a typed name.
+- The demo has it. Details in TASK.md.
+
+### 2026-12-21: Large incident lists and a clean-up
+- With more than 500 incidents, the dashboard list has pages, newest first, and links to old incidents work.
+- A page number that is far too big gets a clear "invalid" answer instead of a server error.
+- Two missing database indexes are added (migration 0009).
+- An old script that no longer ran is deleted, and the colour theme is kept in one file.
+
+### 2026-12-21: Lighter incident pages and a package scan
+- Opening an incident no longer loads the whole dashboard.
+- GitHub now scans the installed packages for known vulnerabilities. Details in TASK.md.
+
 ### 2026-12-21: Small fixes from the pre-launch review
-- Step ratings stay with their own report, and a second reviewer can no longer overwrite a decision they have not seen.
-- The page shows the review limit the API uses, and the time zone is a setting (`DISPLAY_TIMEZONE`).
-- All work since 1 December is committed on the branch `launch-readiness`. Details in TASK.md.
+- Step ratings stay with their own report. If two people review the same report, the page tells the second one to reload before saving.
+- The page shows the review limit the API uses, and `DISPLAY_TIMEZONE` sets the time zone.
+- Everything since `f346ac3` is committed on the branch `launch-readiness`. Details in TASK.md.
 
 ### 2026-12-21: Two clearer cause names
 - "A key or secret does not match" and "No free network addresses or ports left" replace two names that fitted only some of their cases.

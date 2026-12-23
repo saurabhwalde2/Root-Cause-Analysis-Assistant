@@ -6,6 +6,7 @@ import threading
 import time
 import uuid
 from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
@@ -16,6 +17,7 @@ from fastapi.testclient import TestClient
 from tests.agent_fakes import make_settings
 
 from rca.api.main import create_app
+from rca.schemas.api import StatusChange
 from rca.schemas.state import HumanReview
 from rca.services import rca_service
 from rca.services.rca_service import RCAService
@@ -43,6 +45,8 @@ def stored_incident(incident_id: str) -> dict:
         "status": "open",
         "status_version": 0,
         "status_changed_at": None,
+        "created_by": None,
+        "assigned_to": None,
     }
 
 
@@ -87,6 +91,10 @@ class FakeRepo:
         self.drafts: list[dict] = []
         self.interrupted: list[tuple[str, int]] = []
 
+    def session_user(self, token_hash: str) -> dict:
+        """Every token belongs to lead-1."""
+        return {"username": "lead-1", "role": "lead"}
+
     def fail_orphan(self, run_id: str, older_than_s: int) -> bool:
         """Remember which run was closed as interrupted."""
         self.interrupted.append((run_id, older_than_s))
@@ -96,11 +104,16 @@ class FakeRepo:
         """The stored incident with this ID, if any."""
         return next((i for i in self.incidents if i["incident_id"] == incident_id), None)
 
-    def create_incident(self, incident: dict) -> None:
+    def latest_run_id(self, incident_id: str, run_mode: str) -> str | None:
+        """The one run, for every incident but INC-5002, which was never analysed."""
+        self.latest_mode = run_mode
+        return None if incident_id == "INC-5002" else RUN_ID
+
+    def create_incident(self, incident: dict, created_by: str | None = None) -> None:
         """Store the incident, or fail as PostgreSQL does on a duplicate key."""
         if self.taken:
             raise psycopg.errors.UniqueViolation("duplicate key value")
-        self.incidents.append(incident)
+        self.incidents.append({**incident, "created_by": created_by})
 
     def start_run(self, incident_id: str, run_mode: str, model: str) -> str:
         """Record a new run and return its ID."""
@@ -159,9 +172,22 @@ class FakeRepo:
         """One draft, or None."""
         return next((d for d in self.drafts if d["draft_id"] == draft_id), None)
 
-    def list_kb_drafts(self, status: str | None = None, limit: int = 100) -> list[dict]:
+    def list_kb_drafts(
+        self,
+        status: str | None = None,
+        limit: int = 100,
+        viewer: str | None = None,
+        offset: int = 0,
+        incident_id: str | None = None,
+    ) -> list[dict]:
         """Drafts, optionally one status."""
         return [d for d in self.drafts if status is None or d["status"] == status]
+
+    def count_kb_drafts(
+        self, status: str | None = None, viewer: str | None = None, incident_id: str | None = None
+    ) -> int:
+        """How many drafts there are."""
+        return len(self.list_kb_drafts(status))
 
     def decide_kb_draft(self, draft_id: int, to_status: str, decided_by: str) -> bool:
         """Decide a waiting draft; False if it was already decided."""
@@ -171,12 +197,18 @@ class FakeRepo:
         draft.update(status=to_status, decided_by=decided_by)
         return True
 
-    def list_incidents(self, limit: int | None = None, offset: int = 0) -> list[dict]:
+    def list_incidents(
+        self,
+        limit: int | None = None,
+        offset: int = 0,
+        viewer: str | None = None,
+        assigned_to: str | None = None,
+    ) -> list[dict]:
         """The stored incidents, paged as the database pages them."""
         end = None if limit is None else offset + limit
         return self.incidents[offset:end]
 
-    def count_incidents(self) -> int:
+    def count_incidents(self, viewer: str | None = None, assigned_to: str | None = None) -> int:
         """How many incidents are stored."""
         return len(self.incidents)
 
@@ -212,7 +244,7 @@ class FakeRepo:
         """The recorded changes of one incident."""
         return [event for event in self.status_events if event["incident_id"] == incident_id]
 
-    def incident_overview(self, run_mode: str) -> list[dict]:
+    def incident_overview(self, run_mode: str, viewer: str | None = None) -> list[dict]:
         """The rows set in `overview`, remembering which run mode was asked for."""
         self.overview_mode = run_mode
         return getattr(self, "overview", [])
@@ -236,9 +268,14 @@ def make_service(monkeypatch) -> Iterator[Callable[..., RCAService]]:
 
 
 def api(service: RCAService) -> TestClient:
-    """A TestClient over `service`."""
+    """A TestClient over `service`, signed in as lead-1."""
     app = create_app(lambda: (service, service.shutdown))
-    return TestClient(app, base_url="http://localhost", raise_server_exceptions=False)
+    return TestClient(
+        app,
+        base_url="http://localhost",
+        raise_server_exceptions=False,
+        headers={"Authorization": "Bearer t"},
+    )
 
 
 def wait_until(condition: Callable[[], bool], timeout_s: float = 5.0) -> None:
@@ -381,6 +418,19 @@ def test_a_review_of_an_outdated_page_is_refused(make_service) -> None:
     assert [r["decision"] for r in repo.reviews] == ["approved", "rejected", "approved"]
 
 
+def test_latest_run_is_the_run_null_or_404(make_service) -> None:
+    repo = FakeRepo()
+    repo.incidents = [{"incident_id": "INC-5001"}, {"incident_id": "INC-5002"}]
+    service = make_service(repo)
+    with api(service) as client:
+        found = client.get("/incidents/INC-5001/latest-run")
+        assert found.status_code == 200 and found.json()["run"]["run_id"] == RUN_ID
+        assert client.get("/incidents/INC-5002/latest-run").json() == {"run": None}
+        assert client.get("/incidents/INC-5003/latest-run").status_code == 404
+        assert client.get("/incidents/nonsense/latest-run").status_code == 422
+    assert repo.latest_mode == service.default_run_mode
+
+
 def test_a_run_says_which_review_limit_applies(make_service) -> None:
     service = make_service(FakeRepo(), review_confidence=0.8)
     assert service.get_run(RUN_ID)["review_threshold"] == 0.8
@@ -479,10 +529,26 @@ def test_dashboard_pages_its_rows_but_counts_every_incident(make_service) -> Non
     ]
     with api(make_service(repo)) as client:
         body = client.get("/dashboard", params={"limit": 2, "offset": 4}).json()
+        newest = client.get("/dashboard", params={"limit": 2, "offset": 1, "newest_first": True})
     assert body["total"] == 6
     assert body["unresolved"] == 6
     assert body["trend"][0]["reported"] == 6
     assert [row["incident_id"] for row in body["incidents"]] == ["INC-5004", "INC-5005"]
+    assert [r["incident_id"] for r in newest.json()["incidents"]] == ["INC-5004", "INC-5003"]
+
+
+@pytest.mark.parametrize("path", ["/incidents", "/dashboard"])
+def test_an_offset_too_big_for_the_database_is_refused(make_service, path: str) -> None:
+    with api(make_service(FakeRepo())) as client:
+        assert client.get(path, params={"offset": 2**63}).status_code == 422
+
+
+def test_one_incident_can_be_read(make_service) -> None:
+    repo = FakeRepo()
+    repo.incidents.append(stored_incident("INC-5001"))
+    with api(make_service(repo)) as client:
+        assert client.get("/incidents/INC-5001").json()["incident_id"] == "INC-5001"
+        assert client.get("/incidents/INC-5002").status_code == 404
 
 
 def status_body(status: str, version: int = 0, **extra: Any) -> dict:
@@ -496,9 +562,7 @@ def test_status_change_is_recorded_with_who_and_a_masked_comment(make_service) -
     with api(make_service(repo)) as client:
         started = client.post(
             "/incidents/INC-5001/status",
-            json=status_body(
-                "in_progress", comment="paged ops-team@example.com", changed_by="Ops 1"
-            ),
+            json=status_body("in_progress", comment="paged ops-team@example.com"),
         )
         resolved = client.post(
             "/incidents/INC-5001/status",
@@ -512,9 +576,8 @@ def test_status_change_is_recorded_with_who_and_a_masked_comment(make_service) -
         ("in_progress", "resolved"),
     ]
     first = repo.status_events[0]
-    assert first["changed_by"] == "Ops 1"
+    assert first["changed_by"] == "lead-1"  # from the session
     assert first["comment"].startswith("paged <EMAIL_")  # masked before it is stored
-    assert repo.status_events[1]["changed_by"] == "local-user"
 
 
 @pytest.mark.parametrize(
@@ -559,7 +622,7 @@ def test_a_stale_or_repeated_status_change_is_409(make_service) -> None:
         ("/incidents/inc-1;drop/status", status_body("in_progress"), 422),
         ("/incidents/INC-5001/status", status_body("closed"), 422),
         ("/incidents/INC-5001/status", status_body("in_progress", -1), 422),
-        ("/incidents/INC-5001/status", status_body("in_progress", changed_by="<b>x</b>"), 422),
+        ("/incidents/INC-5001/status", status_body("in_progress", changed_by="ops-2"), 422),
         ("/incidents/INC-5001/status", {"status": "in_progress"}, 422),
     ],
 )
@@ -571,12 +634,14 @@ def test_bad_status_changes_are_refused(make_service, path, body, code) -> None:
     assert repo.status_events == []
 
 
-def test_review_records_the_name_typed_in_the_ui(make_service) -> None:
+def test_a_review_records_who_is_signed_in(make_service) -> None:
     repo = FakeRepo(run_status="completed")
     with api(make_service(repo)) as client:
-        body = {"decision": "approved", "reviewer": "Ops 1"}
-        assert client.post(f"/runs/{RUN_ID}/review", json=body).status_code == 200
-    assert repo.reviews[0]["reviewer"] == "Ops 1"
+        path = f"/runs/{RUN_ID}/review"
+        as_other = client.post(path, json={"decision": "approved", "reviewer": "ops-2"})
+        assert client.post(path, json={"decision": "approved"}).status_code == 200
+    assert as_other.status_code == 422
+    assert [review["reviewer"] for review in repo.reviews] == ["lead-1"]
 
 
 def test_the_deadline_starts_when_a_worker_picks_the_run_up(make_service) -> None:
@@ -698,6 +763,96 @@ def test_dashboard_counts_demo_runs_and_shows_a_dead_run_as_failed(make_service)
     assert body["resolutions"] == {"resolved": 1, "in_progress": 0, "unresolved": 2}
     assert body["by_level"]["critical"]["unresolved"] == 2
     assert body["bucket"] == "day" and body["trend"][0]["reported"] == 3
+    assert body["review_threshold"] == 0.6
+
+
+class CountingRepo(FakeRepo):
+    """Remembers who the incidents were counted for; each viewer has one of their own."""
+
+    def __init__(self) -> None:
+        """No counts yet."""
+        super().__init__()
+        self.counted: list[str | None] = []
+
+    def incident_overview(self, run_mode: str, viewer: str | None = None) -> list[dict]:
+        """One incident named after the viewer, slow enough for a second request to arrive."""
+        self.counted.append(viewer)
+        time.sleep(0.05)
+        reported_at = datetime(2026, 11, 1, tzinfo=UTC)
+        row = {"incident_id": f"INC-{viewer}", "title": "t", "severity": "SEV3"}
+        return [row | {"reported_at": reported_at, "run_status": None, "run_id": None}]
+
+    def assign(self, *_: Any) -> bool:
+        """The account exists."""
+        return True
+
+
+def test_open_dashboards_share_one_count_per_viewer(make_service, monkeypatch) -> None:
+    repo = CountingRepo()
+    service = make_service(repo)
+    viewers = [None, "member-1", "member-2"] * 10
+    with ThreadPoolExecutor(len(viewers)) as pool:
+        shown = list(pool.map(lambda viewer: service.dashboard(viewer=viewer), viewers))
+    assert sorted(repo.counted, key=str) == [None, "member-1", "member-2"]
+    for viewer, figures in zip(viewers, shown, strict=True):
+        assert [row["incident_id"] for row in figures["incidents"]] == [f"INC-{viewer}"]
+    monkeypatch.setattr(rca_service, "FIGURES_MAX_AGE_S", 0)
+    service.dashboard()
+    assert len(repo.counted) == 4
+
+
+@pytest.mark.parametrize("change", ["create", "assign", "status", "run", "review", "resume"])
+def test_a_change_shows_on_the_dashboard_at_once(make_service, change: str) -> None:
+    repo = CountingRepo()
+    service = make_service(repo)
+    ticket = {
+        "incident_id": "INC-5009",
+        "title": "Checkout is slow",
+        "symptom": "Pages take a minute to load",
+        "severity": "SEV3",
+        "reported_at": datetime(2026, 11, 1, tzinfo=UTC),
+    }
+    if change != "create":
+        stored = {"status": "open", "status_version": 0, "status_changed_at": None}
+        repo.incidents.append(ticket | stored)
+    service.dashboard()
+    if change == "create":
+        service.create_incident(ticket)
+    elif change == "assign":
+        service.assign("INC-5009", "member-1", "lead-1")
+    elif change == "status":
+        service.change_status(
+            "INC-5009", StatusChange(status="in_progress", version=0), changed_by="lead-1"
+        )
+    elif change == "run":
+        service.graph.on_start = lambda state: service.dashboard()  # "analysing" is shown
+        service.start_run("INC-5009", wait=True)
+        assert len(repo.counted) == 2
+    else:
+        repo.run_status = "awaiting_review" if change == "resume" else "completed"
+        service.review(RUN_ID, HumanReview(decision="approved", reviewer="lead-1"))
+    counts = len(repo.counted)
+    service.dashboard()
+    assert len(repo.counted) == counts + 1
+
+
+def test_a_count_that_began_before_a_change_is_not_kept(make_service) -> None:
+    repo = CountingRepo()
+    service = make_service(repo)
+    repo.incidents.append({"incident_id": "INC-5009"})
+    count = repo.incident_overview
+
+    def changed_meanwhile(run_mode: str, viewer: str | None = None) -> list[dict]:
+        """The incident is assigned after the rows were read."""
+        rows = count(run_mode, viewer)
+        if len(repo.counted) == 1:
+            service.assign("INC-5009", "member-1", "lead-1")
+        return rows
+
+    repo.incident_overview = changed_meanwhile
+    service.dashboard()
+    service.dashboard()
+    assert len(repo.counted) == 2
 
 
 def test_dashboard_trend_bucket_is_checked(make_service) -> None:
@@ -789,7 +944,6 @@ def draft_body(**extra: Any) -> dict:
         "fix": "Restored the key and redeployed; mail ops-team@example.com if it returns",
         "verification": "502s stopped",
         "error_codes": ["CFG-4001"],
-        "created_by": "Ops 1",
         **extra,
     }
 
@@ -821,9 +975,9 @@ def test_a_fixed_incident_becomes_a_masked_draft_waiting_for_approval(make_servi
         ("none", "/incidents/INC-5001/kb-drafts", draft_body(), 404),
         ("fixed", "/incidents/INC-5001/kb-drafts", draft_body(error_codes=["bad"]), 422),
         ("fixed", "/incidents/INC-5001/kb-drafts", draft_body(fix=""), 422),
-        ("fixed", "/incidents/INC-5001/kb-drafts", draft_body(created_by="<b>x</b>"), 422),
+        ("fixed", "/incidents/INC-5001/kb-drafts", draft_body(created_by="ops-2"), 422),
     ],
-    ids=["not-fixed-yet", "unknown-incident", "bad-error-code", "empty-fix", "markup-name"],
+    ids=["not-fixed-yet", "unknown-incident", "bad-error-code", "empty-fix", "typed-name"],
 )
 def test_bad_drafts_are_refused(make_service, setup, path, body, code) -> None:
     repo = FakeRepo()
@@ -842,14 +996,12 @@ def test_a_draft_is_decided_once(make_service) -> None:
     fixed_incident(repo)
     with api(make_service(repo)) as client:
         client.post("/incidents/INC-5001/kb-drafts", json=draft_body())
-        approved = client.post(
-            "/kb-drafts/1/decision", json={"decision": "approve", "decided_by": "Lead 2"}
-        )
+        approved = client.post("/kb-drafts/1/decision", json={"decision": "approve"})
         twice = client.post("/kb-drafts/1/decision", json={"decision": "reject"})
         missing = client.post("/kb-drafts/9/decision", json={"decision": "approve"})
         bad_status = client.get("/kb-drafts", params={"status": "live"})
     assert approved.status_code == 200
-    assert (approved.json()["status"], approved.json()["decided_by"]) == ("approved", "Lead 2")
+    assert (approved.json()["status"], approved.json()["decided_by"]) == ("approved", "lead-1")
     assert twice.status_code == 409 and "already approved" in twice.json()["error"]
     assert missing.status_code == 404
     assert bad_status.status_code == 422

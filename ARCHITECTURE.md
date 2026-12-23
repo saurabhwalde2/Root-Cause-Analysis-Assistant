@@ -41,7 +41,7 @@ flowchart TB
 
 | Container | Image | Credentials it receives | Notes |
 |---|---|---|---|
-| `db` | `pgvector/pgvector:0.8.7-pg18` | owner + the three role passwords (for `00_roles.sh`) | Data in a named volume. Init scripts run once, on an empty volume. |
+| `db` | `pgvector/pgvector:0.8.7-pg18`, by digest | owner + the three role passwords (for `00_roles.sh`) | Data in a named volume. Init scripts run once, on an empty volume. |
 | `api` | `docker/app.Dockerfile` | app + agent_ro passwords, Gemini key, pseudonym secret | Non-root (uid 10001). Embedding model baked into the image. Never mounts `data/eval`. |
 | `ui` | same image, different command | `API_BASE_URL` only | Talks to the API, never to the database. |
 | `seed` | same image, profile `seed` | owner credentials, pseudonym secret | Generates the dataset inside the container from a fixed seed, then loads it. A fresh clone needs no files under `data/`. |
@@ -68,9 +68,9 @@ Contracts sit at the bottom so that tools, repositories and agents can all retur
 
 The layering keeps the system easy to change in three ways:
 
-- **Testable without a model or a database.** Agents receive their ports (gateway, tools) through an `AgentContext`. Unit tests pass `FakeLLMGateway` and in-memory tools.
-- **The orchestrator can be swapped.** LangGraph nodes are thin adapters around plain `agents/*.run(inp, ctx)` functions. The plain-Python fallback, or a later Google ADK workflow, replaces `orchestration/` and nothing else.
-- **The provider can be swapped.** Only `gemini_client.py` knows about Google. A different model or provider means a new client behind the same `LLMGateway` port.
+- Testable without a model or a database. Agents receive their ports (gateway, tools) through an `AgentContext`. Unit tests pass `FakeLLMGateway` and in-memory tools.
+- The orchestrator can be swapped. LangGraph nodes are thin adapters around plain `agents/*.run(inp, ctx)` functions. The plain-Python fallback, or a later Google ADK workflow, replaces `orchestration/` and nothing else.
+- The provider can be swapped. Only `gemini_client.py` knows about Google. A different model or provider means a new client behind the same `LLMGateway` port.
 
 ## 4. The agent graph
 
@@ -99,7 +99,7 @@ flowchart TB
     FI --> T((end))
 ```
 
-The graph is fixed. The model never chooses the procedure. It only fills in the steps that need language understanding: summarising log clusters, writing the root-cause report, and checking that the report's claims are supported. Everything that can be computed is computed: error clustering is SQL; the timeline, earliest failing span, dependency walk and change matching are Python; the retrieval query is built from codes and services.
+The graph is fixed, so the model never chooses the procedure. It fills in the steps that need language understanding: summarising log clusters, writing the root-cause report, and checking that the report's claims are supported. Everything that can be computed is computed: error clustering is SQL; the timeline, earliest failing span, dependency walk and change matching are Python; the retrieval query is built from codes and services.
 
 **On-demand agents** come from a registry in `orchestration/routing.py`. Each entry has a trigger (a pure function of the state) and an LLM cost. Adding a specialist means one agent file, one registry entry and one routing test. The model can *suggest* a specialist through an enum field; the suggestion is noted in the trace, but only the trigger starts a specialist.
 
@@ -117,7 +117,7 @@ The run is bounded on every axis, so it always ends in `completed`, `awaiting_re
 | Tool calls per agent turn | 3 | the tool round in `agents/tool_round.py` (allow-list in `tools/registry.py`) |
 | Search attempts / regenerations | 2 / 1 | `Budget` + routing |
 | Graph steps | 25 | `recursion_limit` |
-| Wall-clock per run | 180 s | a run deadline checked by every node and before every LLM attempt or retry |
+| Wall-clock per run | 180 s | checked before every step and every LLM attempt or retry. It limits model time: past it, the remaining steps still run, without the model, so the run ends with a report |
 | SQL per statement | 5 s (tools), 15 s (app) | role settings |
 
 When a node can't afford its LLM call, it runs its deterministic path. When nothing from the LLM is usable, the run returns the **deterministic report**: the earliest failing service from correlation, the best-matching known issue and its resolution steps, confidence capped at 0.4, and review required. That report and the `--no-llm` evaluation baseline are the same code path.
@@ -169,7 +169,7 @@ One Postgres instance, four schemas:
 | Role | Used by | Can do |
 |---|---|---|
 | `rca_owner` | init scripts, seed job | everything; never used by the running API |
-| `rca_app` | API, service layer, checkpointer | read/write its own tables (reviews, model calls and tool calls: insert only), create tables only in `orchestration`; no DELETE, no `eval` |
+| `rca_app` | API, service layer, checkpointer | read/write its own tables (reviews, model calls and tool calls: insert only), create tables only in `orchestration`; DELETE only on `app.sessions` (signing out) and on the checkpoint tables it owns there; no `eval` |
 | `rca_agent_ro` | agent tools (separate pool) | SELECT on logs (without `dataset_tag`), changes, services, KB; read-only transactions; 5 s timeout |
 | `rca_eval` | evaluation harness | read `app`, `kb`, `eval.ground_truth`; insert `eval.results` |
 
@@ -202,7 +202,7 @@ sequenceDiagram
     API->>Svc: resume paused graph, or record review on a finished run
 ```
 
-The UI polls instead of streaming. Polling survives page reloads and needs no websockets. The API is one process: it holds a database lock while it runs, and a second one refuses to start, because the run and review locks live in memory. When it stops, running analyses get 30 seconds to finish. When the API starts, it marks any run still `running` from a previous process as `failed` ("interrupted by restart").
+The UI polls the API, because polling survives page reloads and needs no websockets. The API is one process: it holds a database lock while it runs, and a second one refuses to start, because the run and review locks live in memory. A database restart drops that lock, so each `/health` check (every 10 seconds in Docker, and on each page) takes it back; if another API got it first, `/health` answers 503 and the page says so. When it stops, running analyses get 30 seconds to finish. When the API starts, it marks any run still `running` from a previous API process as `failed` ("interrupted by restart"). An evaluation runs outside the API, so its runs are left alone unless they are too old to be alive.
 
 ## 9. Technology choices
 
@@ -233,4 +233,4 @@ Agents are plain typed functions, tools are plain annotated functions, and the m
 
 ## 12. Out of scope for the POC
 
-Real log sources and streaming ingestion; metrics and traces as inputs; automatic remediation (the assistant never executes a fix); authentication and multi-tenancy; letting the LLM write SQL; fine-tuning and rerankers; production SLAs. The production backlog is in [SECURITY.md](SECURITY.md#production-backlog) and [README.md](README.md#limitations-and-next-steps).
+Real log sources and streaming ingestion; metrics and traces as inputs; automatic remediation (the assistant never executes a fix); single sign-on and multi-tenancy; letting the LLM write SQL; fine-tuning and rerankers; production SLAs. The production backlog is in [SECURITY.md](SECURITY.md#production-backlog) and [README.md](README.md#limitations-and-next-steps).

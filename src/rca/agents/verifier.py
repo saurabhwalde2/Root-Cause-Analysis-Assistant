@@ -182,7 +182,7 @@ def _ask_model(
             untrusted("evidence", f'id="{hit.ref_id}" {hit.content}')
             for hit in knowledge.shown_hits
         ],
-        f"<report>\n{report_text}\n</report>",
+        untrusted("report", report_text),
         "Task: list the report's unsupported claims and fix steps, and give a verdict.",
     ]
     result = ctx.llm(
@@ -199,10 +199,9 @@ def _ask_model(
     # the report was built), so only steps of the model's own can be flagged.
     own_steps = {step.order for step in report.recommended_fix if not step.source_ref}
     steps = sorted({number for number in answer.unsupported_steps if number in own_steps})
-    if answer.verdict == "supported":
-        return [], steps, True
+    # A named claim counts even if the verdict says "supported": the two can disagree.
     claims = [claim.strip()[:300] for claim in answer.unsupported_claims if claim.strip()]
-    return claims, steps, False
+    return claims, steps, answer.verdict == "supported"
 
 
 def _steps_block(report: RootCauseReport) -> str:
@@ -225,7 +224,7 @@ def _changes_block(change: ChangeReport | None) -> list[str]:
         f"[{candidate.ref_id}] {candidate.service.value}: {candidate.summary}"
         for candidate in change.candidates
     )
-    return [f"<changes>\n{lines}\n</changes>"]
+    return [untrusted("changes", lines)]
 
 
 def _still_present(claim: str, report_text: str) -> bool:

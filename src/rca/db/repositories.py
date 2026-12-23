@@ -315,13 +315,14 @@ class Repository:
         )
         return bool(rows)
 
-    def sweep_orphans(self, older_than_s: int) -> int:
-        """Fail runs left 'running' by a previous process (e.g. the API restarted mid-run)."""
+    def sweep_orphans(self, run_mode: str, older_than_s: int) -> int:
+        """Fail every 'running' run of `run_mode`, and those of other modes past `older_than_s`."""
         rows = self._exec(
             "UPDATE app.analysis_runs SET status = 'failed', finished_at = now(), "
             "error = 'interrupted by restart' WHERE status = 'running' "
-            "AND started_at < now() - make_interval(secs => %s) RETURNING run_id",
-            (older_than_s,),
+            "AND (run_mode = %s OR started_at < now() - make_interval(secs => %s)) "
+            "RETURNING run_id",
+            (run_mode, older_than_s),
         )
         return len(rows)
 
@@ -336,20 +337,39 @@ class Repository:
         return bool(rows)
 
     # ------------------------------------------------------------------ reads for the API
-    def list_incidents(self, limit: int | None = None, offset: int = 0) -> list[dict]:
-        """Incidents oldest first: `limit` of them after skipping `offset` (all if no limit)."""
+    # In these, `viewer` is a member's username: only incidents they created or are assigned to
+    # come back. None means everything, for leads and for jobs that are not a person.
+    def list_incidents(
+        self,
+        limit: int | None = None,
+        offset: int = 0,
+        viewer: str | None = None,
+        assigned_to: str | None = None,
+    ) -> list[dict]:
+        """Incidents oldest first: `limit` of them after skipping `offset` (all if no limit).
+
+        Only those `viewer` may see and, if given, those assigned to `assigned_to`.
+        """
         return self._dicts(
-            "SELECT incident_id, title, symptom, severity, reported_at, affected_services, status "
-            "FROM app.incidents ORDER BY reported_at, incident_id LIMIT %s OFFSET %s",
-            (limit, offset),
+            "SELECT incident_id, title, symptom, severity, reported_at, affected_services, "
+            "status, created_by, assigned_to FROM app.incidents "
+            "WHERE (%(viewer)s::text IS NULL OR %(viewer)s IN (created_by, assigned_to)) "
+            "AND (%(assigned_to)s::text IS NULL OR assigned_to = %(assigned_to)s) "
+            "ORDER BY reported_at, incident_id LIMIT %(limit)s OFFSET %(offset)s",
+            {"viewer": viewer, "assigned_to": assigned_to, "limit": limit, "offset": offset},
         )
 
-    def count_incidents(self) -> int:
-        """How many incidents are stored."""
-        return self._exec("SELECT count(*) FROM app.incidents")[0][0]
+    def count_incidents(self, viewer: str | None = None, assigned_to: str | None = None) -> int:
+        """How many incidents `list_incidents` has for the same `viewer` and `assigned_to`."""
+        return self._exec(
+            "SELECT count(*) FROM app.incidents "
+            "WHERE (%(viewer)s::text IS NULL OR %(viewer)s IN (created_by, assigned_to)) "
+            "AND (%(assigned_to)s::text IS NULL OR assigned_to = %(assigned_to)s)",
+            {"viewer": viewer, "assigned_to": assigned_to},
+        )[0][0]
 
-    def incident_overview(self, run_mode: str) -> list[dict]:
-        """Every incident, oldest first, with its latest `run_mode` run, report and review.
+    def incident_overview(self, run_mode: str, viewer: str | None = None) -> list[dict]:
+        """Incidents, oldest first, with their latest `run_mode` run, report and review.
 
         Run, report and review columns are null for an incident with no such run.
         """
@@ -358,25 +378,41 @@ class Repository:
             "r.run_id::text AS run_id, r.status AS run_status, r.started_at, r.finished_at, "
             "rep.root_cause_category, rep.origin_service, rep.confidence, rep.needs_review, "
             "hr.decision AS review_decision, hr.corrected_category, hr.corrected_origin, "
-            "hr.reviewed_at, i.status AS incident_status, i.status_changed_at "
+            "hr.reviewed_at, i.status AS incident_status, i.status_changed_at, i.assigned_to "
             "FROM app.incidents i "
             "LEFT JOIN LATERAL (SELECT run_id, status, started_at, finished_at "
-            "  FROM app.analysis_runs WHERE incident_id = i.incident_id AND run_mode = %s "
+            "  FROM app.analysis_runs WHERE incident_id = i.incident_id "
+            "  AND run_mode = %(run_mode)s "
             "  ORDER BY started_at DESC LIMIT 1) r ON true "
             "LEFT JOIN app.rca_reports rep ON rep.run_id = r.run_id "
             "LEFT JOIN LATERAL (SELECT decision, corrected_category, corrected_origin, "
             "  reviewed_at "
             "  FROM app.human_reviews WHERE run_id = r.run_id "
             "  ORDER BY reviewed_at DESC, review_id DESC LIMIT 1) hr ON true "
-            "ORDER BY i.reported_at",
-            (run_mode,),
+            "WHERE %(viewer)s::text IS NULL OR %(viewer)s IN (i.created_by, i.assigned_to) "
+            "ORDER BY i.reported_at, i.incident_id",
+            {"run_mode": run_mode, "viewer": viewer},
         )
+
+    def latest_run_id(self, incident_id: str, run_mode: str) -> str | None:
+        """The run `incident_overview` shows for this incident, or None if it has no such run."""
+        rows = self._dicts(
+            "SELECT run_id::text AS run_id FROM app.analysis_runs "
+            "WHERE incident_id = %s AND run_mode = %s ORDER BY started_at DESC LIMIT 1",
+            (incident_id, run_mode),
+        )
+        return rows[0]["run_id"] if rows else None
+
+    def run_incident(self, run_id: str) -> str | None:
+        """The incident a run belongs to, or None for an unknown run."""
+        rows = self._dicts("SELECT incident_id FROM app.analysis_runs WHERE run_id = %s", (run_id,))
+        return rows[0]["incident_id"] if rows else None
 
     def get_incident(self, incident_id: str) -> dict | None:
         """One incident row, or None."""
         rows = self._dicts(
             "SELECT incident_id, title, symptom, severity, reported_at, affected_services, "
-            "status, status_version, status_changed_at "
+            "status, status_version, status_changed_at, created_by, assigned_to "
             "FROM app.incidents WHERE incident_id = %s",
             (incident_id,),
         )
@@ -458,16 +494,50 @@ class Repository:
         )
         return rows[0] if rows else None
 
-    def list_kb_drafts(self, status: str | None = None, limit: int = 100) -> list[dict]:
-        """Drafts, newest first, optionally only those in `status`."""
+    def list_kb_drafts(
+        self,
+        status: str | None = None,
+        limit: int = 100,
+        viewer: str | None = None,
+        offset: int = 0,
+        incident_id: str | None = None,
+    ) -> list[dict]:
+        """A page of the drafts, newest first, optionally only one `status` or incident.
+
+        A member gets the drafts of the incidents they may see, and every published one.
+        """
         return self._dicts(
             "SELECT draft_id, incident_id, title, category, origin_service, error_codes, symptoms, "
             "cause, fix, verification, status, created_by, created_at, decided_by, decided_at, "
-            "published_doc_id, published_at FROM app.kb_drafts "
-            "WHERE %(status)s::text IS NULL OR status = %(status)s "
-            "ORDER BY created_at DESC, draft_id DESC LIMIT %(limit)s",
-            {"status": status, "limit": limit},
+            "published_doc_id, published_at FROM app.kb_drafts d "
+            "WHERE (%(status)s::text IS NULL OR status = %(status)s) "
+            "AND (%(incident_id)s::text IS NULL OR incident_id = %(incident_id)s) "
+            "AND (%(viewer)s::text IS NULL OR status = 'published' OR EXISTS ("
+            "  SELECT 1 FROM app.incidents i WHERE i.incident_id = d.incident_id "
+            "  AND %(viewer)s IN (i.created_by, i.assigned_to))) "
+            "ORDER BY created_at DESC, draft_id DESC LIMIT %(limit)s OFFSET %(offset)s",
+            {
+                "status": status,
+                "incident_id": incident_id,
+                "viewer": viewer,
+                "limit": limit,
+                "offset": offset,
+            },
         )
+
+    def count_kb_drafts(
+        self, status: str | None = None, viewer: str | None = None, incident_id: str | None = None
+    ) -> int:
+        """How many drafts `list_kb_drafts` has for the same choices."""
+        return self._exec(
+            "SELECT count(*) FROM app.kb_drafts d "
+            "WHERE (%(status)s::text IS NULL OR status = %(status)s) "
+            "AND (%(incident_id)s::text IS NULL OR incident_id = %(incident_id)s) "
+            "AND (%(viewer)s::text IS NULL OR status = 'published' OR EXISTS ("
+            "  SELECT 1 FROM app.incidents i WHERE i.incident_id = d.incident_id "
+            "  AND %(viewer)s IN (i.created_by, i.assigned_to)))",
+            {"status": status, "incident_id": incident_id, "viewer": viewer},
+        )[0][0]
 
     def decide_kb_draft(self, draft_id: int, to_status: str, decided_by: str) -> bool:
         """Approve or reject a draft that is still waiting; False if it was already decided."""
@@ -478,13 +548,13 @@ class Repository:
         )
         return bool(rows)
 
-    def create_incident(self, incident: dict) -> None:
-        """Insert a (masked) incident."""
+    def create_incident(self, incident: dict, created_by: str | None = None) -> None:
+        """Insert a (masked) incident; `created_by` is the username of whoever added it."""
         self._exec(
             "INSERT INTO app.incidents (incident_id, title, reported_at, severity, symptom, "
-            "affected_services) VALUES (%(incident_id)s, %(title)s, %(reported_at)s, "
-            "%(severity)s, %(symptom)s, %(affected_services)s)",
-            incident,
+            "affected_services, created_by) VALUES (%(incident_id)s, %(title)s, %(reported_at)s, "
+            "%(severity)s, %(symptom)s, %(affected_services)s, %(created_by)s)",
+            {**incident, "created_by": created_by},
         )
 
     def set_window(self, incident_id: str, start: Any, end: Any) -> None:
@@ -537,3 +607,134 @@ class Repository:
             "FROM app.log_events WHERE log_id = ANY(%s) ORDER BY ts",
             (log_ids,),
         )
+
+    def assign(self, incident_id: str, assigned_to: str | None, assigned_by: str) -> bool:
+        """Assign an incident (None: to nobody) and record who did it, in one transaction.
+
+        False, and nothing is written, if `assigned_to` is not an active account.
+        """
+        with self.transaction():
+            if assigned_to is not None and not self._exec(
+                "SELECT 1 FROM app.users WHERE username = %s AND active", (assigned_to,)
+            ):
+                return False
+            changed = self._exec(
+                "UPDATE app.incidents SET assigned_to = %(to)s WHERE incident_id = %(id)s "
+                "AND assigned_to IS DISTINCT FROM %(to)s RETURNING 1",
+                {"to": assigned_to, "id": incident_id},
+            )
+            if changed:
+                self._exec(
+                    "INSERT INTO app.incident_assignments (incident_id, assigned_to, assigned_by) "
+                    "VALUES (%s, %s, %s)",
+                    (incident_id, assigned_to, assigned_by),
+                )
+        return True
+
+    def new_assignments(self, username: str) -> list[dict]:
+        """Incidents someone else gave `username` that they have not opened yet, newest first."""
+        return self._dicts(
+            "SELECT i.incident_id, i.title, a.assigned_by FROM app.incidents i "
+            "JOIN LATERAL (SELECT assignment_id, assigned_by, seen_at "
+            "  FROM app.incident_assignments WHERE incident_id = i.incident_id "
+            "  ORDER BY assignment_id DESC LIMIT 1) a ON true "
+            "WHERE i.assigned_to = %(name)s AND a.seen_at IS NULL AND a.assigned_by <> %(name)s "
+            "ORDER BY a.assignment_id DESC",
+            {"name": username},
+        )
+
+    def mark_assignment_seen(self, incident_id: str, username: str) -> None:
+        """Record that `username` opened an incident assigned to them; no effect the next time."""
+        self._exec(
+            "UPDATE app.incident_assignments SET seen_at = now() "
+            "WHERE incident_id = %s AND assigned_to = %s AND seen_at IS NULL",
+            (incident_id, username),
+        )
+
+    # ------------------------------------------------------------------ accounts
+    def create_user(self, username: str, password_hash: str) -> bool:
+        """Add an account as a member; False if the username is taken."""
+        rows = self._exec(
+            "INSERT INTO app.users (username, password_hash) VALUES (%s, %s) "
+            "ON CONFLICT DO NOTHING RETURNING 1",
+            (username, password_hash),
+        )
+        return bool(rows)
+
+    def password_hash(self, username: str) -> str | None:
+        """The stored hash of an active account, or None."""
+        rows = self._exec(
+            "SELECT password_hash FROM app.users WHERE username = %s AND active", (username,)
+        )
+        return rows[0][0] if rows else None
+
+    def set_password(self, username: str, password_hash: str, keep: str | None = None) -> bool:
+        """Replace a password and end the account's sessions, except the one whose hash is `keep`.
+
+        False if there is no such account.
+        """
+        with self.transaction():
+            rows = self._exec(
+                "UPDATE app.users SET password_hash = %s WHERE username = %s RETURNING 1",
+                (password_hash, username),
+            )
+            self._exec(
+                "DELETE FROM app.sessions WHERE username = %s "
+                "AND token_hash IS DISTINCT FROM %s::text",
+                (username, keep),
+            )
+        return bool(rows)
+
+    def list_users(self) -> list[dict]:
+        """Every account by name, without its password hash."""
+        return self._dicts(
+            "SELECT username, role, active, created_at FROM app.users ORDER BY username"
+        )
+
+    def change_user(self, username: str, role: str | None, active: bool | None) -> bool:
+        """Set the role, the active flag or both; switching off ends the account's sessions.
+
+        False, and nothing is written, if it would leave no active lead. An unknown username
+        changes nothing.
+        """
+        with self.transaction():
+            # Locked in one order, so two leads demoting each other cannot both succeed.
+            leads = self._exec(
+                "SELECT username FROM app.users WHERE role = 'lead' AND active "
+                "ORDER BY username FOR UPDATE"
+            )
+            stops_leading = role == "member" or active is False
+            if stops_leading and [row[0] for row in leads] == [username]:
+                return False
+            self._exec(
+                "UPDATE app.users SET role = coalesce(%s, role), active = coalesce(%s, active) "
+                "WHERE username = %s",
+                (role, active, username),
+            )
+            if active is False:
+                self._exec("DELETE FROM app.sessions WHERE username = %s", (username,))
+        return True
+
+    def start_session(self, token_hash: str, username: str, hours: int) -> bool:
+        """Store a sign-in and drop the expired ones; False if the account was switched off."""
+        self._exec("DELETE FROM app.sessions WHERE expires_at <= now()")
+        rows = self._exec(
+            "INSERT INTO app.sessions (token_hash, username, expires_at) "
+            "SELECT %s, username, now() + make_interval(hours => %s) FROM app.users "
+            "WHERE username = %s AND active RETURNING 1",
+            (token_hash, hours, username),
+        )
+        return bool(rows)
+
+    def session_user(self, token_hash: str) -> dict | None:
+        """The username and role behind a sign-in that is still valid, or None."""
+        rows = self._dicts(
+            "SELECT u.username, u.role FROM app.sessions s JOIN app.users u USING (username) "
+            "WHERE s.token_hash = %s AND s.expires_at > now() AND u.active",
+            (token_hash,),
+        )
+        return rows[0] if rows else None
+
+    def end_session(self, token_hash: str) -> None:
+        """Forget a sign-in."""
+        self._exec("DELETE FROM app.sessions WHERE token_hash = %s", (token_hash,))

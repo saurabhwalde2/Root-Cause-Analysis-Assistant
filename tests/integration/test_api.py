@@ -4,6 +4,7 @@ import time
 
 import pytest
 from fastapi.testclient import TestClient
+from tests.accounts import account
 
 from rca.api.main import create_app
 from rca.db.pool import connect
@@ -27,7 +28,9 @@ def client(settings, db_available):
         svc = RCAService(deps, saver, default_run_mode="test")
         return svc, lambda: (svc.shutdown(), pool.close(), deps.close())
 
-    with TestClient(create_app(factory), base_url="http://localhost") as c:
+    app = create_app(factory)
+    with TestClient(app, base_url="http://localhost") as c, account(settings, "lead") as (_, token):
+        c.headers["Authorization"] = f"Bearer {token}"
         if not c.get("/incidents").json():
             pytest.skip("no dataset loaded")
         yield c
@@ -184,6 +187,16 @@ def test_reading_an_old_run_this_process_still_holds_leaves_it_running(client, s
         service.deps.repo.finish_run(
             queued, "failed", settings.llm_model_fallback, False, "test cleanup"
         )
+
+
+def test_the_latest_run_is_the_one_the_dashboard_shows(client) -> None:
+    rows = client.get("/dashboard").json()["incidents"]
+    analysed = [row for row in rows if row["run_id"]][:3]
+    never = [row for row in rows if not row["run_id"]][:1]
+    assert analysed and never
+    for row in analysed + never:
+        run = client.get(f"/incidents/{row['incident_id']}/latest-run").json()["run"]
+        assert (run and run["run_id"]) == row["run_id"]
 
 
 def test_dashboard_counts_every_incident_once(client) -> None:

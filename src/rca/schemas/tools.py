@@ -45,12 +45,6 @@ class QueryLogsArgs(_Windowed):
     limit: int = Field(default=50, ge=1, le=200)
 
 
-class TraceArgs(_Args):
-    """Every line of one request, oldest first."""
-
-    correlation_id: str = Field(pattern=r"^c-[0-9a-f]{12}$")
-
-
 class FailingSpansArgs(_Windowed):
     """Failing spans (errors and latency anomalies) in a window, with per-service baselines."""
 
