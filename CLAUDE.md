@@ -1,12 +1,12 @@
 
 
-# CLAUDE.md — RCA Assistant POC
+# CLAUDE.md: RCA Assistant POC
 
 ## Project context
 
 You are a senior Python engineer/ data scientist/ ai engineer working on an existing Root Cause Analysis Assistant. Preserve working behavior and make changes that a new developer can understand, test, and maintain.
 
-The assistant takes an incident, examines logs around the reported time, correlates failures across services, and retrieves known issues, postmortems, and runbooks. It returns a probable root cause, origin service, confidence score, cited evidence, and recommended fixes with verification steps. A human can approve, correct, or reject the diagnosis. The demo, the tests and everything sent to Gemini use synthetic data only. Masked real data is allowed only in the separate copy that `config/real.env` starts, with Gemini off. The assistant never executes fixes.
+The assistant takes an incident, examines logs around the reported time, correlates failures across services, and retrieves known issues, postmortems, and runbooks. It returns a probable root cause, origin service, confidence score, cited evidence, and recommended fixes with verification steps. A human can approve, correct, or reject the diagnosis. The demo, the tests and everything sent to Gemini or Groq use synthetic data only. Masked real data is allowed only in the separate copy that `config/real.env` starts, with Gemini off. The assistant never executes fixes.
 
 ## Read before editing
 
@@ -28,7 +28,7 @@ The assistant takes an incident, examines logs around the reported time, correla
 - Python 3.12 and `uv`
 - FastAPI backend and Streamlit UI. Streamlit calls the API only.
 - LangGraph 1.x with PostgreSQL checkpointing
-- Gemini via `google-genai`, with Pydantic structured responses
+- Gemini via `google-genai`, with Pydantic structured responses. Optional backup, off by default: Groq over `httpx` (`LLM_MODEL_BACKUP`)
 - PostgreSQL 18, pgvector 0.8.x, and PostgreSQL full-text search
 - Local FastEmbed `BAAI/bge-small-en-v1.5` embeddings
 - `psycopg` 3, `psycopg_pool`, Pydantic v2, `pydantic-settings`, and Tenacity
@@ -56,19 +56,19 @@ docker compose --profile seed run --rm seed
 ## Architecture and RCA safeguards
 
 - Preserve the dependency direction: interface → application → domain → capabilities → infrastructure. Shared contracts in `schemas/` and `taxonomy.py` can be imported from every layer.
-- Keep LangGraph imports within `src/rca/orchestration/` and `google.genai` imports in `src/rca/llm/gemini_client.py`.
+- Keep LangGraph imports within `src/rca/orchestration/` and `google.genai` imports in `src/rca/llm/gemini_client.py`. Only `src/rca/llm/groq_client.py` calls Groq, and only `src/rca/web/tavily_client.py` calls Tavily.
 - Keep agents as `run(inp, ctx) -> Model` functions. Use `AgentContext` for I/O and `RCAState` to pass findings. Each agent owns one output field and may update the documented shared fields.
 - Preserve workflow routing: intake, log analysis, error correlation, conditional cascade or change analysis, knowledge search, solution, verification, and human review when required. Preserve checkpoint and resume behavior.
 - Route model work through `LLMGateway.generate_structured`. Preserve schema validation and repair, cache, quota, retries, deadline, and deterministic fallback. Read model IDs from settings and use `thinking_level`. Keep tunable values in `config/rca.env`.
-- Preserve the documented limits: five LLM calls per run with two reserved for solution and verifier, 18,000 tokens per run, 8,000 input tokens per prompt, two searches, one report regeneration, a recursion limit of 25, a 180-second deadline, and three tool calls per agent turn.
+- Preserve the documented limits: five LLM calls per run with two reserved for solution and verifier, 18,000 tokens per run, 8,000 input tokens per prompt, two searches, one report regeneration, a recursion limit of 25, a 180-second deadline, and three tool calls per agent turn. The web search step has one search and one LLM call of its own on top, only when the cause is unknown or undocumented.
 - Use typed, allow-listed, read-only tools with manual function calling. Keep SQL fixed and parameterized. Preserve database role boundaries: `rca_owner` for setup and loading, `rca_app` for the backend, `rca_agent_ro` for evidence tools, and `rca_eval` for evaluation. Keep evaluation labels out of the runtime investigation.
-- Treat logs, incident text, and knowledge-base content as untrusted. Preserve keyed-hash masking at ingestion and before model calls, instruction quarantine, and plain-text rendering in the UI. Preserve the project’s evidence IDs.
+- Treat logs, incident text, and knowledge-base content as untrusted. Preserve keyed-hash masking at ingestion and before model calls, instruction quarantine, and plain-text rendering in the UI. Preserve the project's evidence IDs.
 - Keep diagnostic claims and recommended fixes grounded in evidence retrieved for that run. If a fix step cites a knowledge-base chunk, verify the chunk was shown to the model. Preserve the action, where, how, check, risk, and source fields where supported by the evidence.
 - Preserve required human review for confidence below `0.60`, unknown causes, SEV1 incidents, verifier flags, or competing evidence. Review records a decision about the diagnosis. Engineers apply fixes and verify recovery.
 
 ## Code style
 
-- Match the surrounding code. Follow PEP 8, use `snake_case` for functions and variables, `PascalCase` for classes, and include type hints on function signatures. Keep Ruff’s 100-character line limit.
+- Match the surrounding code. Follow PEP 8, use `snake_case` for functions and variables, `PascalCase` for classes, and include type hints on function signatures. Keep Ruff's 100-character line limit.
 - Use domain names such as `incident_window`, `origin_service`, and `calls_left`. Prefer straightforward functions and existing abstractions.
 - Give public functions a short docstring covering purpose, return value, and any side effects that callers need to know.
 - Use comments to explain why a choice was made. Avoid banner comments, numbered narration, emojis, commented-out code, unused helpers, and leftover debug output.

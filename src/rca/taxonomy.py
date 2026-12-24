@@ -189,6 +189,8 @@ _SERVICE_LIST = tuple(
 )
 
 SERVICES: dict[ServiceId, ServiceInfo] = {info.service_id: info for info in _SERVICE_LIST}
+# Stands for any system the catalog does not have; None if the catalog leaves it out.
+UNLISTED = parse_service("unlisted-system")
 
 
 def services_in(domain: str) -> tuple[ServiceId, ...]:

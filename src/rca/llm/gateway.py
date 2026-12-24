@@ -9,11 +9,15 @@ Every call goes through these steps, in order:
     5. check the daily quota and wait for the rate limiter, never past the run deadline
     6. send the request, retrying 429/5xx/timeouts with backoff while the run deadline allows;
        a model that keeps failing is paused and not asked again until the pause is over
-    7. if the default model keeps failing or is paused, try the fallback model
-    8. validate the answer against the schema; if it is malformed, ask once for a repair,
+    7. validate the answer against the schema; if it is malformed, ask once for a repair,
        which goes through steps 1, 2, 4 and 5 again (the model's own answer is untrusted too)
+    8. if the model could not give a valid answer, for any reason, ask the next one: the default
+       model, the fallback model, then the backup provider's model if one is set. While another
+       model could still answer, retries leave it the time for one request
 
 Every physical request (including failed attempts and cache hits) is recorded in app.llm_calls.
+Each model that is given up on is logged as a `model_switch` event with the reason, and
+listed in `LLMResult.switches` (or `exc.switches`).
 A call that fails after reaching the model carries what it used in `exc.spent`, so the run
 budget is charged for it as well.
 """
@@ -51,15 +55,39 @@ from rca.llm.cache import cache_key
 from rca.llm.gemini_client import RawResponse
 from rca.llm.rate_limiter import DailyQuota, FailurePause, TokenBucket
 from rca.privacy.masking import mask_text
-from rca.schemas.llm import LLMResult, Thinking, ToolDecl, ToolRequest, Usage
+from rca.schemas.llm import (
+    LLMResult,
+    ModelSwitch,
+    SwitchReason,
+    Thinking,
+    ToolDecl,
+    ToolRequest,
+    Usage,
+)
 from rca.security.guards import clean_prompt_part, untrusted
 
 log = logging.getLogger(__name__)
 T = TypeVar("T", bound=BaseModel)
 CHARS_PER_TOKEN = 3.5
 RETRYABLE = (LLMRateLimited, LLMTimeout, LLMServerError)
-MAX_ATTEMPTS_ON_RATE_LIMIT = 4  # first try + 3 retries
-MAX_ATTEMPTS_OTHERWISE = 3  # first try + 2 retries
+MAX_ATTEMPTS = 3  # first try + 2 retries
+# While another model could answer, waiting for this one is worth less: one retry after a 429 or
+# a timeout (each costs up to 30 s), and none if the provider asks for a longer wait than this.
+MAX_ATTEMPTS_WITH_NEXT = 2
+LONG_WAIT_S = 10
+SWITCH_REASONS: list[tuple[type[RCAError], SwitchReason]] = [  # a subclass before its parent
+    (QuotaExhausted, "daily_quota"),
+    (LLMRateLimited, "rate_limit"),
+    (LLMTimeout, "timeout"),
+    (LLMServerError, "server_error"),
+    (LLMModelNotFound, "model_gone"),
+    (LLMRequestRejected, "rejected"),
+    (LLMPaused, "paused"),
+    (LLMBadOutput, "bad_answer"),
+    (DeadlineExceeded, "no_time"),
+    (PromptTooLarge, "prompt_too_large"),
+    (BudgetExceeded, "no_tokens"),
+]
 
 
 class LLMGateway(Protocol):
@@ -85,7 +113,7 @@ class LLMGateway(Protocol):
 
 
 class LLMClient(Protocol):
-    """A provider adapter that sends one request (GeminiClient in the app)."""
+    """A provider adapter that sends one request (GeminiClient or GroqClient in the app)."""
 
     def generate(
         self,
@@ -149,9 +177,10 @@ class _Ledger:
     """What one generate_structured call has used so far, across retries, fallback and repair.
 
     A logical request (the first prompt, or the repair) counts once when it first reaches a
-    model; retries and the fallback model resend the same request and do not count again.
+    model; retries and the next model resend the same request and do not count again.
     """
 
+    switches: list[ModelSwitch] = field(default_factory=list)
     sent: set[str] = field(default_factory=set)
     spent: Spent = field(default_factory=Spent)
 
@@ -203,28 +232,40 @@ class GeminiGateway:
         sleep: Callable[[float], None] = time.sleep,
         clock: Callable[[], float] = time.time,
         pause_clock: Callable[[], float] = time.monotonic,
+        backup_client: LLMClient | None = None,
     ) -> None:
-        """Wire the client, settings and store; one rate limiter and failure pause per model."""
-        self._client = client
+        """Wire the clients, settings and store; one rate limiter and failure pause per model.
+
+        `backup_client` answers for `llm_model_backup`, the last model asked; None = no backup.
+        """
+        # In the order they are asked.
+        self._clients = {
+            model: client for model in (settings.llm_model_default, settings.llm_model_fallback)
+        }
+        self._backup = settings.llm_model_backup if backup_client else ""
+        if backup_client and self._backup:
+            self._clients[self._backup] = backup_client
         self._settings = settings
         self._store = store
         self._secret = secret
         self._sleep = sleep  # used only for retry backoff, so tests can skip the waiting
         self._clock = clock
-        requests_per_minute = settings.llm_rpm * settings.llm_rpm_target_fraction
-        models = {settings.llm_model_default, settings.llm_model_fallback}
-        self._rate_limiters = {model: TokenBucket(requests_per_minute) for model in models}
-        self._quota = DailyQuota(
-            settings.llm_rpd,
-            settings.llm_rpd_stop_fraction,
-            store.requests_today,
-            settings.llm_rpd_warn_fraction,
-        )
+        self._rate_limiters: dict[str, TokenBucket] = {}
+        self._quotas: dict[str, DailyQuota] = {}
+        for model in self._clients:
+            limits = settings.model_limits(model)
+            self._rate_limiters[model] = TokenBucket(limits.rpm * settings.llm_rpm_target_fraction)
+            self._quotas[model] = DailyQuota(
+                limits.rpd,
+                settings.llm_rpd_stop_fraction,
+                store.requests_today,
+                settings.llm_rpd_warn_fraction,
+            )
         self._pauses = {
             model: FailurePause(
                 settings.llm_pause_after_failures, settings.llm_pause_s, pause_clock
             )
-            for model in models
+            for model in self._clients
         }
         self.payload_log: list[str] = []  # filled only when LLM_LOG_PAYLOADS=true (tests)
 
@@ -248,7 +289,8 @@ class GeminiGateway:
         """Send one prompt and return a validated answer (or, with `tools`, tool requests).
 
         `max_calls` and `max_tokens` are what this call may charge to the run budget (a repair
-        needs 2 calls). On failure, `exc.spent` says what was used anyway.
+        needs 2 calls). On failure, `exc.spent` says what was used anyway and `exc.switches`
+        why each model was given up on.
         """
         ledger = _Ledger()
         request = _Request(
@@ -263,8 +305,11 @@ class GeminiGateway:
             agent=agent,
         )
         try:
-            return self._generate(request, schema, max_calls, max_tokens, prompt_version, ledger)
+            result = self._generate(request, schema, max_calls, max_tokens, prompt_version, ledger)
+            result.switches = ledger.switches
+            return result
         except RCAError as exc:
+            exc.switches = ledger.switches
             if ledger.spent.calls:
                 exc.spent = ledger.spent
             raise
@@ -299,16 +344,17 @@ class GeminiGateway:
             response = RawResponse(
                 text=cached.get("text"), function_calls=cached.get("function_calls", [])
             )
-            result = self._interpret(response, None, schema, request, model, 1, None, ledger)
+            result = self._interpret(
+                response, None, schema, request, model, 1, None, ledger, has_next=False
+            )
             result.cached = True
             return result
 
         self._check_tokens(request, max_tokens, ledger)
-        response, used_model, record = self._send_with_fallback(model, request, ledger)
-        result = self._interpret(
-            response, record, schema, request, used_model, max_calls, max_tokens, ledger
-        )
+        response, result = self._ask_models(request, schema, max_calls, max_tokens, ledger)
+        used_model = result.model
         result.used_fallback_model = used_model != model
+        result.used_backup_provider = bool(self._backup) and used_model == self._backup
         # The key names the requested model, so a fallback model's answer is not stored under
         # it: a later hit would be recorded as the requested model's answer.
         if self._settings.llm_cache_enabled and not result.repaired and used_model == model:
@@ -348,54 +394,129 @@ class GeminiGateway:
         masked, _ = mask_text(part, self._secret)
         return clean_prompt_part(masked)
 
-    def _send_with_fallback(
-        self, model: str, request: _Request, ledger: _Ledger
-    ) -> tuple[RawResponse, str, LLMCallRecord]:
-        """Try the requested model, then the fallback model; return (response, model, record)."""
-        candidates = list(dict.fromkeys([model, self._settings.llm_model_fallback]))
-        problems: list[str] = []
-        quota_exhausted = 0
-        for candidate in candidates:
+    def _ask_models(
+        self,
+        request: _Request,
+        schema: type[T],
+        max_calls: int,
+        max_tokens: int | None,
+        ledger: _Ledger,
+    ) -> tuple[RawResponse, LLMResult[T]]:
+        """Ask each model in turn until one gives a valid answer; return it raw and validated.
+
+        Every model gets the same prompt, so one that takes over needs nothing from the last.
+        """
+        failed: list[tuple[str, RCAError]] = []
+        refused_by: list[LLMClient] = []  # providers that refused the key or the request
+        models = list(self._clients)
+        for position, model in enumerate(models):
+            if any(self._clients[model] is client for client in refused_by):
+                continue
+            has_next = any(self._can_answer(other, request) for other in models[position + 1 :])
             try:
-                self._quota.check(candidate)
-                response, record = self._send(candidate, request, ledger)
-                return response, candidate, record
-            except RETRYABLE as exc:  # retries used up on this model; try the next one
-                problems.append(f"{candidate}: {type(exc).__name__}")
-            except (LLMPaused, LLMModelNotFound) as exc:
-                problems.append(str(exc))
-            except QuotaExhausted as exc:
-                quota_exhausted += 1
-                problems.append(str(exc))
-            except LLMRequestRejected as exc:  # bad key or bad request: another model won't help
-                raise LLMUnavailable(str(exc)) from None
-        if quota_exhausted == len(candidates):
-            raise QuotaExhausted("; ".join(problems))
-        raise LLMUnavailable("; ".join(problems))
+                self._check_fits(model, request)
+                self._check_tokens(request, max_tokens, ledger)
+                self._quotas[model].check(model)
+                response, record = self._send(model, request, ledger, has_next)
+                result = self._interpret(
+                    response,
+                    record,
+                    schema,
+                    request,
+                    model,
+                    max_calls,
+                    max_tokens,
+                    ledger,
+                    has_next,
+                )
+            except RCAError as exc:
+                failed.append((model, exc))
+                # Another model of the same provider would get the same refusal; a model the
+                # provider no longer offers says nothing about its others.
+                if isinstance(exc, LLMRequestRejected) and not isinstance(exc, LLMModelNotFound):
+                    refused_by.append(self._clients[model])
+            else:
+                self._note_switches(failed, model, request, ledger)
+                return response, result
+        self._note_switches(failed, "", request, ledger)
+        raise _final_error(failed) from None
+
+    def _can_answer(self, model: str, request: _Request) -> bool:
+        """True if nothing already known stops `model` from answering this request."""
+        return (
+            _input_tokens(request) <= self._settings.model_limits(model).max_input_tokens
+            and not self._pauses[model].paused
+            and not self._quotas[model].exhausted(model)
+        )
+
+    def _check_fits(self, model: str, request: _Request) -> None:
+        """Refuse a prompt over this model's own cap (the backup provider's is lower)."""
+        limit = self._settings.model_limits(model).max_input_tokens
+        if _input_tokens(request) > limit:
+            raise PromptTooLarge(f"{model}: prompt over {limit} tokens")
+
+    def _note_switches(
+        self,
+        failed: list[tuple[str, RCAError]],
+        answered: str,
+        request: _Request,
+        ledger: _Ledger,
+    ) -> None:
+        """Log each model that was given up on, and keep the list for the result."""
+        next_models = [*(model for model, _ in failed), answered][1:]
+        for (model, error), next_model in zip(failed, next_models, strict=True):
+            switch = ModelSwitch(
+                from_model=model, to_model=next_model, reason=_switch_reason(error)
+            )
+            ledger.switches.append(switch)
+            log.warning(
+                "%s: %s gave no answer (%s); %s",
+                request.task,
+                model,
+                switch.reason,
+                f"asked {next_model} next" if next_model else "no model is left to ask",
+                extra={
+                    "run_id": request.run_id,
+                    "fields": {
+                        "event": "model_switch",
+                        "task": request.task,
+                        "agent": request.agent,
+                        "error_type": type(error).__name__,
+                        **switch.model_dump(),
+                    },
+                },
+            )
 
     def _send(
-        self, model: str, request: _Request, ledger: _Ledger
+        self, model: str, request: _Request, ledger: _Ledger, has_next: bool
     ) -> tuple[RawResponse, LLMCallRecord]:
         """One logical call: physical attempts with backoff until success, limit, pause or
-        deadline."""
+        deadline.
+
+        With `has_next`, retries leave time for one request to the next model. The very first
+        request may use that time: it is the best chance of an answer.
+        """
         pause = self._pauses[model]
+        reserve = self._settings.llm_timeout_s if has_next else 0
+        first_reserve = reserve if ledger.sent else 0
 
         def should_stop(state: RetryCallState) -> bool:
-            """Stop after the attempt limit, once the model is paused or the deadline is near, or
-            when the provider asks for a wait that would pass the deadline (the fallback model may
-            still answer).
+            """Stop after the attempt limit, once the model is paused or the time is up, or when
+            the provider asks for a wait that is too long (the next model may still answer).
             """
             if pause.paused:
                 return True
             error = state.outcome.exception() if state.outcome else None
-            if isinstance(error, LLMRateLimited):
-                limit = MAX_ATTEMPTS_ON_RATE_LIMIT
-                spare = self._spare_s(request.deadline)
-                if error.retry_after_s and spare is not None and error.retry_after_s > spare:
+            limit = MAX_ATTEMPTS
+            if has_next and isinstance(error, (LLMRateLimited, LLMTimeout)):
+                limit = MAX_ATTEMPTS_WITH_NEXT
+            if isinstance(error, LLMRateLimited) and error.retry_after_s:
+                spare = self._spare_s(request.deadline, reserve)
+                if has_next and error.retry_after_s > LONG_WAIT_S:
                     return True
-            else:
-                limit = MAX_ATTEMPTS_OTHERWISE
-            return state.attempt_number >= limit or not self._time_left(request.deadline)
+                if spare is not None and error.retry_after_s > spare:
+                    return True
+            return state.attempt_number >= limit or not self._time_left(request.deadline, reserve)
 
         def backoff_seconds(state: RetryCallState) -> float:
             """Retry-After if given, else exponential with jitter; never past the deadline."""
@@ -404,7 +525,7 @@ class GeminiGateway:
                 delay = error.retry_after_s
             else:
                 delay = 2**state.attempt_number + random.uniform(0, 1)  # noqa: S311 - jitter
-            spare = self._spare_s(request.deadline)
+            spare = self._spare_s(request.deadline, reserve)
             return delay if spare is None else max(0.0, min(delay, spare))
 
         retrying = Retrying(
@@ -416,11 +537,15 @@ class GeminiGateway:
         )
         for attempt in retrying:
             with attempt:
-                if not self._time_left(request.deadline):
+                first = attempt.retry_state.attempt_number == 1
+                if not self._time_left(request.deadline, first_reserve if first else reserve):
                     raise DeadlineExceeded(f"{request.task}: run deadline too close")
                 if not pause.allow():
                     raise LLMPaused(f"{model}: paused after repeated failures")
-                wait_ms = self._rate_limiters[model].acquire(self._spare_s(request.deadline))
+                spare = self._spare_s(request.deadline, reserve)
+                wait_ms = self._rate_limiters[model].acquire(
+                    None if spare is None else max(0.0, spare)
+                )
                 if wait_ms is None:
                     pause.release()
                     raise DeadlineExceeded(
@@ -429,7 +554,7 @@ class GeminiGateway:
                 record = request.record(model, attempt.retry_state.attempt_number, wait_ms)
                 ledger.mark_sent(request.task)
                 try:
-                    response = self._client.generate(
+                    response = self._clients[model].generate(
                         model=model,
                         system=request.system,
                         contents=request.parts,
@@ -460,16 +585,16 @@ class GeminiGateway:
                 return response, record
         raise LLMUnavailable("retry loop ended without a result")  # pragma: no cover
 
-    def _time_left(self, deadline: float | None) -> bool:
-        """True if at least one more full request fits before the run deadline."""
-        spare = self._spare_s(deadline)
+    def _time_left(self, deadline: float | None, reserve_s: float) -> bool:
+        """True if one more full request fits before the run deadline, less the reserve."""
+        spare = self._spare_s(deadline, reserve_s)
         return spare is None or spare >= 0
 
-    def _spare_s(self, deadline: float | None) -> float | None:
+    def _spare_s(self, deadline: float | None, reserve_s: float) -> float | None:
         """Seconds that may still pass (waiting) before a full request no longer fits."""
         if deadline is None:
             return None
-        return deadline - self._clock() - self._settings.llm_timeout_s
+        return deadline - self._clock() - self._settings.llm_timeout_s - reserve_s
 
     # ------------------------------------------------------------------ answers
     def _interpret(
@@ -482,6 +607,7 @@ class GeminiGateway:
         max_calls: int,
         max_tokens: int | None,
         ledger: _Ledger,
+        has_next: bool,
     ) -> LLMResult[T]:
         """Turn a raw response into tool requests or a validated object (repairing once)."""
         calls = max(ledger.spent.calls, 1)  # a cache hit still counts as one logical call
@@ -495,9 +621,11 @@ class GeminiGateway:
             data = schema.model_validate_json(response.text or "")
         except ValidationError as error:
             self._record_outcome(record, valid=False)
-            if record is None or max_calls < 2:
+            if record is None or ledger.spent.calls >= max_calls:
                 raise LLMBadOutput(_summarise(error)) from None
-            return self._repair(response, error, schema, request, model, max_tokens, ledger)
+            return self._repair(
+                response, error, schema, request, model, max_tokens, ledger, has_next
+            )
         self._record_outcome(record, valid=True)
         return LLMResult[schema](data=data, usage=ledger.usage(), model=model, calls=calls)
 
@@ -510,6 +638,7 @@ class GeminiGateway:
         model: str,
         max_tokens: int | None,
         ledger: _Ledger,
+        has_next: bool,
     ) -> LLMResult[T]:
         """Show the model its malformed answer and the validation errors; accept one fix.
 
@@ -527,9 +656,10 @@ class GeminiGateway:
             request, task=f"{request.task}.repair", parts=[*request.parts, instruction]
         )
         self._check_prompt(repair_request)
+        self._check_fits(model, repair_request)
         self._check_tokens(repair_request, max_tokens, ledger)
-        self._quota.check(model)
-        repair_response, record = self._send(model, repair_request, ledger)
+        self._quotas[model].check(model)
+        repair_response, record = self._send(model, repair_request, ledger, has_next)
         try:
             data = schema.model_validate_json(repair_response.text or "")
         except ValidationError as second_error:
@@ -547,6 +677,27 @@ class GeminiGateway:
         if record is not None:
             record.valid_first_try, record.repaired = valid, repaired
             self._store.record_llm_call(record)
+
+
+def _switch_reason(error: RCAError) -> SwitchReason:
+    """The short code for why a model was given up on."""
+    return next(
+        (reason for kind, reason in SWITCH_REASONS if isinstance(error, kind)), "server_error"
+    )
+
+
+def _final_error(failed: list[tuple[str, RCAError]]) -> RCAError:
+    """What to raise when no model answered."""
+    problems = "; ".join(f"{model}: {type(error).__name__}: {error}" for model, error in failed)
+    if all(isinstance(error, QuotaExhausted) for _, error in failed):
+        return QuotaExhausted(problems)
+    # A backup that never saw the prompt because of its size does not hide the real problem.
+    errors = [error for _, error in failed]
+    while len(errors) > 1 and isinstance(errors[-1], PromptTooLarge):
+        errors.pop()
+    if isinstance(errors[-1], (DeadlineExceeded, LLMBadOutput, PromptTooLarge, BudgetExceeded)):
+        return errors[-1]
+    return LLMUnavailable(problems)
 
 
 def _summarise(error: ValidationError) -> str:

@@ -2,6 +2,7 @@
 
 import time
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import pytest
 from tests.agent_fakes import FakeTools, make_ctx, make_settings
@@ -16,6 +17,7 @@ from rca.agents import (
     solution,
     verifier,
 )
+from rca.agents.prompts import load_prompt
 from rca.data_gen.kb_resolutions import RESOLUTIONS
 from rca.errors import LLMUnavailable, ToolError
 from rca.schemas.findings import CorrelationReport, TimelineEntry
@@ -29,7 +31,8 @@ from rca.schemas.llm import (
     RootCauseDraftLLM,
     ToolRequest,
 )
-from rca.taxonomy import RootCauseCategory, ServiceId, Severity
+from rca.schemas.state import StepVerdict
+from rca.taxonomy import UNLISTED, RootCauseCategory, ServiceId, Severity
 from rca.tools.kb_tools import KbDocView
 from rca.tools.log_tools import (
     ClusterRow,
@@ -459,7 +462,6 @@ def test_the_best_documents_resolution_is_attached_and_citable() -> None:
         title="pool",
         category="DB_POOL_EXHAUSTION",
         error_codes=["PAY-4012"],
-        chunk_ids=["KI-007#c1", "KI-007#c3"],
         sections={"Resolution": "Set DB_POOL_MAX back to 50; restart payment pods."},
         section_chunks={"Resolution": "KI-007#c3"},
     )
@@ -476,13 +478,33 @@ def test_the_best_documents_resolution_is_attached_and_citable() -> None:
             "search_kb": [
                 hit("KI-007", "DB_POOL_EXHAUSTION", True),
                 hit("KI-007", "DB_POOL_EXHAUSTION", True).model_copy(
-                    update={"chunk_id": "KI-007#c3"}
+                    update={
+                        "chunk_id": "KI-007#c3",
+                        "content": f"[header]\nResolution: {doc.sections['Resolution']}",
+                    }
                 ),
             ],
             "get_kb_doc": doc,
         }
     )
     assert knowledge_search.run(INC, FINDINGS, CORR, make_ctx(already_found)).resolution is None
+
+
+def test_a_resolution_the_search_cut_short_is_shown_whole() -> None:
+    text = "1. Set DB_POOL_MAX back to 50. 2. Restart payment pods."
+    cut = hit("KI-007", "DB_POOL_EXHAUSTION", True).model_copy(
+        update={"chunk_id": "KI-007#c3", "content": f"[header]\nResolution: {text[:30]}"}
+    )
+    doc = DOC.model_copy(update={"sections": {"Resolution": text}})
+    doc.section_chunks = {"Resolution": "KI-007#c3"}
+    tools = FakeTools({"search_kb": [cut], "get_kb_doc": doc})
+    knowledge = knowledge_search.run(INC, FINDINGS, CORR, make_ctx(tools))
+    assert [hit.content for hit in knowledge.shown_hits] == [f"Resolution: {text}"]  # once
+
+    doc.sections["Resolution"] = "Restart it. " * 1000
+    knowledge = knowledge_search.run(INC, FINDINGS, CORR, make_ctx(tools))
+    shown = knowledge.resolution.content
+    assert len(shown) < 4_200 and shown.endswith("(cut here: the document has more)")
 
 
 def test_relevance_needs_code_match_or_high_cosine() -> None:
@@ -516,7 +538,6 @@ DOC = KbDocView(
     title="pool",
     category="DB_POOL_EXHAUSTION",
     error_codes=["PAY-4012"],
-    chunk_ids=["KI-007#c1"],
     sections={
         "Resolution": "1. Set DB_POOL_MAX back to 50. 2. Restart payment pods.",
         "Verification": "PAY-4012 returns to zero.",
@@ -692,6 +713,47 @@ def test_fallback_reads_where_how_and_check_from_a_labelled_resolution() -> None
     assert first.source_ref == second.source_ref == "kb:KI-007#c3"
 
 
+def test_a_runbook_with_ten_steps_keeps_them_all_in_the_report() -> None:
+    actions = [f"Restart node {number}" for number in range(1, 13)]  # two more than fit
+    text = " ".join(f"{number}. {action}." for number, action in enumerate(actions, start=1))
+    long_doc = DOC.model_copy(update={"sections": {"Resolution": text}})
+    built = fallback.build(INC, FINDINGS, CORR, KNOW, make_ctx(FakeTools({"get_kb_doc": long_doc})))
+
+    step = {"risk": "low", "where": "", "how": "", "check": "", "source_ref": ""}
+    steps = [FixStepLLM(action=action, **step) for action in actions]
+    drafted = solution.to_report(DRAFT.model_copy(update={"recommended_fix": steps}), CORR)
+
+    for report in (built, drafted):
+        assert [step.action for step in report.recommended_fix] == actions[:10]
+        # The API and the review table take a verdict on step 1 to 10.
+        assert [StepVerdict(order=s.order, verdict="good").order for s in report.recommended_fix]
+    assert "up to 10 when" in load_prompt("solution").system
+
+
+@pytest.mark.parametrize(
+    ("written", "shown"),
+    [
+        ("The new expiry date shows [kb:KI-106#c3].", "The new expiry date shows."),
+        ("No PAY-4012 (log:12, log:13) for 10 minutes", "No PAY-4012 for 10 minutes"),
+        ("Pods stay up. kb:KI-011#c4", "Pods stay up."),
+        ("Pods stay up kb:KI-011#c4, log:7.", "Pods stay up."),
+        ("Confirm chg:CHG-103 is undone", "Confirm chg:CHG-103 is undone"),
+        ("PAY-4012 to zero [5 minutes]", "PAY-4012 to zero [5 minutes]"),
+        ("[kb:KI-106#c3].", None),
+    ],
+)
+def test_checks_carry_no_reference_ids(written: str, shown: str | None) -> None:
+    report = solution.to_report(DRAFT.model_copy(update={"verification_steps": [written]}), CORR)
+    assert report.verification_steps == ([shown] if shown else [])
+
+
+def test_a_model_that_names_no_cause_is_never_sure() -> None:
+    draft = DRAFT.model_copy(update={"root_cause_category": "UNKNOWN", "confidence": 0.95})
+    gw = FakeLLMGateway({"solution.report": draft})
+    rep = solution.run(INC, FINDINGS, CORR, KNOW, make_ctx(FakeTools({}), gw, allowance=1))
+    assert rep.root_cause_category == RootCauseCategory.UNKNOWN and rep.confidence == 0.5
+
+
 def test_an_alternative_that_restates_the_answer_is_dropped() -> None:
     def alternative(origin: str) -> AlternativeLLM:
         return AlternativeLLM(
@@ -809,6 +871,33 @@ def test_times_carry_their_date_when_the_window_crosses_midnight() -> None:
     assert "window 2026-11-02 23:00:00Z to 2026-11-03 02:00:00Z" in text
     assert "first 2026-11-02 23:00:00 last 2026-11-03 02:00:00" in text
     assert "- 2026-11-03 02:00:00.000 payment-service PAY-4012" in text
+
+
+def test_added_lines_from_another_day_are_dated_and_do_not_move_the_window() -> None:
+    row = SUMMARY.clusters[0].model_copy(
+        update={"first_seen": T0 - timedelta(days=2), "last_seen": T0 - timedelta(days=2)}
+    )
+    quiet = SUMMARY.model_copy(update={"clusters": []})
+
+    def answer(args: dict) -> Any:
+        """The added lines, except when only the window itself is asked for."""
+        return quiet if args.get("window_only") else SUMMARY.model_copy(update={"clusters": [row]})
+
+    found = log_analysis.run(INC, make_ctx(FakeTools({"get_error_summary": answer})))
+    assert (found.window_start, found.window_end) == (W.start, W.end) and found.outside_window()
+    assert not found.started_earlier
+    text = log_analysis.digest(found)
+    assert "whatever their time" in text and f"first {T0 - timedelta(days=2):%Y-%m-%d}" in text
+    assert "whatever their time" not in log_analysis.digest(FINDINGS)
+
+
+def test_the_unlisted_system_is_an_answer_only_when_it_has_logs() -> None:
+    text = "\n".join(solution.prompt_parts(INC, FINDINGS, CORR, KNOW, None, None))
+    assert "unlisted-system" not in text
+    cluster = FINDINGS.clusters[0].model_copy(update={"service": UNLISTED})
+    found = FINDINGS.model_copy(update={"clusters": [cluster]})
+    text = "\n".join(solution.prompt_parts(INC, found, CORR, KNOW, None, None))
+    assert "unlisted-system (owner not known)" in text
 
 
 def test_times_stay_short_within_one_day() -> None:

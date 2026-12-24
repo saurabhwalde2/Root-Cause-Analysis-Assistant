@@ -14,8 +14,8 @@ from rca.agents.context import AgentContext
 from rca.schemas.findings import CorrelationReport, LogFindings
 from rca.schemas.incident import IncidentInput
 from rca.schemas.knowledge import KbHit, KnowledgeResult
-from rca.schemas.report import FixStep, RootCauseReport
-from rca.taxonomy import SERVICES, RootCauseCategory, blamed_dependency
+from rca.schemas.report import MAX_FIX_STEPS, FixStep, RootCauseReport
+from rca.taxonomy import SERVICES, UNLISTED, RootCauseCategory, blamed_dependency
 from rca.tools.kb_tools import KbDocView
 
 AGENT = "fallback"
@@ -24,12 +24,15 @@ NO_MATCH_CONFIDENCE = 0.2
 
 
 def best_hit(knowledge: KnowledgeResult) -> KbHit | None:
-    """The top relevant hit that names a category, preferring an exact error-code match."""
+    """The top relevant hit that names a category, preferring an exact error-code match.
+
+    A document written by an engineer counts without one: no category may fit its problem.
+    """
     if not knowledge.relevant:
         return None
     if knowledge.origin_code and not knowledge.origin_code_known:
         return None  # the error the failure starts with is not documented anywhere
-    candidates = [hit for hit in knowledge.hits if hit.category]
+    candidates = [hit for hit in knowledge.hits if hit.category or hit.doc_type == "learned"]
     if not candidates:
         return None
     matched = [hit for hit in candidates if hit.code_match]
@@ -89,7 +92,7 @@ def build(
         f"Produced without the LLM: {reason}",
     ]
     return RootCauseReport(
-        root_cause_category=RootCauseCategory(hit.category) if hit else RootCauseCategory.UNKNOWN,
+        root_cause_category=RootCauseCategory((hit and hit.category) or "UNKNOWN"),
         origin_service=origin,
         summary=summary[:600],
         reasoning_steps=reasoning,
@@ -140,7 +143,10 @@ def insufficient_data(
 
 def first_checks(incident: IncidentInput, window: str) -> list[FixStep]:
     """Standard first checks for an incident with no logs to analyse; none names a cause."""
-    services = ", ".join(service.value for service in incident.affected_services)
+    services = ", ".join(
+        "the system named in the ticket" if service == UNLISTED else service.value
+        for service in incident.affected_services
+    )
     services = services or "the services the users rely on"
     return [
         FixStep(
@@ -211,7 +217,7 @@ def _resolution_from_doc(hit: KbHit, ctx: AgentContext) -> tuple[list[FixStep], 
             source_ref=source_ref,
         )
         for number, step in enumerate(_parse_steps(doc.sections.get("Resolution", "")), start=1)
-    ][:6]
+    ][:MAX_FIX_STEPS]
     verification = [doc.sections["Verification"][:300]] if "Verification" in doc.sections else []
     return fix_steps, verification
 

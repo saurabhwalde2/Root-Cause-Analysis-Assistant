@@ -3,6 +3,7 @@
 Values in .env override config/rca.env; real environment variables override both.
 """
 
+from dataclasses import dataclass
 from functools import lru_cache
 from typing import Annotated, Self
 from zoneinfo import ZoneInfo
@@ -11,6 +12,7 @@ from psycopg.conninfo import make_conninfo
 from pydantic import Field, SecretStr, ValidationError, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from rca.schemas.knowledge import MAX_HITS
 from rca.schemas.tools import MAX_WINDOW_HOURS
 
 AtLeastOne = Annotated[int, Field(ge=1)]
@@ -21,6 +23,15 @@ EXAMPLE_VALUES = ("change-me", "replace-me")  # how the secrets in .env.example 
 
 class ConfigError(RuntimeError):
     """A required setting is missing, still the example value, or out of range."""
+
+
+@dataclass(frozen=True)
+class ModelLimits:
+    """One model's limits: requests a minute, requests a day, input tokens a prompt."""
+
+    rpm: int
+    rpd: int
+    max_input_tokens: int
 
 
 class Settings(BaseSettings):
@@ -35,6 +46,8 @@ class Settings(BaseSettings):
 
     # --- secrets (no defaults; read through require()) ---
     gemini_api_key: SecretStr | None = None
+    groq_api_key: SecretStr | None = None  # only for llm_model_backup
+    tavily_api_key: SecretStr | None = None  # only for web_search_enabled
     postgres_password: SecretStr | None = None
     rca_app_password: SecretStr | None = None
     rca_agent_ro_password: SecretStr | None = None
@@ -49,10 +62,15 @@ class Settings(BaseSettings):
     llm_rpd: AtLeastOne = 500
     llm_rpm_target_fraction: Share = 0.8
     llm_rpd_warn_fraction: Share = 0.4
-    llm_rpd_stop_fraction: Share = 0.5
+    llm_rpd_stop_fraction: Share = 0.9
     llm_pause_after_failures: ZeroOrMore = 5  # in a row, per model; 0 turns the pause off
     llm_pause_s: ZeroOrMore = 300
     llm_timeout_s: AtLeastOne = 30
+    # A Groq model, asked only when both Gemini models could not answer; empty = no backup.
+    llm_model_backup: str = ""
+    llm_backup_rpm: AtLeastOne = 10
+    llm_backup_rpd: AtLeastOne = 100
+    llm_backup_max_input_tokens: AtLeastOne = 6_000
     llm_max_calls_per_run: AtLeastOne = 5
     llm_max_tokens_per_run: AtLeastOne = 18_000
     llm_max_input_tokens: AtLeastOne = 8_000
@@ -60,11 +78,17 @@ class Settings(BaseSettings):
     llm_cache_enabled: bool = True
     llm_log_payloads: bool = False
 
+    # --- web search for unknown causes (Tavily, which may keep the words it is sent) ---
+    web_search_enabled: bool = False
+    web_search_per_day: ZeroOrMore = 30  # for all analyses together; 0 = none
+    web_search_timeout_s: AtLeastOne = 10
+
     # --- run control ---
     run_deadline_s: AtLeastOne = 180
     run_orphan_grace_s: ZeroOrMore = 60  # a run still 'running' this long past its deadline is dead
     run_workers: AtLeastOne = 2  # analyses the API runs at once; more wait in its queue
     run_queue_max: ZeroOrMore = 5  # runs queued or running at once; past this POST /analyze is 429
+    runs_per_user_per_day: ZeroOrMore = 20  # analyses one person may start; 0 = no limit
     # Reports under this go to a person. It can be raised, not lowered.
     review_confidence: Annotated[float, Field(ge=0.6, le=1)] = 0.6
 
@@ -73,7 +97,8 @@ class Settings(BaseSettings):
     window_after_min: ZeroOrMore = 10
     window_widen_min: ZeroOrMore = 30
     window_max_hours: AtLeastOne = 6
-    change_lookback_min: ZeroOrMore = 30
+    # At least a minute, and no more than the log tools read.
+    change_lookback_min: Annotated[int, Field(ge=1, le=MAX_WINDOW_HOURS * 60)] = 30
 
     # --- correlation ---
     latency_anomaly_k: Annotated[float, Field(ge=1)] = 3.0
@@ -87,13 +112,13 @@ class Settings(BaseSettings):
     chunk_max_chars: AtLeastOne = 1200
     chunk_overlap: ZeroOrMore = 150
     rag_candidates: AtLeastOne = 20
-    rag_top_k: AtLeastOne = 5
+    rag_top_k: Annotated[int, Field(ge=1, le=MAX_HITS)] = 5
     rag_max_chunks_per_doc: AtLeastOne = 2
     rag_relevance_threshold: Share = 0.80
     rrf_k: AtLeastOne = 60
     rrf_code_boost: Annotated[float, Field(ge=0)] = 0.02
     rrf_known_issue_bonus: Annotated[float, Field(ge=0)] = 0.005
-    hnsw_ef_search: AtLeastOne = 100
+    hnsw_ef_search: Annotated[int, Field(ge=1, le=1000)] = 100  # pgvector takes up to 1000
     # Learned documents (from approved fixes) are searched; evaluation turns this off.
     rag_include_learned: bool = True
 
@@ -136,7 +161,17 @@ class Settings(BaseSettings):
             )
         if self.chunk_overlap >= self.chunk_max_chars:
             raise ValueError("CHUNK_OVERLAP must be smaller than CHUNK_MAX_CHARS")
+        if self.llm_model_backup in (self.llm_model_default, self.llm_model_fallback):
+            raise ValueError("LLM_MODEL_BACKUP must be another provider's model, not a Gemini one")
         return self
+
+    def model_limits(self, model: str) -> ModelLimits:
+        """The limits of `model`: the backup provider's own, or Gemini's."""
+        if self.llm_model_backup and model == self.llm_model_backup:
+            return ModelLimits(
+                self.llm_backup_rpm, self.llm_backup_rpd, self.llm_backup_max_input_tokens
+            )
+        return ModelLimits(self.llm_rpm, self.llm_rpd, self.llm_max_input_tokens)
 
     def require(self, name: str) -> str:
         """Return the plain value of secret `name`.

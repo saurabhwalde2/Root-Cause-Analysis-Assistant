@@ -18,12 +18,11 @@ from rca.rag.embedder import Embedder, to_vector_literal
 
 @dataclass
 class IngestStats:
-    """What one ingestion did: documents seen, skipped, chunks written, removed."""
+    """What one ingestion did: documents seen, skipped, and chunks written."""
 
     documents: int = 0
     unchanged: int = 0
     chunks_written: int = 0
-    removed: int = 0
 
 
 def ingest_kb(
@@ -53,7 +52,6 @@ def ingest_kb(
         stats.chunks_written += write_document(conn, doc, embedder, secret, max_chars, overlap)
     for doc_id in sorted(set(existing) - seen):
         conn.execute("DELETE FROM kb.documents WHERE doc_id = %s", (doc_id,))
-        stats.removed += 1
     _embed_learned_again(conn, embedder)
     conn.commit()
     return stats

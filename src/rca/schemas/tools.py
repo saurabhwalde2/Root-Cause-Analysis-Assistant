@@ -1,6 +1,6 @@
 """Tool argument models. The LLM sees their JSON schemas; code validates every call against them."""
 
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -8,6 +8,9 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from rca.taxonomy import ServiceId
 
 MAX_WINDOW_HOURS = 6
+
+
+KB_DOC_ID_PATTERN = r"^[A-Z]{2,4}-[\w-]{2,16}$"
 
 
 class _Args(BaseModel):
@@ -24,7 +27,11 @@ class _Windowed(_Args):
 
     @model_validator(mode="after")
     def _bounded(self) -> "_Windowed":
-        """Reject an empty, reversed or too long window."""
+        """Read a time without a zone as UTC; reject an empty, reversed or too long window."""
+        if self.start.tzinfo is None:
+            self.start = self.start.replace(tzinfo=UTC)
+        if self.end.tzinfo is None:
+            self.end = self.end.replace(tzinfo=UTC)
         if self.end <= self.start:
             raise ValueError("end must be after start")
         if (self.end - self.start).total_seconds() > MAX_WINDOW_HOURS * 3600:
@@ -33,7 +40,12 @@ class _Windowed(_Args):
 
 
 class ErrorSummaryArgs(_Windowed):
-    """Error clusters by (service, error code) in a time window."""
+    """Error clusters by (service, error code) in a time window.
+
+    Lines pasted into the incident count whatever their time, unless `window_only`.
+    """
+
+    window_only: bool = False
 
 
 class QueryLogsArgs(_Windowed):
@@ -69,4 +81,4 @@ class SearchKbArgs(_Args):
 class KbDocArgs(_Args):
     """One knowledge-base document by ID."""
 
-    doc_id: str = Field(pattern=r"^[A-Z]{2,4}-[\w-]{2,16}$")
+    doc_id: str = Field(pattern=KB_DOC_ID_PATTERN)

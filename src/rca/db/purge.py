@@ -7,7 +7,8 @@
 Runs as rca_owner, because the API's role cannot delete. Everything is deleted in one
 transaction. Never touched: runs in progress or waiting for review, demo logs, demo tickets and
 the knowledge base. Imported data is only looked at when --imported-days is given; its age is
-its own date (when a line was logged, a ticket reported), not the date of the import.
+its own date (when a line was logged, a ticket reported), not the date of the import. Pasted
+logs go with it, by the day they were pasted, but stay while their incident has such a run.
 """
 
 import argparse
@@ -22,10 +23,13 @@ MAX_DAYS = 36_500
 
 # Each rule is the end of a statement, used both to count and to delete, so the list always
 # matches the deletion. A limit of None makes its comparison NULL, which matches nothing.
+_NO_OPEN_RUN = (
+    "NOT EXISTS (SELECT 1 FROM app.analysis_runs a WHERE a.incident_id = i.incident_id "
+    "AND a.status IN ('running', 'awaiting_review'))"
+)
 _EXPIRED = (
     "i.external_ref IS NOT NULL AND i.reported_at < now() - make_interval(days => %(imported)s) "
-    "AND NOT EXISTS (SELECT 1 FROM app.analysis_runs a WHERE a.incident_id = i.incident_id "
-    "AND a.status IN ('running', 'awaiting_review'))"
+    "AND " + _NO_OPEN_RUN
 )
 _OLD_RUN = (
     "r.status IN ('completed', 'failed') AND ("
@@ -47,6 +51,11 @@ RULES = (
         "imported log lines",
         "FROM app.log_events WHERE import_id IS NOT NULL "
         "AND ts < now() - make_interval(days => %(imported)s)",
+    ),
+    (
+        "pasted logs",  # their lines go with them
+        "FROM app.pasted_logs i WHERE pasted_at < now() - make_interval(days => %(imported)s) "
+        "AND " + _NO_OPEN_RUN,
     ),
     (
         "imported changes",
@@ -105,6 +114,17 @@ def kept(conn: psycopg.Connection, limits: dict[str, int | None]) -> dict[str, i
     return {reason: count for reason, count in reasons.items() if count}
 
 
+def imported_from(conn: psycopg.Connection) -> str:
+    """The systems this database holds imports from, in words.
+
+    The demo and the real-data copy have the same database name; this tells them apart.
+    """
+    rows = conn.execute("SELECT DISTINCT source FROM app.imports ORDER BY source").fetchall()
+    if not rows:
+        return "no imported data"
+    return f"imported data: {', '.join(row[0] for row in rows)}"
+
+
 def _days(text: str) -> int:
     """A limit from the command line, in days."""
     if not text.isdecimal() or not 1 <= int(text) <= MAX_DAYS:
@@ -123,7 +143,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument(
         "--imported-days",
         type=_days,
-        help="imported logs, changes and tickets; no default, so they are kept without it",
+        help="imported and pasted logs, changes, tickets; no default, so they are kept without it",
     )
     parser.add_argument("--apply", action="store_true", help="delete; there is no undo")
     args = parser.parse_args(argv)
@@ -139,12 +159,13 @@ def main(argv: list[str] | None = None) -> None:
             conn.read_only = not args.apply
             counts = purge(conn, limits, args.apply)
             stay = kept(conn, limits)
+            holds = imported_from(conn)
     except ConfigError as exc:
         sys.exit(f"rca-purge: {exc}")
     except psycopg.Error as exc:
         # Its message can quote a row, so only the kind of error is shown.
         sys.exit(f"rca-purge: database error {type(exc).__name__}; nothing was deleted")
-    print(f"rca-purge: database {settings.postgres_db}")
+    print(f"rca-purge: database {settings.postgres_db}, {holds}")
     for label, count in counts.items():
         print(f"  {label}: {count} {'deleted' if args.apply else 'would be deleted'}")
     for reason, count in stay.items():

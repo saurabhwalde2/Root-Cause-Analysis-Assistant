@@ -5,18 +5,22 @@ categories and services, and applies the evidence-based confidence caps (DESIGN 
 is not affordable or fails, the deterministic report is returned instead.
 """
 
+import re
+
 from rca.agents.context import FALLBACK_ERRORS, AgentContext
 from rca.agents.fallback import build as fallback_report
 from rca.agents.log_analysis import digest, incident_block, time_format
 from rca.agents.prompts import load_prompt
+from rca.schemas.evidence import REF_ID
 from rca.schemas.findings import CorrelationReport, Hypothesis, LogFindings
 from rca.schemas.incident import IncidentInput
 from rca.schemas.knowledge import ChangeReport, KnowledgeResult
 from rca.schemas.llm import RootCauseDraftLLM
-from rca.schemas.report import FixStep, RootCauseReport
+from rca.schemas.report import MAX_FIX_STEPS, FixStep, RootCauseReport
 from rca.security.guards import untrusted
 from rca.taxonomy import (
     SERVICES,
+    UNLISTED,
     RootCauseCategory,
     active_services,
     parse_category,
@@ -27,7 +31,11 @@ AGENT = "solution"
 CAP_NO_KB = 0.5  # no knowledge-base document passed the relevance gate
 CAP_CODE_UNKNOWN = 0.5  # the origin's main error code appears in no KB document
 CAP_UNCLEAR_PATTERN = 0.6  # correlation could not single out one origin
+CAP_UNKNOWN_CAUSE = 0.5  # the model named no cause, however sure it is of that
 UNCLEAR_PATTERNS = ("multiple_independent", "unclear")  # the patterns that get that cap
+_REFS = rf"{REF_ID}(?:,\s*{REF_ID})*"
+# In brackets anywhere, or bare at the end: a bare one inside a sentence can be its object.
+_CITATION = re.compile(rf"\s*(?:\[{_REFS}\]|\({_REFS}\)|\b{_REFS}(?=[.;]?\s*$))")
 
 
 def run(
@@ -67,6 +75,8 @@ def run(
     citable = set(citable_refs(findings, correlation, knowledge, change))
     report = to_report(result.data, correlation, citable_docs, citable)
     report.confidence = apply_caps(report.confidence, correlation, knowledge)
+    if report.root_cause_category == RootCauseCategory.UNKNOWN:
+        report.confidence = min(report.confidence, CAP_UNKNOWN_CAUSE)
     return report
 
 
@@ -112,8 +122,11 @@ def prompt_parts(
         parts.append(untrusted("evidence", f'id="{hit.ref_id}" {hit.content}'))
     parts.extend(_knowledge_warnings(knowledge))
 
+    logged = {cluster.service for cluster in findings.clusters}
     services = "; ".join(
-        f"{service.value} (owner {SERVICES[service].owner_team})" for service in active_services()
+        f"{service.value} (owner {SERVICES[service].owner_team})"
+        for service in active_services()
+        if service != UNLISTED or service in logged  # no answer for incidents of known systems
     )
     parts.append("Categories: " + ", ".join(category.value for category in RootCauseCategory))
     parts.append("Services: " + services)
@@ -235,9 +248,11 @@ def to_report(
             check=step.check.strip()[:300] or None,
             source_ref=_known_source(step.source_ref, citable_docs),
         )
-        for number, step in enumerate(draft.recommended_fix[:6], start=1)
+        for number, step in enumerate(draft.recommended_fix[:MAX_FIX_STEPS], start=1)
     ]
-    verification = [step.strip()[:300] for step in draft.verification_steps if step.strip()]
+    # Engineers copy these into the fix status and learned fixes, where an ID means nothing.
+    checks = [_CITATION.sub("", step).strip() for step in draft.verification_steps]
+    verification = [check[:300] for check in checks if check.strip(".; ")]
     escalate_to = draft.escalate_to.strip() or (SERVICES[origin].owner_team if origin else "")
     return RootCauseReport(
         root_cause_category=category,

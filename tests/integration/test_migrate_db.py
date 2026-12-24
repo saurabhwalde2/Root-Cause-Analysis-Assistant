@@ -7,8 +7,9 @@ from pathlib import Path
 import psycopg
 import pytest
 
-from rca.db.migrate import apply_migrations
+from rca.db.migrate import apply_migrations, main
 from rca.db.repositories import Repository
+from rca.taxonomy import ServiceId
 
 pytestmark = pytest.mark.integration
 PROBE_VERSION = 9999
@@ -80,3 +81,11 @@ def test_every_foreign_key_has_an_index(connect_as) -> None:
             "  WHERE i.indrelid = c.conrelid AND i.indkey[0] = c.conkey[1])"
         ).fetchall()
     assert missing == []
+
+
+def test_rca_migrate_adds_the_systems_the_database_lacks(connect_as) -> None:
+    owner = connect_as("owner")
+    owner.execute("DELETE FROM app.services WHERE service_id = 'unlisted-system'")
+    main([])
+    stored = {row[0] for row in owner.execute("SELECT service_id FROM app.services")}
+    assert stored == {service.value for service in ServiceId}

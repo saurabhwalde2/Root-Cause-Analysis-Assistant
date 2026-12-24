@@ -289,6 +289,21 @@ def test_a_fault_older_than_the_logs_read_asks_for_review_in_plain_words() -> No
     assert "may have started earlier" in plain_reason(reason)
 
 
+def test_pasted_lines_without_a_time_ask_for_review_in_plain_words() -> None:
+    s = state(report=report(), correlation=correlation(), log_findings=CHAIN)
+    assert review_reasons(s, 0.6) == []
+    (reason,) = review_reasons(s.model_copy(update={"pasted_without_time": True}), 0.6)
+    assert "unclear which failure came first" in plain_reason(reason)
+
+
+def test_added_lines_from_outside_the_window_ask_for_review_in_plain_words() -> None:
+    later = CHAIN.model_copy(update={"window_start": CHAIN.window_end})
+    assert later.outside_window() and not CHAIN.outside_window()
+    s = state(report=report(), correlation=correlation(), log_findings=later)
+    (reason,) = review_reasons(s, 0.6)
+    assert "belong to this incident" in plain_reason(reason)
+
+
 def test_unknown_reports_are_not_also_flagged_for_competing_evidence() -> None:
     two_changes = ChangeReport(candidates=[change(GATEWAY, "low", "CHG-2")])
     s = state(

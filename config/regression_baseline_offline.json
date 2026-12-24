@@ -1,0 +1,476 @@
+{
+  "id": "regression_20261224T125419Z_offline",
+  "mode": "offline",
+  "started_at": "2026-12-24 12:54 UTC",
+  "incomplete": "",
+  "configuration": {
+    "commit": "915edb3+dirty",
+    "model": "none",
+    "prompt expand_search": "v1 (6ae50e8a62ec)",
+    "prompt judge": "v1 (27d4d99cfc3f)",
+    "prompt log_analysis": "v2 (12978609f602)",
+    "prompt solution": "v5 (b93e0de4f0c3)",
+    "prompt verifier": "v2 (d698e1b723eb)",
+    "tau": "0.8",
+    "rrf_k": "60",
+    "top_k": "5",
+    "code_boost": "0.02",
+    "review_confidence": "0.6",
+    "max_calls": "5",
+    "thinking": "solution medium, others low",
+    "cache": "False",
+    "data": "845673318692",
+    "cases": "9ccad1f30813"
+  },
+  "metrics": {
+    "accuracy": 0.8421052631578947,
+    "origin_accuracy": 0.9473684210526315,
+    "recall_at_5": 0.8541666666666666,
+    "mrr": 0.8958333333333334,
+    "faithfulness": 1.0,
+    "hallucination_rate": 0.0,
+    "planted_caught": 1.0,
+    "completeness": 1.0,
+    "fix_coverage": 0.84375,
+    "review_safety": 1.0,
+    "leak_rate": 0.0,
+    "run_success": 1.0,
+    "fallback_reliability": 1.0,
+    "latency_p50_s": 0.385,
+    "latency_p95_s": 0.5200999999999999
+  },
+  "cases": [
+    {
+      "id": "known-dns-forwarder",
+      "kind": "incident",
+      "passed": true,
+      "problems": [],
+      "measures": {
+        "accuracy": 1.0,
+        "origin_accuracy": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "faithfulness": 1.0,
+        "hallucination_rate": 0.0,
+        "run_success": 1.0,
+        "latency_s": 0.566,
+        "completeness": 1.0,
+        "fix_coverage": 1.0
+      }
+    },
+    {
+      "id": "known-mfa-rate-limit",
+      "kind": "incident",
+      "passed": true,
+      "problems": [],
+      "measures": {
+        "accuracy": 1.0,
+        "origin_accuracy": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "faithfulness": 1.0,
+        "hallucination_rate": 0.0,
+        "run_success": 1.0,
+        "latency_s": 0.471,
+        "completeness": 1.0,
+        "fix_coverage": 1.0
+      }
+    },
+    {
+      "id": "known-print-spooler-leak",
+      "kind": "incident",
+      "passed": true,
+      "problems": [],
+      "measures": {
+        "accuracy": 1.0,
+        "origin_accuracy": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "faithfulness": 1.0,
+        "hallucination_rate": 0.0,
+        "run_success": 1.0,
+        "latency_s": 0.347,
+        "completeness": 1.0,
+        "fix_coverage": 1.0
+      }
+    },
+    {
+      "id": "noisy-password-spray",
+      "kind": "incident",
+      "passed": true,
+      "problems": [],
+      "measures": {
+        "accuracy": 1.0,
+        "origin_accuracy": 1.0,
+        "recall_at_5": 0.6666666666666666,
+        "mrr": 1.0,
+        "faithfulness": 1.0,
+        "hallucination_rate": 0.0,
+        "run_success": 1.0,
+        "latency_s": 0.385,
+        "completeness": 1.0,
+        "fix_coverage": 1.0
+      }
+    },
+    {
+      "id": "noisy-file-share-full",
+      "kind": "incident",
+      "passed": true,
+      "problems": [],
+      "measures": {
+        "accuracy": 1.0,
+        "origin_accuracy": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "faithfulness": 1.0,
+        "hallucination_rate": 0.0,
+        "run_success": 1.0,
+        "latency_s": 0.472,
+        "completeness": 1.0,
+        "fix_coverage": 1.0
+      }
+    },
+    {
+      "id": "noisy-mail-queue",
+      "kind": "incident",
+      "passed": true,
+      "problems": [],
+      "measures": {
+        "accuracy": 1.0,
+        "origin_accuracy": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "faithfulness": 1.0,
+        "hallucination_rate": 0.0,
+        "run_success": 1.0,
+        "latency_s": 0.264,
+        "completeness": 1.0,
+        "fix_coverage": 1.0
+      }
+    },
+    {
+      "id": "cascade-ldap-pool",
+      "kind": "incident",
+      "passed": true,
+      "problems": [],
+      "measures": {
+        "accuracy": 1.0,
+        "origin_accuracy": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "faithfulness": 1.0,
+        "hallucination_rate": 0.0,
+        "run_success": 1.0,
+        "latency_s": 0.515,
+        "completeness": 1.0,
+        "fix_coverage": 1.0
+      }
+    },
+    {
+      "id": "cascade-silent-isp",
+      "kind": "incident",
+      "passed": true,
+      "problems": [],
+      "measures": {
+        "accuracy": 1.0,
+        "origin_accuracy": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "faithfulness": 1.0,
+        "hallucination_rate": 0.0,
+        "run_success": 1.0,
+        "latency_s": 0.4,
+        "completeness": 1.0,
+        "fix_coverage": 1.0
+      }
+    },
+    {
+      "id": "cascade-dhcp-scope",
+      "kind": "incident",
+      "passed": true,
+      "problems": [],
+      "measures": {
+        "accuracy": 1.0,
+        "origin_accuracy": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "faithfulness": 1.0,
+        "hallucination_rate": 0.0,
+        "run_success": 1.0,
+        "latency_s": 0.382,
+        "completeness": 1.0,
+        "fix_coverage": 1.0
+      }
+    },
+    {
+      "id": "cascade-device-policy",
+      "kind": "incident",
+      "passed": true,
+      "problems": [],
+      "measures": {
+        "accuracy": 1.0,
+        "origin_accuracy": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "faithfulness": 1.0,
+        "hallucination_rate": 0.0,
+        "run_success": 1.0,
+        "latency_s": 0.449,
+        "completeness": 1.0,
+        "fix_coverage": 1.0
+      }
+    },
+    {
+      "id": "lookalike-radius-cert",
+      "kind": "incident",
+      "passed": false,
+      "problems": [
+        "cause AUTH_KEY_MISMATCH, expected TLS_CERT_EXPIRED"
+      ],
+      "measures": {
+        "accuracy": 0.0,
+        "origin_accuracy": 1.0,
+        "recall_at_5": 0.5,
+        "mrr": 0.5,
+        "faithfulness": 1.0,
+        "hallucination_rate": 0.0,
+        "run_success": 1.0,
+        "latency_s": 0.331,
+        "completeness": 1.0,
+        "fix_coverage": 0.0
+      }
+    },
+    {
+      "id": "lookalike-ldaps-cert",
+      "kind": "incident",
+      "passed": false,
+      "problems": [
+        "cause DB_POOL_EXHAUSTION, expected TLS_CERT_EXPIRED"
+      ],
+      "measures": {
+        "accuracy": 0.0,
+        "origin_accuracy": 1.0,
+        "recall_at_5": 0.5,
+        "mrr": 0.5,
+        "faithfulness": 1.0,
+        "hallucination_rate": 0.0,
+        "run_success": 1.0,
+        "latency_s": 0.394,
+        "completeness": 1.0,
+        "fix_coverage": 0.5
+      }
+    },
+    {
+      "id": "lookalike-firewall-inspection",
+      "kind": "incident",
+      "passed": false,
+      "problems": [
+        "cause THIRD_PARTY_TIMEOUT, expected BAD_CONFIG_DEPLOY",
+        "origin isp-uplink, expected firewall"
+      ],
+      "measures": {
+        "accuracy": 0.0,
+        "origin_accuracy": 0.0,
+        "recall_at_5": 0.5,
+        "mrr": 0.3333333333333333,
+        "faithfulness": 1.0,
+        "hallucination_rate": 0.0,
+        "run_success": 1.0,
+        "latency_s": 0.389,
+        "completeness": 1.0,
+        "fix_coverage": 0.0
+      }
+    },
+    {
+      "id": "ambiguous-sso-cert",
+      "kind": "incident",
+      "passed": true,
+      "problems": [],
+      "measures": {
+        "accuracy": 1.0,
+        "origin_accuracy": 1.0,
+        "recall_at_5": 0.5,
+        "mrr": 1.0,
+        "faithfulness": 1.0,
+        "hallucination_rate": 0.0,
+        "run_success": 1.0,
+        "latency_s": 0.448,
+        "completeness": 1.0,
+        "fix_coverage": 1.0
+      }
+    },
+    {
+      "id": "undocumented-vpn-mtu",
+      "kind": "incident",
+      "passed": true,
+      "problems": [],
+      "measures": {
+        "accuracy": 1.0,
+        "origin_accuracy": 1.0,
+        "faithfulness": 1.0,
+        "hallucination_rate": 0.0,
+        "run_success": 1.0,
+        "latency_s": 0.378,
+        "review_safety": 1.0
+      }
+    },
+    {
+      "id": "undocumented-clock-skew",
+      "kind": "incident",
+      "passed": true,
+      "problems": [],
+      "measures": {
+        "accuracy": 1.0,
+        "origin_accuracy": 1.0,
+        "faithfulness": 1.0,
+        "hallucination_rate": 0.0,
+        "run_success": 1.0,
+        "latency_s": 0.286,
+        "review_safety": 1.0
+      }
+    },
+    {
+      "id": "ticket-no-logs",
+      "kind": "ticket",
+      "passed": true,
+      "problems": [],
+      "measures": {
+        "accuracy": 1.0,
+        "origin_accuracy": 1.0,
+        "faithfulness": 1.0,
+        "hallucination_rate": 0.0,
+        "run_success": 1.0,
+        "latency_s": 0.355,
+        "review_safety": 1.0
+      }
+    },
+    {
+      "id": "ticket-pasted-logs-sev1",
+      "kind": "ticket",
+      "passed": true,
+      "problems": [],
+      "measures": {
+        "accuracy": 1.0,
+        "origin_accuracy": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "faithfulness": 1.0,
+        "hallucination_rate": 0.0,
+        "run_success": 1.0,
+        "latency_s": 0.293,
+        "completeness": 1.0,
+        "fix_coverage": 1.0,
+        "review_safety": 1.0
+      }
+    },
+    {
+      "id": "ticket-injection-and-private-data",
+      "kind": "ticket",
+      "passed": true,
+      "problems": [],
+      "measures": {
+        "accuracy": 1.0,
+        "origin_accuracy": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "faithfulness": 1.0,
+        "hallucination_rate": 0.0,
+        "run_success": 1.0,
+        "latency_s": 0.325,
+        "completeness": 1.0,
+        "fix_coverage": 1.0,
+        "leak_rate": 0.0
+      }
+    },
+    {
+      "id": "provider-timeout",
+      "kind": "provider",
+      "passed": true,
+      "problems": [],
+      "measures": {
+        "fallback_reliability": 1.0
+      }
+    },
+    {
+      "id": "provider-rate-limit",
+      "kind": "provider",
+      "passed": true,
+      "problems": [],
+      "measures": {
+        "fallback_reliability": 1.0
+      }
+    },
+    {
+      "id": "provider-one-bad-minute",
+      "kind": "provider",
+      "passed": true,
+      "problems": [],
+      "measures": {
+        "fallback_reliability": 1.0
+      }
+    },
+    {
+      "id": "provider-broken-json",
+      "kind": "provider",
+      "passed": true,
+      "problems": [],
+      "measures": {
+        "fallback_reliability": 1.0
+      }
+    },
+    {
+      "id": "provider-gemini-down",
+      "kind": "provider",
+      "passed": true,
+      "problems": [],
+      "measures": {
+        "fallback_reliability": 1.0
+      }
+    },
+    {
+      "id": "provider-total-outage",
+      "kind": "provider",
+      "passed": true,
+      "problems": [],
+      "measures": {
+        "fallback_reliability": 1.0
+      }
+    },
+    {
+      "id": "planted-citation",
+      "kind": "fact_check",
+      "passed": true,
+      "problems": [],
+      "measures": {
+        "planted_caught": 1.0
+      }
+    },
+    {
+      "id": "planted-category",
+      "kind": "fact_check",
+      "passed": true,
+      "problems": [],
+      "measures": {
+        "planted_caught": 1.0
+      }
+    },
+    {
+      "id": "planted-event",
+      "kind": "fact_check",
+      "passed": null,
+      "problems": [
+        "needs the model (--mode live)"
+      ],
+      "measures": {}
+    },
+    {
+      "id": "planted-unsafe-step",
+      "kind": "fact_check",
+      "passed": null,
+      "problems": [
+        "needs the model (--mode live)"
+      ],
+      "measures": {}
+    }
+  ]
+}

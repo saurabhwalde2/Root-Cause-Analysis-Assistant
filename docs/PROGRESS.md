@@ -4,23 +4,30 @@ Single place to see where the project stands. Newest entries on top.
 
 ## Status
 
-Updated 21 December 2026. The POC is finished and works on synthetic data. Work since then has made it safer and easier to use; it is not ready for paying customers yet.
+Updated 24 December 2026. The POC is finished and works on synthetic data. Work since then has made it safer and easier to use; it is not ready for paying customers yet.
 
 | Area | State |
 |---|---|
 | Demo | 15 days of internal IT data: 62 incidents, 935,656 log lines, 61 documents |
 | Accuracy, held-out test split (shop data, second run 2026-12-01) | right cause 17/17, right origin 25/25, unknown causes left as UNKNOWN 4/4 |
-| Accuracy, 15-day IT data (52 incidents, 2026-12-19) | right cause 43/44 with the model, 37/44 without; origin 51/52; unknown causes 8/8 |
+| Accuracy, IT data (52 incidents, 2026-12-24) | right cause 43/44 with the model, 37/44 without; origin 52/52; unknown causes 8/8 |
 | Real incidents | not measured; needs a sample export |
 | Launch review | first batch (screens) and second batch (clean-up) done, and login with member and lead roles; customer log connections, hosting, paid Gemini plan, backups and legal basics need decisions |
-| Code | committed on the branch `launch-readiness`; `main` does not have it yet |
+| AI models | Gemini, with Groq switched on in the demo as the last one asked; Tavily web search is on in the demo for unknown causes |
+| Code | the work of 24 December is not committed; `915edb3` (23 December) is committed on `launch-readiness` but not pushed; `main` has neither |
+
+### Latest: regression check (24 December 2026)
+One command now says whether a change made the assistant worse: `uv run python -m rca.eval.regression`. It runs 29 fixed cases, compares them with the last accepted run and ends with passed, failed or incomplete. Without the model it takes about 15 seconds and passes today. After a prompt or model change use `--mode live`. The first live run passed: 18 of 19 causes and every origin right, nothing made up. It is saved as the live baseline that later runs are compared with.
 
 ### Waiting on you
 1. Decide on the third batch of the launch review.
-2. Merge `launch-readiness` into `main`; its GitHub checks passed on 2026-12-21.
+2. Decide on committing and pushing the work since `915edb3`, then merge `launch-readiness` into `main`. GitHub last checked the branch on 2026-12-21.
 3. Confirm the RPM and RPD limits in AI Studio, and that the project has no billing account.
 4. Rehearse the demo twice (`docs/demo_script.md`) and record a backup.
 5. For a trial on real data: a sample export, past incidents with confirmed causes, and permission to hold the data (TASK.md, Next steps).
+6. Solutions suggested from the web are in the demo but switched off ([spec](superpowers/specs/2026-12-24-web-solutions-design.md)): create a Tavily account, put `TAVILY_API_KEY` in `.env` and restart the API.
+7. Approve step 2 of the AI audit plan (TASK.md), which changes prompts.
+
 ## Project docs
 
 The main ones are at the repo root. `docs/` holds the guides and this log, and `docs/history/` the original spec, its review and older audits.
@@ -34,16 +41,44 @@ The main ones are at the repo root. `docs/` holds the guides and this log, and `
 | [DATA_DICTIONARY.md](../DATA_DICTIONARY.md) | final, with an example line per error code | data |
 | [TASK.md](../TASK.md) | live | task board + decisions log |
 | [TEST_PLAN.md](../TEST_PLAN.md) | live | **testing** |
-| [EVALUATION.md](../EVALUATION.md) | final: test run, baseline, error analysis, later dev checks | evaluation |
+| [EVALUATION.md](../EVALUATION.md) | live: test runs, baseline, error analysis, IT results, regression check | evaluation |
 | [ANALYTICS.md](../ANALYTICS.md) | metrics defined; figures from the test and dev runs | **analytics** |
-| [SECURITY.md](../SECURITY.md) | final, checklist ticked | security |
+| [SECURITY.md](../SECURITY.md) | live; pre-demo checklist ticked | security |
 | [README.md](../README.md) | final | front door |
 | docs/PROGRESS.md | live | **progress** |
-| [architecture.html](architecture.html) | 2026-11-29 | flow and architecture diagrams |
-| [USER_GUIDE.md](USER_GUIDE.md) | 2026-12-21 | how to use the app, step by step |
+| [architecture.html](architecture.html) | 2026-12-24 | flow and architecture diagrams |
+| [USER_GUIDE.md](USER_GUIDE.md) | 2026-12-24 | how to use the app, step by step |
 | [demo_script.md](demo_script.md) · [manager_summary.md](manager_summary.md) | final | the demo and the one-page summary |
 
 ## Change log
+
+### 2026-12-24: Project docs brought up to date
+- The docs were compared with the code, and outdated lines, a dead link and missing entries are corrected. The list is in TASK.md.
+- The no-model step of the demo script now switches off both AI providers.
+
+### 2026-12-24: A backup AI provider, and analyses that survive a crash
+- When both Gemini models cannot answer, Groq can. It is on in the demo and off by default. A report it worked on always goes to a person, and the report says why the model changed.
+- On five test incidents Groq gave the right cause in four and answered UNKNOWN, as expected, in the fifth.
+- After a crash, an analysis goes on from its last finished step when the app starts again. Before, it was marked failed.
+
+### 2026-12-24: Logs from the engineer
+- Someone creating an incident can paste log lines or give a CSV, JSON or text file. The page shows how each line was read before anything is saved, with private details hidden.
+- The lines count for that incident only and can be removed again.
+
+### 2026-12-24: New Incidents page and a new design
+- The app opens on **Incidents**: create one, search the list, press **Investigate**.
+- The Dashboard starts with five numbers that filter its list. Incidents are assigned there, by members too for those they see.
+- Every screen was reviewed for wording, colour and small windows.
+
+### 2026-12-24: Evaluation of all 52 IT incidents
+- Right cause in 43 of 44, right origin in all 52, all 8 unknown causes left as UNKNOWN. No wrong answer finished without a review.
+- A drop in search quality on the shop data, from 17 December, was found and fixed.
+- A report holds up to 10 fix steps (was 6), and the daily stop is back at 90 % of the Gemini limit.
+
+### 2026-12-23: Audit fixes
+- Most findings of the second audit are fixed. Still open: backups on another disk, alerts, and a fix for the `orjson` package.
+- People can change their own password, a lead can withdraw a learned fix that is wrong, and changes to roles and access are recorded.
+- One person can start 20 analyses a day. Confidence shows as Low, Medium or High in place of a percentage.
 
 ### 2026-12-21: New assignments and a filter
 - People are told in the sidebar when an incident is assigned to them, until they open it.

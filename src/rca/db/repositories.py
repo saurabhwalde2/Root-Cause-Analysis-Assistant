@@ -11,9 +11,10 @@ import dataclasses
 import json
 import threading
 import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 
 import psycopg
@@ -21,6 +22,32 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
 Connect = Callable[[], AbstractContextManager[psycopg.Connection]]
+CUT_OFF = "interrupted by restart"  # the error of a run or step whose process died
+
+# A learned-fix draft with its withdrawal, if any.
+_KB_DRAFTS = (
+    "SELECT draft_id, incident_id, title, category, origin_service, error_codes, symptoms, "
+    "cause, fix, verification, status, created_by, created_at, decided_by, decided_at, "
+    "published_doc_id, published_at, replaces_doc_id, source_urls, withdrawn_by, withdrawn_at "
+    "FROM app.kb_drafts d "
+    "LEFT JOIN app.kb_withdrawals ON doc_id = published_doc_id "
+)
+# Which drafts the list and its count hold; `viewer` is a member, who sees only some of them.
+_KB_DRAFTS_CHOSEN = (
+    "WHERE (%(status)s::text IS NULL OR status = %(status)s) "
+    "AND (%(incident_id)s::text IS NULL OR incident_id = %(incident_id)s) "
+    "AND (%(viewer)s::text IS NULL OR status = 'published' "
+    "OR (d.incident_id IS NULL AND d.created_by = %(viewer)s) OR EXISTS ("
+    "  SELECT 1 FROM app.incidents i WHERE i.incident_id = d.incident_id "
+    "  AND %(viewer)s IN (i.created_by, i.assigned_to))) "
+)
+# The documents search can find.
+_KB_DOCUMENTS = "FROM kb.documents WHERE doc_id NOT IN (SELECT doc_id FROM app.kb_withdrawals) "
+_KB_DOCUMENTS_CHOSEN = (
+    _KB_DOCUMENTS + "AND (%(text)s::text IS NULL OR strpos(lower(concat_ws(' ', doc_id, title, "
+    "array_to_string(service_ids, ' '), array_to_string(error_codes, ' '))), "
+    "lower(%(text)s)) > 0) "
+)
 
 
 @dataclass
@@ -95,15 +122,28 @@ class Repository:
         self._exec("SELECT 1")
 
     # ------------------------------------------------------------------ runs and steps
-    def start_run(self, incident_id: str, run_mode: str = "demo", model: str | None = None) -> str:
+    def start_run(
+        self,
+        incident_id: str,
+        run_mode: str = "demo",
+        model: str | None = None,
+        started_by: str | None = None,
+    ) -> str:
         """Insert a run in status `running` and return its new ID."""
         run_id = str(uuid.uuid4())
         self._exec(
-            "INSERT INTO app.analysis_runs (run_id, incident_id, run_mode, status, model_name) "
-            "VALUES (%s, %s, %s, 'running', %s)",
-            (run_id, incident_id, run_mode, model),
+            "INSERT INTO app.analysis_runs (run_id, incident_id, run_mode, status, model_name, "
+            "started_by) VALUES (%s, %s, %s, 'running', %s, %s)",
+            (run_id, incident_id, run_mode, model, started_by),
         )
         return run_id
+
+    def runs_since(self, username: str, since: datetime) -> int:
+        """How many analyses this person started since then."""
+        return self._exec(
+            "SELECT count(*) FROM app.analysis_runs WHERE started_by = %s AND started_at >= %s",
+            (username, since),
+        )[0][0]
 
     def start_step(self, run_id: str, agent_name: str, reason: str | None = None) -> int:
         """Insert an agent step and return its ID."""
@@ -207,6 +247,7 @@ class Repository:
         fallback_model: str,
         deterministic: bool,
         error: str | None = None,
+        backup_model: str = "",
     ) -> None:
         """Close a run, or pause it for review: status, latency and totals.
 
@@ -235,7 +276,8 @@ class Repository:
                          COALESCE(sum(tokens_out), 0) AS tokens_out,
                          COALESCE(sum(tokens_thinking), 0) AS tokens_thinking,
                          COALESCE(sum(wait_ms), 0) AS wait_ms,
-                         COALESCE(bool_or(model = %(fallback_model)s AND error IS NULL
+                         COALESCE(bool_or(model IN (%(fallback_model)s, %(backup_model)s)
+                                          AND error IS NULL
                                           AND NOT cached), false) AS used_fallback
                   FROM app.llm_calls WHERE run_id = %(run_id)s) totals
             WHERE r.run_id = %(run_id)s AND r.status <> 'failed'
@@ -244,6 +286,7 @@ class Repository:
                 "status": status,
                 "error": error,
                 "fallback_model": fallback_model,
+                "backup_model": backup_model,
                 "deterministic": deterministic,
                 "run_id": run_id,
             },
@@ -315,14 +358,50 @@ class Repository:
         )
         return bool(rows)
 
-    def sweep_orphans(self, run_mode: str, older_than_s: int) -> int:
-        """Fail every 'running' run of `run_mode`, and those of other modes past `older_than_s`."""
+    def cut_off_runs(self, run_mode: str) -> list[dict]:
+        """The 'running' runs of `run_mode`, oldest first; `again` if one was cut off before."""
+        return self._dicts(
+            "SELECT r.run_id::text AS run_id, r.incident_id, EXISTS (SELECT 1 "
+            "FROM app.agent_steps s WHERE s.run_id = r.run_id AND s.error = %s) AS again "
+            "FROM app.analysis_runs r WHERE r.status = 'running' AND r.run_mode = %s "
+            "ORDER BY r.started_at",
+            (CUT_OFF, run_mode),
+        )
+
+    def close_cut_off_steps(self, run_id: str) -> list[str]:
+        """Close the steps that never finished, with the model calls they made; return their agents.
+
+        A retry resends the same task, so distinct tasks are the logical calls the budget counts.
+        """
+        rows = self._exec(
+            "UPDATE app.agent_steps s SET status = 'error', error = %s, duration_ms = 0, "
+            "llm_calls = (SELECT count(DISTINCT c.task) FROM app.llm_calls c "
+            "WHERE c.run_id = s.run_id AND c.created_at >= s.created_at) "
+            "WHERE s.run_id = %s AND s.duration_ms IS NULL RETURNING s.agent_name",
+            (CUT_OFF, run_id),
+        )
+        return [row[0] for row in rows]
+
+    def run_spent(self, run_id: str) -> tuple[int, int]:
+        """Model calls and tokens a run has used so far, from its stored steps and requests."""
+        return self._exec(
+            "SELECT (SELECT COALESCE(sum(llm_calls), 0) FROM app.agent_steps WHERE run_id = %s), "
+            "(SELECT COALESCE(sum(tokens_in + tokens_out + tokens_thinking), 0) "
+            "FROM app.llm_calls WHERE run_id = %s)",
+            (run_id, run_id),
+        )[0]
+
+    def sweep_orphans(self, run_mode: str, older_than_s: int, keep: Sequence[str] = ()) -> int:
+        """Fail every 'running' run of `run_mode` but those in `keep`, and old ones of other modes.
+
+        Old means started more than `older_than_s` ago.
+        """
         rows = self._exec(
             "UPDATE app.analysis_runs SET status = 'failed', finished_at = now(), "
-            "error = 'interrupted by restart' WHERE status = 'running' "
+            "error = %s WHERE status = 'running' AND NOT run_id = ANY(%s::uuid[]) "
             "AND (run_mode = %s OR started_at < now() - make_interval(secs => %s)) "
             "RETURNING run_id",
-            (run_mode, older_than_s),
+            (CUT_OFF, list(keep), run_mode, older_than_s),
         )
         return len(rows)
 
@@ -330,9 +409,9 @@ class Repository:
         """Fail one run if it is still 'running' after `older_than_s`; True if it was."""
         rows = self._exec(
             "UPDATE app.analysis_runs SET status = 'failed', finished_at = now(), "
-            "error = 'interrupted by restart' WHERE run_id = %s AND status = 'running' "
+            "error = %s WHERE run_id = %s AND status = 'running' "
             "AND started_at < now() - make_interval(secs => %s) RETURNING run_id",
-            (run_id, older_than_s),
+            (CUT_OFF, run_id, older_than_s),
         )
         return bool(rows)
 
@@ -345,18 +424,28 @@ class Repository:
         offset: int = 0,
         viewer: str | None = None,
         assigned_to: str | None = None,
+        newest_first: bool = False,
     ) -> list[dict]:
-        """Incidents oldest first: `limit` of them after skipping `offset` (all if no limit).
+        """Incidents: `limit` of them after skipping `offset` (all if no limit).
 
-        Only those `viewer` may see and, if given, those assigned to `assigned_to`.
+        Oldest first unless `newest_first`. Only those `viewer` may see and, if given, those
+        assigned to `assigned_to`.
         """
         return self._dicts(
             "SELECT incident_id, title, symptom, severity, reported_at, affected_services, "
             "status, created_by, assigned_to FROM app.incidents "
             "WHERE (%(viewer)s::text IS NULL OR %(viewer)s IN (created_by, assigned_to)) "
             "AND (%(assigned_to)s::text IS NULL OR assigned_to = %(assigned_to)s) "
-            "ORDER BY reported_at, incident_id LIMIT %(limit)s OFFSET %(offset)s",
-            {"viewer": viewer, "assigned_to": assigned_to, "limit": limit, "offset": offset},
+            "ORDER BY CASE WHEN %(newest_first)s THEN reported_at END DESC, "
+            "CASE WHEN %(newest_first)s THEN incident_id END DESC, reported_at, incident_id "
+            "LIMIT %(limit)s OFFSET %(offset)s",
+            {
+                "viewer": viewer,
+                "assigned_to": assigned_to,
+                "newest_first": newest_first,
+                "limit": limit,
+                "offset": offset,
+            },
         )
 
     def count_incidents(self, viewer: str | None = None, assigned_to: str | None = None) -> int:
@@ -466,11 +555,12 @@ class Repository:
         """Store a (masked) known-problem draft; return its ID."""
         rows = self._exec(
             "INSERT INTO app.kb_drafts (incident_id, title, category, origin_service, "
-            "error_codes, symptoms, cause, fix, verification, created_by) VALUES "
+            "error_codes, symptoms, cause, fix, verification, created_by, replaces_doc_id, "
+            "source_urls) VALUES "
             "(%(incident_id)s, %(title)s, %(category)s, %(origin_service)s, %(error_codes)s, "
-            "%(symptoms)s, %(cause)s, %(fix)s, %(verification)s, %(created_by)s) "
-            "RETURNING draft_id",
-            draft,
+            "%(symptoms)s, %(cause)s, %(fix)s, %(verification)s, %(created_by)s, "
+            "%(replaces_doc_id)s, %(source_urls)s) RETURNING draft_id",
+            {"incident_id": None, "replaces_doc_id": None, "source_urls": [], **draft},
         )
         return rows[0][0]
 
@@ -485,13 +575,7 @@ class Repository:
 
     def get_kb_draft(self, draft_id: int) -> dict | None:
         """One draft, or None."""
-        rows = self._dicts(
-            "SELECT draft_id, incident_id, title, category, origin_service, error_codes, symptoms, "
-            "cause, fix, verification, status, created_by, created_at, decided_by, decided_at, "
-            "published_doc_id, published_at FROM app.kb_drafts "
-            "WHERE draft_id = %s",
-            (draft_id,),
-        )
+        rows = self._dicts(_KB_DRAFTS + "WHERE draft_id = %s", (draft_id,))
         return rows[0] if rows else None
 
     def list_kb_drafts(
@@ -507,15 +591,9 @@ class Repository:
         A member gets the drafts of the incidents they may see, and every published one.
         """
         return self._dicts(
-            "SELECT draft_id, incident_id, title, category, origin_service, error_codes, symptoms, "
-            "cause, fix, verification, status, created_by, created_at, decided_by, decided_at, "
-            "published_doc_id, published_at FROM app.kb_drafts d "
-            "WHERE (%(status)s::text IS NULL OR status = %(status)s) "
-            "AND (%(incident_id)s::text IS NULL OR incident_id = %(incident_id)s) "
-            "AND (%(viewer)s::text IS NULL OR status = 'published' OR EXISTS ("
-            "  SELECT 1 FROM app.incidents i WHERE i.incident_id = d.incident_id "
-            "  AND %(viewer)s IN (i.created_by, i.assigned_to))) "
-            "ORDER BY created_at DESC, draft_id DESC LIMIT %(limit)s OFFSET %(offset)s",
+            _KB_DRAFTS
+            + _KB_DRAFTS_CHOSEN
+            + "ORDER BY created_at DESC, draft_id DESC LIMIT %(limit)s OFFSET %(offset)s",
             {
                 "status": status,
                 "incident_id": incident_id,
@@ -530,23 +608,74 @@ class Repository:
     ) -> int:
         """How many drafts `list_kb_drafts` has for the same choices."""
         return self._exec(
-            "SELECT count(*) FROM app.kb_drafts d "
-            "WHERE (%(status)s::text IS NULL OR status = %(status)s) "
-            "AND (%(incident_id)s::text IS NULL OR incident_id = %(incident_id)s) "
-            "AND (%(viewer)s::text IS NULL OR status = 'published' OR EXISTS ("
-            "  SELECT 1 FROM app.incidents i WHERE i.incident_id = d.incident_id "
-            "  AND %(viewer)s IN (i.created_by, i.assigned_to)))",
+            "SELECT count(*) FROM app.kb_drafts d " + _KB_DRAFTS_CHOSEN,  # noqa: S608 - fixed texts
             {"status": status, "incident_id": incident_id, "viewer": viewer},
         )[0][0]
 
     def decide_kb_draft(self, draft_id: int, to_status: str, decided_by: str) -> bool:
-        """Approve or reject a draft that is still waiting; False if it was already decided."""
+        """Approve or reject a draft; False if it was already decided.
+
+        An approved one can still be rejected until it is published.
+        """
         rows = self._exec(
-            "UPDATE app.kb_drafts SET status = %s, decided_by = %s, decided_at = now() "
-            "WHERE draft_id = %s AND status = 'draft' RETURNING draft_id",
-            (to_status, decided_by, draft_id),
+            "UPDATE app.kb_drafts SET status = %(to)s, decided_by = %(by)s, decided_at = now() "
+            "WHERE draft_id = %(id)s AND (status = 'draft' "
+            "OR (status = 'approved' AND %(to)s = 'rejected')) RETURNING draft_id",
+            {"to": to_status, "by": decided_by, "id": draft_id},
         )
         return bool(rows)
+
+    def withdraw_kb_draft(self, draft_id: int, withdrawn_by: str) -> bool:
+        """Take a published draft's document out of search for good; False if not published.
+
+        The document stays, so older reports can still show it. The record is kept apart from
+        the draft, which is deleted with its ticket.
+        """
+        with self.transaction():
+            rows = self._exec(
+                "UPDATE app.kb_drafts SET status = 'withdrawn' "
+                "WHERE draft_id = %s AND status = 'published' RETURNING published_doc_id",
+                (draft_id,),
+            )
+            if not rows:
+                return False
+            self._exec(
+                "INSERT INTO app.kb_withdrawals (doc_id, withdrawn_by) VALUES (%s, %s)",
+                (rows[0][0], withdrawn_by),
+            )
+        return True
+
+    def withdrawn_fixes(self, doc_ids: list[str]) -> list[dict]:
+        """Which of these documents were withdrawn, when, and the new version if there is one."""
+        return self._dicts(
+            "SELECT doc_id, withdrawn_at, (SELECT max(d.published_doc_id) FROM app.kb_drafts d "
+            "  WHERE d.replaces_doc_id = w.doc_id) AS replaced_by "
+            "FROM app.kb_withdrawals w WHERE doc_id = ANY(%s) ORDER BY doc_id",
+            (doc_ids,),
+        )
+
+    def list_kb_documents(self, text: str | None, limit: int, offset: int) -> list[dict]:
+        """A page of the documents search can find, by ID; `text` is looked for in their labels."""
+        return self._dicts(
+            "SELECT doc_id, doc_type, title, service_ids AS services, error_codes, category "
+            + _KB_DOCUMENTS_CHOSEN
+            + "ORDER BY doc_id LIMIT %(limit)s OFFSET %(offset)s",
+            {"text": text, "limit": limit, "offset": offset},
+        )
+
+    def count_kb_documents(self, text: str | None) -> int:
+        """How many documents `list_kb_documents` has for the same words."""
+        return self._exec("SELECT count(*) " + _KB_DOCUMENTS_CHOSEN, {"text": text})[0][0]
+
+    def get_kb_document(self, doc_id: str) -> dict | None:
+        """The labels of one document search can find, or None."""
+        rows = self._dicts(
+            "SELECT doc_id, doc_type, title, service_ids AS services, error_codes, category "
+            + _KB_DOCUMENTS
+            + "AND doc_id = %s",
+            (doc_id,),
+        )
+        return rows[0] if rows else None
 
     def create_incident(self, incident: dict, created_by: str | None = None) -> None:
         """Insert a (masked) incident; `created_by` is the username of whoever added it."""
@@ -598,7 +727,49 @@ class Repository:
             "AS step_verdicts FROM app.human_reviews h WHERE h.run_id = %s ORDER BY h.review_id",
             (run_id,),
         )
+        found = self._dicts(
+            "SELECT query, outcome, cause, steps, sources, problem, decision, reason, decided_by, "
+            "decided_at FROM app.web_suggestions WHERE run_id = %s",
+            (run_id,),
+        )
+        run["web_suggestion"] = found[0] if found else None
         return run
+
+    def save_web_suggestion(self, run_id: str, found: dict) -> None:
+        """Store what the web search gave; a step run again after a crash keeps the first one."""
+        self._exec(
+            "INSERT INTO app.web_suggestions "
+            "(run_id, query, outcome, cause, steps, sources, problem) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s) ON CONFLICT (run_id) DO NOTHING",
+            (
+                run_id,
+                found["query"],
+                found["outcome"],
+                found["cause"],
+                Jsonb(found["steps"]),
+                Jsonb(found["sources"]),
+                found["problem"],
+            ),
+        )
+
+    def web_searches_today(self) -> int:
+        """Searches sent since midnight UTC, by all analyses together."""
+        return self._exec(
+            "SELECT count(*) FROM app.web_suggestions WHERE query <> '' "
+            "AND created_at >= date_trunc('day', now(), 'UTC')"
+        )[0][0]
+
+    def decide_web_suggestion(
+        self, run_id: str, decision: str, reason: str | None, decided_by: str
+    ) -> bool:
+        """Accept or reject a run's suggestion; False if it has none to decide on."""
+        return bool(
+            self._exec(
+                "UPDATE app.web_suggestions SET decision = %s, reason = %s, decided_by = %s, "
+                "decided_at = now() WHERE run_id = %s AND outcome = 'suggested' RETURNING run_id",
+                (decision, reason, decided_by, run_id),
+            )
+        )
 
     def log_lines(self, log_ids: list[int]) -> list[dict]:
         """Original (masked) log lines, for showing evidence and quarantined text to humans."""
@@ -606,6 +777,54 @@ class Repository:
             "SELECT log_id, ts, service_id AS service, level, error_code, message "
             "FROM app.log_events WHERE log_id = ANY(%s) ORDER BY ts",
             (log_ids,),
+        )
+
+    def service_ids(self) -> set[str]:
+        """The systems this database holds."""
+        return {row[0] for row in self._exec("SELECT service_id FROM app.services")}
+
+    def add_pasted_logs(
+        self, incident_id: str, pasted_by: str, text_hash: str, without_time: int, rows: list[tuple]
+    ) -> int | None:
+        """Store a paste and its lines in one transaction; None if the same text is there already.
+
+        `rows` holds (ts, service_id, level, error_code, message, correlation_id) for each line.
+        """
+        with self.transaction():
+            stored = self._exec(
+                "INSERT INTO app.pasted_logs (incident_id, pasted_by, text_hash, lines, "
+                "without_time) VALUES (%s, %s, %s, %s, %s) "
+                "ON CONFLICT (incident_id, text_hash) WHERE removed_at IS NULL DO NOTHING "
+                "RETURNING paste_id",
+                (incident_id, pasted_by, text_hash, len(rows), without_time),
+            )
+            if not stored:
+                return None
+            paste_id = stored[0][0]
+            with self._connection() as conn, conn.cursor() as cursor:
+                cursor.executemany(
+                    "INSERT INTO app.log_events (ts, service_id, level, error_code, message, "
+                    "correlation_id, paste_id) VALUES (%s, %s, %s, %s, %s, %s, %s)",
+                    [(*row, paste_id) for row in rows],
+                )
+        return paste_id
+
+    def pasted_logs(self, incident_id: str) -> list[dict]:
+        """The pastes an analysis of this incident reads, oldest first."""
+        return self._dicts(
+            "SELECT paste_id, lines, without_time, pasted_by, pasted_at FROM app.pasted_logs "
+            "WHERE incident_id = %s AND removed_at IS NULL ORDER BY paste_id",
+            (incident_id,),
+        )
+
+    def remove_pasted_logs(self, incident_id: str, paste_id: int, removed_by: str) -> bool:
+        """Leave a paste out of later analyses; False if this incident has no such paste."""
+        return bool(
+            self._exec(
+                "UPDATE app.pasted_logs SET removed_by = %s, removed_at = now() "
+                "WHERE incident_id = %s AND paste_id = %s AND removed_at IS NULL RETURNING 1",
+                (removed_by, incident_id, paste_id),
+            )
         )
 
     def assign(self, incident_id: str, assigned_to: str | None, assigned_by: str) -> bool:
@@ -691,11 +910,13 @@ class Repository:
             "SELECT username, role, active, created_at FROM app.users ORDER BY username"
         )
 
-    def change_user(self, username: str, role: str | None, active: bool | None) -> bool:
+    def change_user(
+        self, username: str, role: str | None, active: bool | None, changed_by: str
+    ) -> bool:
         """Set the role, the active flag or both; switching off ends the account's sessions.
 
-        False, and nothing is written, if it would leave no active lead. An unknown username
-        changes nothing.
+        A real change is recorded in app.user_changes with `changed_by`. False, and nothing is
+        written, if it would leave no active lead. An unknown username changes nothing.
         """
         with self.transaction():
             # Locked in one order, so two leads demoting each other cannot both succeed.
@@ -706,11 +927,20 @@ class Repository:
             stops_leading = role == "member" or active is False
             if stops_leading and [row[0] for row in leads] == [username]:
                 return False
-            self._exec(
+            before = self._exec(
+                "SELECT role, active FROM app.users WHERE username = %s FOR UPDATE", (username,)
+            )
+            after = self._exec(
                 "UPDATE app.users SET role = coalesce(%s, role), active = coalesce(%s, active) "
-                "WHERE username = %s",
+                "WHERE username = %s RETURNING role, active",
                 (role, active, username),
             )
+            if before != after:
+                self._exec(
+                    "INSERT INTO app.user_changes (username, old_role, old_active, new_role, "
+                    "new_active, changed_by) VALUES (%s, %s, %s, %s, %s, %s)",
+                    (username, *before[0], *after[0], changed_by),
+                )
             if active is False:
                 self._exec("DELETE FROM app.sessions WHERE username = %s", (username,))
         return True

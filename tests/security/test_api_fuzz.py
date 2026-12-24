@@ -15,7 +15,7 @@ import pytest
 from fastapi.testclient import TestClient
 from tests.agent_fakes import make_settings
 
-from rca.api.main import MAX_BODY_BYTES, create_app
+from rca.api.main import MAX_BODY_BYTES, MAX_LOGS_BODY_BYTES, create_app
 from rca.services.rca_service import NotFound
 
 RUN_ID = "00000000-0000-4000-8000-000000000001"
@@ -46,7 +46,7 @@ class _RecordingService:
     def password_hash(self, username: str) -> None:
         """No account can sign in."""
 
-    def change_user(self, username: str, role: str | None, active: bool | None) -> bool:
+    def change_user(self, username: str, role: str | None, active: bool | None, by: str) -> bool:
         """Record the name and refuse the change (409)."""
         self.received.append(("change_user", username))
         return False
@@ -56,7 +56,12 @@ class _RecordingService:
         return 0
 
     def list_incidents(
-        self, limit: int, offset: int, viewer: str | None, assigned_to: str | None
+        self,
+        limit: int,
+        offset: int,
+        viewer: str | None,
+        assigned_to: str | None,
+        newest_first: bool,
     ) -> list[dict]:
         """No incidents."""
         return []
@@ -192,6 +197,19 @@ def test_a_body_sent_in_pieces_may_be_as_large_as_the_limit(api, extra: int, sta
     headers = {"content-type": "application/json"}
     assert client.post("/incidents", content=pieces, headers=headers).status_code == status
     assert len(service.received) == (status == 201)  # the whole body reached the route
+
+
+def test_only_the_logs_address_takes_a_large_body(api) -> None:
+    client, _ = api
+    headers = {"content-type": "application/json"}
+    for path, size, status in (
+        ("/incidents/INC-5001/logs", MAX_LOGS_BODY_BYTES, 422),
+        ("/incidents/INC-5001/logs", MAX_LOGS_BODY_BYTES + 1, 413),
+        ("/incidents/INC-5001/status", MAX_BODY_BYTES + 1, 413),
+        ("/incidents/INC-5001/logs/1", MAX_BODY_BYTES + 1, 413),
+    ):
+        pieces = (b"x" * min(100_000, size - at) for at in range(0, size, 100_000))
+        assert client.post(path, content=pieces, headers=headers).status_code == status
 
 
 def test_oversized_and_malformed_bodies(api) -> None:

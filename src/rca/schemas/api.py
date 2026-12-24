@@ -2,10 +2,20 @@
 
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any, Literal
+from zoneinfo import ZoneInfo
 
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, SecretStr, model_validator
+from pydantic import (
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    SecretStr,
+    field_validator,
+    model_validator,
+)
 
 from rca.schemas.records import INCIDENT_ID_PATTERN
+from rca.schemas.tools import KB_DOC_ID_PATTERN
 from rca.taxonomy import RootCauseCategory, ServiceId, Severity
 
 
@@ -21,6 +31,7 @@ Username = Annotated[
     BeforeValidator(lambda value: value.strip().lower() if isinstance(value, str) else value),
     Field(pattern=r"^[a-z0-9._-]{3,40}$"),
 ]
+LogField = Literal["time", "level", "service", "message", "error_code", "trace"]
 IncidentStatus = Literal["open", "in_progress", "resolved"]
 
 # A custom incident's report time must be a date the system can work with: older dates and far
@@ -110,6 +121,13 @@ class ReviewRequest(_Body):
         return self
 
 
+class WebDecision(_Body):
+    """Body of POST /runs/{id}/web-suggestion/decision: worth trying, or not, and why."""
+
+    decision: Literal["accepted", "rejected"]
+    reason: FreeText | None = Field(default=None, max_length=500)
+
+
 ErrorCode = Annotated[str, Field(pattern=r"^[A-Z]{2,6}-\d{4}$")]
 
 
@@ -129,10 +147,20 @@ class KbDraftCreate(_Body):
     verification: FreeText | None = Field(default=None, max_length=500)
 
 
-class KbDraftDecision(_Body):
-    """Body of POST /kb-drafts/{id}/decision: approve a draft for publishing, or reject it."""
+class KbDocumentCreate(KbDraftCreate):
+    """Body of POST /kb-documents: a new document, or a new version of `replaces_doc_id`.
 
-    decision: Literal["approve", "reject"]
+    Like a fix from an incident, it is a draft until a person approves it.
+    """
+
+    replaces_doc_id: str | None = Field(default=None, pattern=KB_DOC_ID_PATTERN)
+
+
+class KbDraftDecision(_Body):
+    """Body of POST /kb-drafts/{id}/decision: approve or reject a waiting draft, or withdraw a
+    published one, which search then leaves out for good."""
+
+    decision: Literal["approve", "reject", "withdraw"]
 
 
 class StatusChange(_Body):
@@ -146,6 +174,28 @@ class StatusChange(_Body):
     version: int = Field(ge=0)
     comment: FreeText | None = Field(default=None, max_length=2000)
     verified_check: FreeText | None = Field(default=None, max_length=500)
+
+
+class PastedText(_Body):
+    """Body of POST /incidents/{id}/logs: log text or a log file, for this incident only."""
+
+    text: FreeText = Field(min_length=1, max_length=2_000_000)
+    format: Literal["text", "csv", "json"] = "text"
+    # Which column of a file holds what; without it the usual names are looked for.
+    columns: dict[LogField, Annotated[str, Field(max_length=200)]] | None = None
+    service: ServiceId  # for lines that name no known system
+    timezone: str = Field(max_length=60)  # for times without a zone, such as Asia/Kolkata
+    save: bool = False  # false: only show how the text was read
+
+    @field_validator("timezone")
+    @classmethod
+    def _known_zone(cls, name: str) -> str:
+        """Reject a zone name the system does not know."""
+        try:
+            ZoneInfo(name)
+        except (KeyError, ValueError, OSError):
+            raise ValueError("is not a known time zone") from None
+        return name
 
 
 class IncidentCreate(_Body):

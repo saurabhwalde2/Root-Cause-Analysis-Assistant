@@ -40,6 +40,29 @@ class ToolDecl(BaseModel):
     parameters: dict[str, Any]
 
 
+SwitchReason = Literal[
+    "daily_quota",
+    "rate_limit",
+    "timeout",
+    "server_error",
+    "rejected",
+    "model_gone",
+    "paused",
+    "no_time",
+    "bad_answer",
+    "prompt_too_large",
+    "no_tokens",
+]
+
+
+class ModelSwitch(BaseModel):
+    """One model that did not answer, why, and the model asked next (empty: none was left)."""
+
+    from_model: str
+    to_model: str
+    reason: SwitchReason
+
+
 class LLMResult(BaseModel, Generic[T]):  # noqa: UP046 - pydantic generic model
     """A gateway answer: the validated data or tool requests, usage and flags."""
 
@@ -51,6 +74,8 @@ class LLMResult(BaseModel, Generic[T]):  # noqa: UP046 - pydantic generic model
     repaired: bool = False
     calls: int = 0  # logical calls charged to the run budget (1, or 2 with a repair)
     used_fallback_model: bool = False
+    used_backup_provider: bool = False  # answered by LLM_MODEL_BACKUP
+    switches: list[ModelSwitch] = Field(default_factory=list)
 
 
 # ----------------------------------------------------------------------------- flat schemas
@@ -111,3 +136,19 @@ class GroundingLLM(BaseModel):
     verdict: Literal["supported", "partially", "unsupported"]
     # numbers of the fix steps that neither a shown document nor the log evidence supports
     unsupported_steps: list[int] = []
+
+
+# One step to try, with the number of the web page it comes from.
+class WebStepLLM(BaseModel):
+    action: str
+    risk: Literal["low", "medium", "high"]
+    how: str
+    check: str
+    source: int
+
+
+# A solution suggested from web pages; not useful when no page deals with the problem.
+class WebSolutionLLM(BaseModel):
+    useful: bool
+    cause: str
+    steps: list[WebStepLLM]

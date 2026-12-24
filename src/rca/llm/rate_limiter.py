@@ -72,6 +72,10 @@ class DailyQuota:
         self._count = count_today
         self._logged: dict[str, int] = {}  # model -> 0 nothing, 1 warning, 2 stop
 
+    def exhausted(self, model: str) -> bool:
+        """True if `model` has reached today's stop."""
+        return self._count(model) >= self._limit
+
     def check(self, model: str) -> None:
         """Raise QuotaExhausted if `model` has reached today's stop."""
         used = self._count(model)

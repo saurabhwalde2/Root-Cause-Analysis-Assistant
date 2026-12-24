@@ -10,7 +10,7 @@ Most of an incident's downtime goes on finding the cause, not fixing it. Enginee
 |---|---|---|
 | On-call / SRE | get a probable cause and runbook steps, then approve or correct | speed, evidence links, an honest "I don't know" |
 | Application developer | see whether their service is the cause or a victim | per-trace timeline, origin service |
-| Support / NOC (L1–L2) | triage before escalating | plain summary, severity, who to escalate to |
+| Support / NOC (L1 and L2) | triage before escalating | plain summary, severity, who to escalate to |
 | Engineering manager | decide whether to pilot | accuracy against targets, cost, risks |
 
 ## Functional requirements
@@ -28,13 +28,14 @@ Most of an incident's downtime goes on finding the cause, not fixing it. Enginee
 | FR-9 | Show the agent trace: steps, tools, timings, LLM calls, tokens, warnings. |
 | FR-10 | Produce a deterministic report when the LLM is unavailable. |
 | FR-11 | Evaluate against labelled incidents and write a report, including a no-LLM baseline. |
+| FR-12 | When the cause is unknown or no known problem matches, search the web and suggest a solution with its sources, apart from the report. A person accepts or rejects it. |
 
 ## Non-functional requirements
 
 | ID | Requirement |
 |---|---|
 | NFR-1 | Runs locally with Docker Compose; one command each to start the database, load data and start the app. |
-| NFR-2 | p50 ≤ 25 s and p95 ≤ 60 s per analysis (excluding rate-limit waiting); ≤ 5 LLM calls and ≤ 18 k tokens per run; 180 s deadline. |
+| NFR-2 | p50 ≤ 25 s and p95 ≤ 60 s per analysis (excluding rate-limit waiting); ≤ 5 LLM calls and ≤ 18 k tokens per run, plus one more for the web search, only when it runs; 180 s deadline. |
 | NFR-3 | No PII in LLM payloads; only synthetic data goes to the LLM; ₹0 spend. Masked real data is allowed only in the separate copy (`config/real.env`), with the LLM off. |
 | NFR-4 | Read-only, allow-listed agent tools; least-privilege database roles; ports bound to 127.0.0.1; non-root containers. |
 | NFR-5 | Structured, validated outputs; every run ends completed, awaiting_review or failed with a reason. |
@@ -59,7 +60,7 @@ Results are reported as counts next to percentages ("19/25"). They're an upper b
 
 ## Scope
 
-**In:** synthetic logs for 9 services + 1 external dependency, 12 failure types + 2 hidden unknown scenarios, 4 core + 3 conditional agents, human review, hybrid RAG, FastAPI, Streamlit, Docker Compose, Postgres + pgvector, masking, injection defences, least-privilege roles, accounts with member and lead roles (added 2026-12-21), pytest suite, evaluation on 40 labelled incidents.
+**In:** synthetic logs for 9 services + 1 external dependency, 12 failure types + 2 hidden unknown scenarios (the online shop), and since 2026-12-17 an internal IT estate with 33 incident types ([docs/IT_DATASET.md](docs/IT_DATASET.md)), 4 core + 3 conditional agents, human review, hybrid RAG, FastAPI, Streamlit, Docker Compose, Postgres + pgvector, masking, injection defences, least-privilege roles, accounts with member and lead roles (added 2026-12-21), pytest suite, evaluation on 40 labelled shop incidents and 52 IT ones.
 
 **Out:** real log or monitoring integrations, streaming ingestion, metrics/traces as inputs, automatic remediation, single sign-on and multi-tenancy, natural-language-to-SQL, fine-tuning, rerankers, Kubernetes, cloud deployment, production SLAs.
 

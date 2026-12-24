@@ -32,6 +32,27 @@ def add_ticket(conn: psycopg.Connection, number: int, age: int, imported: bool =
     return incident_id
 
 
+def test_pasted_logs_go_by_the_day_they_were_pasted(owner) -> None:
+    ticket = add_ticket(owner, 990001, age=1, imported=False)
+    for age in (59, 61):
+        paste_id = owner.execute(
+            "INSERT INTO app.pasted_logs (incident_id, text_hash, lines, without_time, pasted_by, "
+            "pasted_at) VALUES (%s, %s, 1, 0, 'ops-1', now() - make_interval(days => %s)) "
+            "RETURNING paste_id",
+            (ticket, str(age), age),
+        ).fetchone()[0]
+        owner.execute(
+            "INSERT INTO app.log_events (ts, service_id, level, message, paste_id) "
+            "SELECT now(), min(service_id), 'ERROR', 'x', %s FROM app.services",
+            (paste_id,),
+        )
+    left = "SELECT count(*) FROM app.log_events WHERE paste_id IN (SELECT paste_id FROM "
+    left += "app.pasted_logs WHERE incident_id = %s)"
+    assert purge.purge(owner, NO_IMPORTED, apply=True)["pasted logs"] == 0
+    assert purge.purge(owner, LIMITS, apply=True)["pasted logs"] == 1
+    assert owner.execute(left, (ticket,)).fetchone()[0] == 1
+
+
 def add_run(
     conn: psycopg.Connection,
     incident_id: str,
@@ -152,6 +173,18 @@ def test_old_model_answers_go(owner) -> None:
     assert keys == [("new",)]
 
 
+@pytest.mark.parametrize("status", ["running", "awaiting_review"])
+def test_pasted_logs_stay_while_a_run_needs_them(owner, status: str) -> None:
+    ticket = add_ticket(owner, 990001, age=61, imported=False)
+    add_run(owner, ticket, age=61, status=status)
+    owner.execute(
+        "INSERT INTO app.pasted_logs (incident_id, text_hash, lines, without_time, pasted_by, "
+        "pasted_at) VALUES (%s, 'h', 1, 0, 'ops-1', now() - make_interval(days => 61))",
+        (ticket,),
+    )
+    assert purge.purge(owner, LIMITS, apply=True)["pasted logs"] == 0
+
+
 def test_an_expired_imported_ticket_goes_with_everything_about_it(owner) -> None:
     ticket = add_ticket(owner, 990001, age=61)
     reviewed_yesterday = add_run(owner, ticket, 1, reviewed=True)
@@ -230,6 +263,15 @@ def test_a_database_the_api_never_used_has_no_checkpoint_tables(owner) -> None:
     assert purge.purge(owner, LIMITS, apply=True)["workflow checkpoint rows"] == 0
 
 
+def test_the_output_names_the_systems_the_data_came_from(owner) -> None:
+    for kind in ("logs", "changes"):
+        owner.execute(
+            "INSERT INTO app.imports (kind, source, file_sha256) VALUES (%s, 'shop-logs', 'x')",
+            (kind,),
+        )
+    assert purge.imported_from(owner) == "imported data: shop-logs"
+
+
 def test_the_command_lists_by_default_on_a_read_only_connection(
     require_db, monkeypatch, capsys
 ) -> None:
@@ -245,7 +287,7 @@ def test_the_command_lists_by_default_on_a_read_only_connection(
     purge.main([])
     assert seen == [(True, NO_IMPORTED, False)]
     out = capsys.readouterr().out
-    assert "database rca_test" in out
+    assert "database rca_test, no imported data" in out
     assert "imported data: not checked" in out
     assert "Nothing was deleted" in out
 

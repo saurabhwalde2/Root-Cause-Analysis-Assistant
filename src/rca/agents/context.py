@@ -16,7 +16,8 @@ from rca.errors import (
     Spent,
 )
 from rca.llm.gateway import LLMGateway
-from rca.schemas.llm import LLMResult, Usage
+from rca.schemas.llm import LLMResult, ModelSwitch, Usage
+from rca.schemas.web import WebSearch
 from rca.tools.registry import ToolRunner
 
 # Failures after which an agent takes its deterministic path instead of failing the run.
@@ -30,6 +31,7 @@ class AgentContext:
     settings: Settings
     tools: ToolRunner
     gateway: LLMGateway | None = None  # None = deterministic only (no-LLM baseline, quota out)
+    web: WebSearch | None = None  # None = no web search
     run_id: str | None = None
     step_id: int | None = None
     deadline: float | None = None
@@ -40,6 +42,8 @@ class AgentContext:
     tokens_out: int = 0
     tokens_thinking: int = 0
     notes: list[str] = field(default_factory=list)  # why a fallback happened, for the trace
+    switches: list[ModelSwitch] = field(default_factory=list)  # models that gave no answer
+    used_backup_provider: bool = False  # LLM_MODEL_BACKUP answered at least once
 
     def can_call(self, calls: int = 1) -> bool:
         """True if a gateway is configured and `calls` more calls fit in the allowance."""
@@ -64,8 +68,11 @@ class AgentContext:
         except RCAError as exc:  # a failed call that reached the model still costs the run
             if exc.spent is not None:
                 self._charge(exc.spent.calls, exc.spent)
+            self.switches += exc.switches or []
             raise
         self._charge(max(result.calls, 1), result.usage)
+        self.switches += result.switches
+        self.used_backup_provider |= result.used_backup_provider
         return result
 
     @property

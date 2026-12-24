@@ -7,7 +7,7 @@ import streamlit as st
 from rca.ui.api_client import api, error_message
 from rca.ui.sign_in import password_problem
 from rca.ui.style import TEAL
-from rca.ui.text import label_safe, local_time
+from rca.ui.text import label_safe, short_time
 
 ROLES = {"member": "Member", "lead": "Lead"}
 NOBODY = "Nobody"
@@ -17,7 +17,9 @@ SIGN_OUT = (
     f"background: none; font: inherit; color: {TEAL}; text-decoration: underline; "
     'cursor: pointer">Sign out</button></form>'
 )
+CAN_SIGN_IN = "Can sign in"
 SAVED_KEY = "team_saved"
+SAVES_KEY = "team_saves"  # how often the table was saved
 JUST_SEEN_KEY = "new_assignment_open"  # the newly assigned incident on screen, if any
 NOTICE_SECONDS = 30
 NOTICE_ROWS = 5  # so a long list does not push the picker off the screen
@@ -37,11 +39,13 @@ def signed_in() -> dict | None:
 
 
 def account_box(user: dict) -> None:
-    """In the sidebar: who is signed in, changing their password, and the way out."""
-    st.sidebar.caption(f"Signed in as {label_safe(user['username'])} ({ROLES[user['role']]})")
-    with st.sidebar.expander("Change password"):
-        _change_password()
-    st.sidebar.html(SIGN_OUT)
+    """The menu under the person's name in the sidebar: their password, and the way out."""
+    name = label_safe(user["username"])
+    with st.sidebar.popover(name, icon=":material/account_circle:", width="stretch"):
+        st.caption(f"Signed in as {name} ({ROLES[user['role']]})")
+        with st.expander("Change password"):
+            _change_password()
+        st.html(SIGN_OUT)
 
 
 def _change_password() -> None:
@@ -82,7 +86,10 @@ def new_assignments(open_incident: Callable[[str], None]) -> None:
         if st.button(label, key=f"new-{item['incident_id']}", width="stretch"):
             open_incident(item["incident_id"])
     if len(new) > NOTICE_ROWS:
-        st.caption(f"And {len(new) - NOTICE_ROWS} more: turn on **Only assigned to me**.")
+        st.caption(
+            f"And {len(new) - NOTICE_ROWS} more: turn on **Only assigned to me** "
+            "on the Incidents page."
+        )
 
 
 def mark_seen(incident: dict, user: dict) -> None:
@@ -100,11 +107,8 @@ def mark_seen(incident: dict, user: dict) -> None:
 
 
 def assignment(incident: dict, user: dict) -> None:
-    """Who the incident is assigned to; a lead can change it."""
+    """Choose who the incident is assigned to."""
     now = incident.get("assigned_to")
-    if user["role"] != "lead":
-        st.caption(f"Assigned to {label_safe(now or 'nobody')}")
-        return
     response = api("GET", "/users")
     if response is None or response.status_code != 200:
         st.error(error_message(response, "Could not load the team."))
@@ -112,22 +116,29 @@ def assignment(incident: dict, user: dict) -> None:
     names = [person["username"] for person in response.json() if person["active"]]
     # Someone switched off since stays visible until the incident is given to another person.
     choices = [None, *names, *([now] if now and now not in names else [])]
-    choice_box, button_box, _ = st.columns([3, 1, 3], vertical_alignment="bottom")
+    choice_box, button_box, mine_box, _ = st.columns([4, 2, 3, 1], vertical_alignment="bottom")
     chosen = choice_box.selectbox(
         "Assigned to",
         choices,
         index=choices.index(now),
         format_func=lambda name: name or NOBODY,
-        help="This person can see and solve the incident. So can whoever added it, and all leads.",
+        help="This person can see and solve the incident. So can whoever added it, and all leads. "
+        "A member who gives away an incident they did not add no longer sees it.",
         key=f"assign-{incident['incident_id']}-{now}",
     )
-    if button_box.button("Assign", disabled=chosen == now):
-        path = f"/incidents/{incident['incident_id']}/assign"
-        saved = api("POST", path, json={"assigned_to": chosen})
-        if saved is not None and saved.status_code == 200:
-            st.session_state[SAVED_KEY] = f"Assigned to {chosen or 'nobody'}"
-            st.rerun()
-        st.error(error_message(saved, "The incident was not assigned. Please try again."))
+    if button_box.button("Assign", disabled=chosen == now, width="stretch"):
+        assign(incident["incident_id"], chosen)
+    if now != user["username"] and mine_box.button("Assign to me", width="stretch"):
+        assign(incident["incident_id"], user["username"])
+
+
+def assign(incident_id: str, username: str | None) -> None:
+    """Give the incident to this person (None: to nobody) and draw the page again."""
+    saved = api("POST", f"/incidents/{incident_id}/assign", json={"assigned_to": username})
+    if saved is not None and saved.status_code == 200:
+        st.session_state[SAVED_KEY] = f"Assigned to {username or 'nobody'}"
+        st.rerun()
+    st.error(error_message(saved, "The incident was not assigned. Please try again."))
 
 
 def show_saved() -> None:
@@ -138,52 +149,70 @@ def show_saved() -> None:
 
 
 def render_page() -> None:
-    """The Team page: every account, and a form to change one."""
+    """The Team page: every account in one table, where a role or access is changed."""
     st.title("Team", anchor=False)
     st.caption(
-        "Members see the incidents they added or are assigned to. Leads see every incident, "
-        "assign them, approve learned fixes and manage this page. New accounts are members."
+        "Members see the incidents they added or are assigned to, and can assign those. Leads see "
+        "and assign every incident, approve learned fixes and manage this page. New accounts are "
+        "members."
     )
     response = api("GET", "/users")
     if response is None or response.status_code != 200:
         st.error(error_message(response, "Could not load the team."))
         return
-    people = {person["username"]: person for person in response.json()}
-    st.dataframe(
+    people = response.json()
+    names = tuple(person["username"] for person in people)
+    # Edits are kept by row number. The names and the saves are in the key, so a new account or a
+    # save starts the table again and no edit can move to another person.
+    saves = st.session_state.get(SAVES_KEY, 0)
+    rows = st.data_editor(
         [
             {
-                "Username": name,
+                "Username": person["username"],
                 "Role": ROLES[person["role"]],
-                "Can sign in": person["active"],
-                "Registered on": local_time(person["created_at"]),
+                CAN_SIGN_IN: person["active"],
+                "Registered": short_time(person["created_at"]),
             }
-            for name, person in people.items()
+            for person in people
         ],
+        column_config={
+            "Role": st.column_config.SelectboxColumn(options=list(ROLES.values()), required=True),
+            CAN_SIGN_IN: st.column_config.CheckboxColumn(required=True),
+        },
+        disabled=["Username", "Registered"],
         hide_index=True,
         width="stretch",
+        key=f"team-table-{saves}-{hash(names)}",
     )
-    st.subheader("Change an account", anchor=False)
-    name = st.selectbox("Username", list(people), key="team-person")
-    person = people[name]
-    # The saved values are in the key, so the form starts from them again after each change.
-    with st.form(f"team-{name}-{person['role']}-{person['active']}"):
-        role = st.radio(
-            "Role",
-            list(ROLES),
-            index=list(ROLES).index(person["role"]),
-            format_func=ROLES.get,
-            horizontal=True,
-        )
-        active = st.checkbox(
-            "Can sign in",
-            value=person["active"],
-            help="Switching this off signs the person out at once. Their incidents stay.",
-        )
-        submitted = st.form_submit_button("Save", type="primary")
-    if not submitted:
-        return
-    saved = api("POST", f"/users/{name}", json={"role": role, "active": active})
-    if saved is not None and saved.status_code == 200:
-        st.session_state[SAVED_KEY] = f"Saved: {name}"
-        st.rerun()
-    st.error(error_message(saved, "The account was not changed. Please try again."))
+    changes = account_changes(people, rows)
+    st.caption(
+        "Switching off “Can sign in” signs the person out at once. Their incidents stay."
+        if not changes
+        else f"Not saved yet: {label_safe(', '.join(changes))}"
+    )
+    if st.button("Save changes", type="primary", disabled=not changes):
+        _save_accounts(changes)
+
+
+def account_changes(people: list[dict], rows: list[dict]) -> dict[str, dict]:
+    """The accounts whose role or access was edited in the table, as POST /users/{name} takes it."""
+    codes = {label: code for code, label in ROLES.items()}
+    changes = {}
+    for person, row in zip(people, rows, strict=True):
+        wanted = {"role": codes[row["Role"]], "active": row[CAN_SIGN_IN]}
+        if wanted != {"role": person["role"], "active": person["active"]}:
+            changes[person["username"]] = wanted
+    return changes
+
+
+def _save_accounts(changes: dict[str, dict]) -> None:
+    """Send the changes one by one; stop at the first one refused and say which it was."""
+    for name, body in changes.items():
+        saved = api("POST", f"/users/{name}", json=body)
+        if saved is None or saved.status_code != 200:
+            problem = error_message(saved, "The account was not changed. Please try again.")
+            st.error(f"{label_safe(name)}: {problem}")
+            return
+    st.session_state[SAVES_KEY] = st.session_state.get(SAVES_KEY, 0) + 1
+    st.session_state[SAVED_KEY] = f"Saved: {', '.join(changes)}"
+    st.rerun()

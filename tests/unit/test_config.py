@@ -91,11 +91,16 @@ def test_config_file_and_code_defaults_agree_on_the_limits() -> None:
     for name in (
         "api_post_per_min",
         "run_queue_max",
+        "runs_per_user_per_day",
         "llm_max_tokens_per_run",
         "llm_rpd_stop_fraction",
         "llm_rpd_warn_fraction",
         "llm_pause_after_failures",
         "llm_pause_s",
+        "llm_model_backup",
+        "llm_backup_rpm",
+        "llm_backup_rpd",
+        "llm_backup_max_input_tokens",
     ):
         assert getattr(from_file, name) == Settings.model_fields[name].default, name
     assert from_file.llm_max_tokens_per_run == Budget().max_tokens == 18_000
@@ -117,6 +122,10 @@ def test_config_file_and_code_defaults_agree_on_the_limits() -> None:
         ("run_queue_max", -1),
         ("window_max_hours", 0),
         ("window_before_min", 400),  # more than the log tools read, so every run would fail
+        ("change_lookback_min", 0),  # an empty window, which the log tools refuse
+        ("change_lookback_min", 361),  # more than they read
+        ("rag_top_k", 11),  # more than one search result holds
+        ("hnsw_ef_search", 1001),  # more than pgvector takes
         ("chunk_overlap", 1200),
         ("rag_relevance_threshold", 0),
         ("db_pool_size", 0),
@@ -135,6 +144,9 @@ def test_values_that_are_meant_to_be_allowed_still_are() -> None:
         "api_post_per_min": 0,  # off
         "run_queue_max": 0,  # takes no new runs
         "window_after_min": 0,
+        "change_lookback_min": 360,
+        "rag_top_k": 10,
+        "hnsw_ef_search": 1000,
     }
     settings = Settings(_env_file=None, **allowed)
     assert {name: getattr(settings, name) for name in allowed} == allowed

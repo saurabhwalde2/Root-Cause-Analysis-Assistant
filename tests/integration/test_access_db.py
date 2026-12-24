@@ -1,6 +1,7 @@
 """Accounts and who sees what, against the real database."""
 
 from collections.abc import Iterator
+from dataclasses import replace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -74,13 +75,13 @@ def test_members_see_their_own_and_assigned_incidents_and_leads_see_all(client, 
         everything = listed(client, lead)
         assert "INC-880001" in everything and len(everything) > 1
 
-        # Only a lead assigns, and only to an active account.
+        # Whoever sees it may assign it, and only to an active account.
         to_helper = {"assigned_to": helper_name}
-        assert client.post(f"{path}/assign", json=to_helper, **by(author)).status_code == 403
+        assert client.post(f"{path}/assign", json=to_helper, **by(helper)).status_code == 404
         to_nobody_known = {"assigned_to": "no-such-one"}
-        refused = client.post(f"{path}/assign", json=to_nobody_known, **by(lead))
+        refused = client.post(f"{path}/assign", json=to_nobody_known, **by(author))
         assert refused.status_code == 422
-        given = client.post(f"{path}/assign", json=to_helper, **by(lead))
+        given = client.post(f"{path}/assign", json=to_helper, **by(author))
         assert given.json()["assigned_to"] == helper_name
         assert listed(client, helper) == listed(client, author) == {"INC-880001"}
 
@@ -95,7 +96,8 @@ def test_members_see_their_own_and_assigned_incidents_and_leads_see_all(client, 
         assert draft_id in drafts(client, author) and draft_id in drafts(client, helper)
 
         # Taken away again, the incident and its draft are gone for them.
-        client.post(f"{path}/assign", json={"assigned_to": None}, **by(lead))
+        # A member can hand back what they were given, too.
+        client.post(f"{path}/assign", json={"assigned_to": None}, **by(helper))
         assert listed(client, helper) == set() and draft_id not in drafts(client, helper)
         with connect(settings, "owner") as conn:
             history = conn.execute(
@@ -188,6 +190,9 @@ def test_the_filter_lists_only_what_is_assigned_to_the_person_asking(client, set
             mine = client.get("/incidents", params={"assigned_to_me": True}, **by(token))
             assert [item["incident_id"] for item in mine.json()] == expected
             assert mine.headers["x-total-count"] == str(len(expected))
+        oldest = client.get("/incidents", params={"limit": 500}, **by(lead)).json()
+        newest = client.get("/incidents", params={"newest_first": True, "limit": 3}, **by(lead))
+        assert newest.json() == oldest[::-1][:3]
 
 
 def test_a_member_cannot_read_or_review_a_run_of_someone_elses_incident(client, settings) -> None:
@@ -249,7 +254,9 @@ def test_a_session_ends_when_it_expires_or_the_account_is_switched_off(client, s
 
 def test_a_role_change_applies_at_once_and_the_last_lead_stays(client, settings) -> None:
     with account(settings) as (name, token), account(settings, "lead") as (lead_name, lead):
-        assert client.get("/users", **by(token)).status_code == 403
+        names = client.get("/users", **by(token)).json()
+        assert {"username": lead_name, "active": True} in names
+        assert all(set(person) == {"username", "active"} for person in names)
         client.post(f"/users/{name}", json={"role": "lead"}, **by(lead))
         team = client.get("/users", **by(token))
         assert team.status_code == 200 and "password_hash" not in team.text
@@ -314,3 +321,56 @@ def test_no_other_role_can_read_accounts_or_set_a_password(connect_as) -> None:
         False,
         False,
     ]
+
+
+def test_every_access_change_has_a_row_with_who_made_it(client, settings) -> None:
+    with account(settings) as (name, _), account(settings, "lead") as (lead_name, lead):
+        for change in ({"role": "lead"}, {"role": "lead"}, {"role": "member", "active": False}):
+            assert client.post(f"/users/{name}", json=change, **by(lead)).status_code == 200
+        user_cli.main(["make-lead", name])
+        with connect(settings, "owner") as conn:
+            rows = conn.execute(
+                "SELECT old_role, new_role, old_active, new_active, changed_by "
+                "FROM app.user_changes WHERE username = %s ORDER BY change_id",
+                (name,),
+            ).fetchall()
+        assert rows == [
+            ("member", "lead", True, True, lead_name),  # sent twice, changed once
+            ("lead", "member", True, False, lead_name),
+            ("member", "lead", False, True, "rca-user"),
+        ]
+
+
+def test_a_person_past_the_daily_limit_is_refused_and_others_are_not(
+    client, settings, monkeypatch
+) -> None:
+    service = client.app.state.service
+    monkeypatch.setattr(service.deps.settings, "runs_per_user_per_day", 1)
+    # The limit is for the model's allowance. The graph was built without a model and stays so.
+    monkeypatch.setattr(service, "deps", replace(service.deps, gateway=object()))
+    with account(settings) as (name, token), account(settings) as (_, other):
+        own, second = ("INC-880031", "INC-880032")
+        for incident_id, who in ((own, token), (second, other)):
+            body = TICKET | {"incident_id": incident_id}
+            assert client.post("/incidents", json=body, **by(who)).status_code == 201
+        with connect(settings, "owner") as conn:  # one from the minute before the last reset
+            conn.execute(
+                "INSERT INTO app.analysis_runs (run_id, incident_id, run_mode, status, started_by, "
+                "started_at) VALUES (gen_random_uuid(), %s, 'test', 'completed', %s, "
+                "date_trunc('day', now(), 'America/Los_Angeles') - interval '1 minute')",
+                (own, name),
+            )
+        first = client.post("/analyze", json={"incident_id": own}, **by(token))
+        assert first.status_code == 202
+        [future.result(60) for future in list(service._futures)]
+        refused = client.post("/analyze", json={"incident_id": own}, **by(token))
+        assert refused.status_code == 429 and "1 analysis" in refused.json()["error"]
+        assert 0 < int(refused.headers["retry-after"]) <= 25 * 3600
+        assert client.post("/analyze", json={"incident_id": second}, **by(other)).status_code == 202
+        with connect(settings, "owner") as conn:
+            stored = conn.execute(
+                "SELECT started_by FROM app.analysis_runs WHERE incident_id = %s", (own,)
+            ).fetchall()
+        assert stored == [(name,), (name,)]
+        [future.result(60) for future in list(service._futures)]
+        service.start_run(own, wait=True)  # the evaluation names nobody and is not limited

@@ -30,13 +30,18 @@ FOR_A_MEMBER: dict[tuple[str, str], tuple[int, dict | None]] = {
         403,
         {"current_password": "wrong", "new_password": "another long password"},
     ),
-    ("GET", "/users"): (403, None),
+    ("GET", "/users"): (200, None),
     ("POST", "/users/{username}"): (403, {"role": "lead"}),
     ("GET", "/incidents"): (200, None),
     ("GET", "/dashboard"): (200, None),
     ("POST", "/incidents"): (201, TICKET),
     ("GET", "/incidents/{incident_id}"): (404, None),
-    ("POST", "/incidents/{incident_id}/assign"): (403, {"assigned_to": "ops-1"}),
+    ("POST", "/incidents/{incident_id}/logs"): (
+        404,
+        {"text": "ERROR failed", "service": "api-gateway", "timezone": "UTC", "save": True},
+    ),
+    ("DELETE", "/incidents/{incident_id}/logs/{paste_id}"): (404, None),
+    ("POST", "/incidents/{incident_id}/assign"): (404, {"assigned_to": "ops-1"}),
     ("POST", "/incidents/{incident_id}/seen"): (404, None),
     ("GET", "/incidents/{incident_id}/latest-run"): (404, None),
     ("GET", "/incidents/{incident_id}/history"): (404, None),
@@ -44,10 +49,15 @@ FOR_A_MEMBER: dict[tuple[str, str], tuple[int, dict | None]] = {
     ("POST", "/incidents/{incident_id}/kb-drafts"): (404, DRAFT),
     ("GET", "/kb-drafts"): (200, None),
     ("POST", "/kb-drafts/{draft_id}/decision"): (403, {"decision": "approve"}),
+    ("GET", "/kb-documents"): (200, None),
+    ("GET", "/kb-documents/{doc_id}"): (200, None),  # reports cite any document to anyone
+    ("POST", "/kb-documents"): (201, DRAFT),
+    ("POST", "/runs/{run_id}/web-suggestion/kb-draft"): (404, None),
     ("POST", "/analyze"): (404, {"incident_id": "INC-5001"}),
     ("GET", "/runs/{run_id}"): (404, None),
     ("GET", "/runs/{run_id}/evidence"): (404, None),
     ("POST", "/runs/{run_id}/review"): (404, {"decision": "approved"}),
+    ("POST", "/runs/{run_id}/web-suggestion/decision"): (404, {"decision": "accepted"}),
     ("GET", "/quota"): (200, None),
 }
 
@@ -78,7 +88,7 @@ class Service:
             raise NotFound(f"incident {incident_id} not found")
         return {"incident_id": incident_id, "created_by": "ops-2", "assigned_to": None}
 
-    def start_run(self, incident_id: str) -> str:
+    def start_run(self, incident_id: str, started_by: str) -> str:
         """No analysis may start here."""
         raise AssertionError("started an analysis of someone else's incident")
 
@@ -105,7 +115,12 @@ class Service:
         return 0
 
     def list_incidents(
-        self, limit: int, offset: int, viewer: str | None, assigned_to: str | None
+        self,
+        limit: int,
+        offset: int,
+        viewer: str | None,
+        assigned_to: str | None,
+        newest_first: bool,
     ) -> list[dict]:
         """Must be asked for this member only."""
         assert viewer == "ops-1"
@@ -128,10 +143,35 @@ class Service:
         assert viewer == "ops-1"
         return 0
 
+    def list_kb_documents(self, text: str | None, limit: int, offset: int) -> list[dict]:
+        """The knowledge base is the same for everyone."""
+        return []
+
+    def count_kb_documents(self, text: str | None) -> int:
+        """It is empty."""
+        return 0
+
+    def kb_document(self, doc_id: str) -> dict:
+        """Any document."""
+        return {"doc_id": doc_id}
+
+    def create_kb_document(self, body: dict, created_by: str) -> dict:
+        """Must be written under the name of whoever sent it."""
+        assert created_by == "ops-1"
+        return {}
+
     def create_incident(self, incident: dict, created_by: str) -> dict:
         """Must belong to whoever sent it."""
         assert created_by == "ops-1"
         return incident
+
+    def list_users(self) -> list[dict]:
+        """One account in use and one switched off."""
+        account = {"role": "lead", "created_at": "2026-11-02T10:41:00Z"}
+        return [
+            account | {"username": "ops-2", "active": True},
+            account | {"username": "ops-3", "active": False},
+        ]
 
     def new_assignments(self, username: str) -> list[dict]:
         """Must be asked for this member only."""
@@ -146,6 +186,7 @@ class Service:
 def send(client: TestClient, address: tuple[str, str], token: str = "") -> Any:
     """One request to `address` with its body, about the incident and run of ops-2."""
     names = {"incident_id": "INC-5001", "run_id": RUN_ID, "draft_id": 1, "username": "ops-2"}
+    names |= {"paste_id": 1, "doc_id": "KI-001"}
     headers = {"Authorization": f"Bearer {token}"} if token else {}
     method, path = address
     body = FOR_A_MEMBER[address][1]
@@ -180,6 +221,12 @@ def test_a_member_cannot_reach_other_peoples_work(served, address) -> None:
     client, service = served
     service.user = {"username": "ops-1", "role": "member"}
     assert send(client, address, "t").status_code == FOR_A_MEMBER[address][0]
+
+
+def test_a_member_gets_only_the_names_of_accounts_in_use(served) -> None:
+    client, service = served
+    service.user = {"username": "ops-1", "role": "member"}
+    assert send(client, ("GET", "/users"), "t").json() == [{"username": "ops-2", "active": True}]
 
 
 def test_someone_elses_incident_reads_like_one_that_does_not_exist(served) -> None:

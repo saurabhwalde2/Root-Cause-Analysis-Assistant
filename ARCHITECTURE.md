@@ -1,6 +1,6 @@
 # Architecture
 
-The RCA Assistant takes an incident ("checkout failing since 10:42"), reads the logs around it, works out which service failed first, looks up known issues, postmortems and runbooks, and returns a probable root cause with evidence, a confidence score and a suggested fix. An engineer approves or corrects every answer. It runs on one laptop, with synthetic data only.
+The RCA Assistant takes an incident ("checkout failing since 10:42"), reads the logs around it, works out which service failed first, looks up known issues, postmortems and runbooks, and returns a probable root cause with evidence, a confidence score and a suggested fix. An engineer approves or corrects every answer. It runs on one laptop. The demo holds synthetic data only; masked real exports go into a separate copy with the model off ([README](README.md#your-own-data)).
 
 This document covers the shape of the system and the reasons behind it. The detailed behaviour (state fields, routing rules, thresholds, API payloads) is in [DESIGN.md](DESIGN.md). Every non-obvious choice is logged with its date and reason in the decisions log in [TASK.md](TASK.md).
 
@@ -9,13 +9,16 @@ This document covers the shape of the system and the reasons behind it. The deta
 ```mermaid
 flowchart LR
     eng([On-call engineer]) -->|browser, 127.0.0.1| sys[RCA Assistant<br/>Docker Compose on the laptop]
-    sys -->|masked digests only, HTTPS<br/>the only outbound traffic| gem[Gemini API<br/>free tier]
+    sys -->|masked digests only, HTTPS| gem[Gemini API<br/>free tier]
+    sys -.->|only if switched on| groq[Groq API<br/>backup]
+    sys -.->|cleaned error words,<br/>with a key only| tav[Tavily<br/>web search]
 ```
 
 | Boundary | What crosses it | Control |
 |---|---|---|
-| Browser → UI/API | Incident IDs, review decisions, free-text incident descriptions | Ports bound to 127.0.0.1; Pydantic validation; 64 KB body limit |
-| API → Gemini | Masked log digests (≤ 15 clusters, ≤ 5 samples each), ≤ 5 KB snippets, incident text | Masking twice (ingest + gateway), 8 k tokens per prompt, 5 calls per run |
+| Browser → UI/API | Incident IDs, review decisions, free-text incident descriptions | Ports bound to 127.0.0.1; Pydantic validation; 64 KB body limit (4 MB for adding logs) |
+| API → Gemini, or Groq if switched on | Masked log digests (≤ 15 clusters, ≤ 5 samples each), ≤ 5 KB snippets, incident text | Masking twice (ingest + gateway), 8 k tokens per prompt, 5 calls per run and one for the web search |
+| API → Tavily, with a key only | Up to 300 characters of the starting error message, or of the ticket when there are no logs | Masked, then stripped of internal codes, system and host names, addresses, paths and IDs; one search per run, 30 a day; off in `config/real.env` |
 | API → Postgres | Parameterised SQL only | Four roles; tools use a read-only role with a 5 s timeout |
 
 Embeddings are computed locally, so log and KB text are never sent out for embedding. The free tier lets Google use submitted content to improve its products, which is why only synthetic data may be sent to it (see [SECURITY.md](SECURITY.md)).
@@ -42,25 +45,26 @@ flowchart TB
 | Container | Image | Credentials it receives | Notes |
 |---|---|---|---|
 | `db` | `pgvector/pgvector:0.8.7-pg18`, by digest | owner + the three role passwords (for `00_roles.sh`) | Data in a named volume. Init scripts run once, on an empty volume. |
-| `api` | `docker/app.Dockerfile` | app + agent_ro passwords, Gemini key, pseudonym secret | Non-root (uid 10001). Embedding model baked into the image. Never mounts `data/eval`. |
+| `api` | `docker/app.Dockerfile` | app + agent_ro passwords, Gemini key, optional Groq and Tavily keys, pseudonym secret | Non-root (uid 10001). Embedding model baked into the image. Never mounts `data/eval`. |
 | `ui` | same image, different command | `API_BASE_URL` only | Talks to the API, never to the database. |
 | `seed` | same image, profile `seed` | owner credentials, pseudonym secret | Generates the dataset inside the container from a fixed seed, then loads it. A fresh clone needs no files under `data/`. |
+| `import` | same image, profile `import` | owner credentials, pseudonym secret | Runs `rca-import` on the files in `imports/`, for the separate copy that `config/real.env` starts. |
 | `test` | same image + dev dependencies, profile `test` | test-role credentials | Runs the pytest suite inside Docker; `tests/` is mounted read-only. |
 
-One image for api, ui, seed and test keeps the build to a single step. Tunable settings (thresholds, timeouts, budgets) live in the committed `config/rca.env` and reach the containers through `env_file`. Secrets live only in `.env` and are passed one variable at a time, to the services that need them.
+One Dockerfile for api, ui, seed, import and test keeps the build to a single step. Tunable settings (thresholds, timeouts, budgets) live in the committed `config/rca.env` and reach the containers through `env_file`. Secrets live only in `.env` and are passed one variable at a time, to the services that need them.
 
 ## 3. Layers
 
-Code is organised in layers. A module may import from its own layer or any layer below it, never from a layer above. `tests/unit/test_layers.py` enforces this by scanning imports, so it does not rely on code review.
+Code is organised in layers. A module may import from its own layer or any layer below it, never from a layer above. `tests/unit/test_layers.py` enforces this by scanning imports.
 
 | Layer | Modules | Imports allowed |
 |---|---|---|
-| 1 · Interface | `api/`, `ui/`, `importing/`, `data_gen/cli.py`, `eval/run_eval.py` | 2–5, 0 |
-| 2 · Application | `services/rca_service.py`, `orchestration/` | 3–5, 0 |
-| 3 · Domain | `agents/`, `llm/prompts/*.md` | 4–5, 0 |
-| 4 · Capabilities | `tools/`, `rag/retriever.py`, `rag/ingest.py`, `llm/gateway.py`, `privacy/`, `security/` | 5, 0 |
-| 5 · Infrastructure | `db/`, `llm/gemini_client.py`, `llm/cache.py`, `llm/rate_limiter.py`, `rag/embedder.py`, `config.py`, `log_format.py` | 0 |
-| 0 · Contracts | `schemas/`, `taxonomy.py` (services and error codes come from the catalog file `RCA_CATALOG`, by default `catalogs/demo.toml`) | Pydantic and the standard library only |
+| 1 · Interface | `api/`, `ui/`, `importing/`, `data_gen/`, `eval/` | 2 to 5, 0 |
+| 2 · Application | `services/`, `orchestration/` | 3 to 5, 0 |
+| 3 · Domain | `agents/`, `llm/prompts/*.md` | 4 to 5, 0 |
+| 4 · Capabilities | `tools/`, `rag/` (all but the embedder), `llm/gateway.py`, `privacy/`, `security/` | 5, 0 |
+| 5 · Infrastructure | `db/`, `llm/gemini_client.py`, `llm/groq_client.py`, `web/tavily_client.py`, `llm/cache.py`, `llm/rate_limiter.py`, `rag/embedder.py`, `config.py`, `log_format.py` | 0 |
+| 0 · Contracts | `schemas/`, `errors.py`, `taxonomy.py` (services and error codes come from the catalog file `RCA_CATALOG`, by default `catalogs/demo.toml`) | Pydantic and the standard library only |
 
 Contracts sit at the bottom so that tools, repositories and agents can all return the same Pydantic types without importing upward. Two further import rules are enforced by tests: `google.genai` appears only in `llm/gemini_client.py`, and `langgraph` appears only in `orchestration/`.
 
@@ -70,7 +74,7 @@ The layering keeps the system easy to change in three ways:
 
 - Testable without a model or a database. Agents receive their ports (gateway, tools) through an `AgentContext`. Unit tests pass `FakeLLMGateway` and in-memory tools.
 - The orchestrator can be swapped. LangGraph nodes are thin adapters around plain `agents/*.run(inp, ctx)` functions. The plain-Python fallback, or a later Google ADK workflow, replaces `orchestration/` and nothing else.
-- The provider can be swapped. Only `gemini_client.py` knows about Google. A different model or provider means a new client behind the same `LLMGateway` port.
+- The provider can be swapped. Only `gemini_client.py` knows about Google, and only `groq_client.py` about Groq, the optional backup. A different model or provider means a new client behind the same `LLMGateway` port.
 
 ## 4. The agent graph
 
@@ -78,7 +82,7 @@ The layering keeps the system easy to change in three ways:
 flowchart TB
     S((start)) --> IG[intake_guard<br/>validate · mask · window]
     IG -->|invalid| E1((422))
-    IG --> LA[log_analysis<br/>1–2 LLM calls · tools]
+    IG --> LA[log_analysis<br/>1 to 2 LLM calls · tools]
     LA --> EC[error_correlation<br/>deterministic]
     EC --> SEL{specialists?}
     SEL -->|cascade pattern| CA[cascade_analyzer]
@@ -90,10 +94,12 @@ flowchart TB
     REL -->|no, first attempt| EX[expand_search<br/>≤ 1 LLM call]
     EX -->|expanded hits| SO
     REL -->|yes, or retried| SO[solution<br/>1 LLM call]
-    SO --> VE[verifier<br/>citations + 0–1 LLM call]
+    SO --> VE[verifier<br/>citations + 0 to 1 LLM call]
     VE -->|unsupported claims,<br/>first time| SO
     VE --> NR{needs review?}
     NR -->|conf < 0.6 · UNKNOWN ·<br/>ungrounded · check skipped · SEV1 ·<br/>origin moved · no single origin ·<br/>competing evidence · window cut short| HR[human_review<br/>interrupt]
+    NR -->|also UNKNOWN, no match or<br/>undocumented code| WS[web_search<br/>1 search + 1 LLM call]
+    WS --> HR
     NR -->|no| FI[finalize]
     HR --> FI
     FI --> T((end))
@@ -154,6 +160,7 @@ erDiagram
     analysis_runs ||--o{ llm_calls : spends
     analysis_runs ||--o| rca_reports : produces
     analysis_runs ||--o{ human_reviews : reviewed_in
+    analysis_runs ||--o| web_suggestions : suggests
     documents ||--o{ chunks : split_into
 ```
 
@@ -161,7 +168,7 @@ One Postgres instance, four schemas:
 
 | Schema | Contents | Who can read it |
 |---|---|---|
-| `app` | services, logs, change events, incidents, runs, steps, tool calls, LLM calls, reports, reviews, response cache | app (all except `dataset_tag`), agent tools (logs, changes, services only) |
+| `app` | services, logs, change events, incidents and their status and assignment history, accounts and sign-ins, runs, steps, tool calls, LLM calls, reports, reviews, learned-fix drafts, response cache | app (all except `dataset_tag`), agent tools (logs, changes, services only) |
 | `kb` | documents, chunks (vector + tsvector) | app, agent tools |
 | `orchestration` | LangGraph checkpoints (created by the checkpointer) | app |
 | `eval` | ground truth, results | evaluation role only |
@@ -202,7 +209,7 @@ sequenceDiagram
     API->>Svc: resume paused graph, or record review on a finished run
 ```
 
-The UI polls the API, because polling survives page reloads and needs no websockets. The API is one process: it holds a database lock while it runs, and a second one refuses to start, because the run and review locks live in memory. A database restart drops that lock, so each `/health` check (every 10 seconds in Docker, and on each page) takes it back; if another API got it first, `/health` answers 503 and the page says so. When it stops, running analyses get 30 seconds to finish. When the API starts, it marks any run still `running` from a previous API process as `failed` ("interrupted by restart"). An evaluation runs outside the API, so its runs are left alone unless they are too old to be alive.
+The UI polls the API, because polling survives page reloads and needs no websockets. The API is one process: it holds a database lock while it runs, and a second one refuses to start, because the run and review locks live in memory. A database restart drops that lock, so each `/health` check (every 10 seconds in Docker, and on each page) takes it back; if another API got it first, `/health` answers 503 and the page says so. When it stops, running analyses get 30 seconds to finish. When the API starts, it continues any run still `running` from a previous API process after its last saved step, once; a run cut off again is marked `failed` ("interrupted by restart"). An evaluation runs outside the API, so its runs are left alone unless they are too old to be alive.
 
 ## 9. Technology choices
 
@@ -233,4 +240,4 @@ Agents are plain typed functions, tools are plain annotated functions, and the m
 
 ## 12. Out of scope for the POC
 
-Real log sources and streaming ingestion; metrics and traces as inputs; automatic remediation (the assistant never executes a fix); single sign-on and multi-tenancy; letting the LLM write SQL; fine-tuning and rerankers; production SLAs. The production backlog is in [SECURITY.md](SECURITY.md#production-backlog) and [README.md](README.md#limitations-and-next-steps).
+Real log sources and streaming ingestion; metrics and traces as inputs; automatic remediation (the assistant never executes a fix); single sign-on and multi-tenancy; letting the LLM write SQL; fine-tuning and rerankers; production SLAs. The production backlog is in [SECURITY.md](SECURITY.md#production-backlog) and [README.md](README.md#13-status-and-limits).

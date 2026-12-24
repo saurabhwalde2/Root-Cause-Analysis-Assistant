@@ -34,7 +34,7 @@ def test_runs_left_running_by_a_crash_are_failed_at_the_next_start(deps, setting
         )
     service = RCAService(deps, None)  # the API's own run mode
     try:
-        assert service.sweep_orphans() >= 3
+        assert service.recover_runs() >= 3
         for run_id in (old, fresh, old_eval):
             swept = deps.repo.get_run(run_id)
             assert swept["status"] == "failed" and swept["error"] == "interrupted by restart"
@@ -121,3 +121,12 @@ def test_run_totals_count_a_failed_call_the_way_the_budget_does(deps, settings) 
     deps.repo.finish_step(step_id, "fallback", None, 1, 0, 0, 1800, "retries used up")
     deps.repo.finish_run(run_id, "completed", settings.llm_model_fallback, True)
     assert deps.repo.get_run(run_id)["llm_calls"] == 1  # was 0: only successful requests counted
+
+
+@pytest.mark.parametrize("model", ["m-fallback", "m-backup"])
+def test_a_run_answered_by_another_model_is_marked(deps, model) -> None:
+    incident_id = deps.repo.list_incidents()[0]["incident_id"]
+    run_id = deps.repo.start_run(incident_id, "test")
+    deps.repo.record_llm_call(LLMCallRecord("solution", model, run_id, "solution"))
+    deps.repo.finish_run(run_id, "completed", "m-fallback", False, backup_model="m-backup")
+    assert deps.repo.get_run(run_id)["used_fallback"] is True

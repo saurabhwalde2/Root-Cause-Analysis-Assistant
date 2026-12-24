@@ -57,3 +57,20 @@ def test_a_run_that_outlasts_polling_is_resumed_not_restarted(monkeypatch) -> No
     assert page.session_state["finished"] == "completed"
     assert "unfinished_run" not in page.session_state
     assert [method for method, _ in calls].count("POST") == 1  # no second run was started
+
+
+def test_a_failed_check_does_not_lose_the_run(monkeypatch) -> None:
+    calls: list[str] = []
+    answers = iter([None, _Response(200, {"status": "completed", "steps": []})])
+
+    def fake_api(method: str, path: str, **_: object) -> _Response | None:
+        """POST starts run r-1; the first check gets no answer, the second finds it finished."""
+        calls.append(method)
+        return _Response(202, {"run_id": "r-1"}) if method == "POST" else next(answers)
+
+    monkeypatch.setattr(incident, "api", fake_api)
+    page = AppTest.from_function(_page).run()
+    page.button[0].click().run()
+    assert "Lost contact" in page.status[0].label
+    page.button(key="keep_following").click().run()
+    assert page.session_state["finished"] == "completed" and calls.count("POST") == 1

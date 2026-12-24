@@ -17,17 +17,21 @@ from rca.schemas.api import (
     Assignment,
     Credentials,
     IncidentCreate,
+    KbDocumentCreate,
     KbDraftCreate,
     KbDraftDecision,
     PasswordChange,
+    PastedText,
     Registration,
     ReviewRequest,
     StatusChange,
     UserChange,
     Username,
+    WebDecision,
 )
 from rca.schemas.records import INCIDENT_ID_PATTERN
 from rca.schemas.state import HumanReview
+from rca.schemas.tools import KB_DOC_ID_PATTERN
 from rca.services.accounts import SESSION_HOURS, Accounts, NotAllowed, User
 from rca.services.rca_service import NotFound, RCAService
 
@@ -177,15 +181,18 @@ def change_password(body: PasswordChange, request: Request, user: SignedIn) -> N
 
 
 @router.get("/users")
-def list_users(request: Request, _: Lead) -> list[dict]:
-    """Every account, for the Team page and for assigning."""
-    return _accounts(request).list_users()
+def list_users(request: Request, user: SignedIn) -> list[dict]:
+    """Every account for a lead; a member gets only the names an incident can be assigned to."""
+    users = _accounts(request).list_users()
+    if user.is_lead:
+        return users
+    return [{"username": u["username"], "active": True} for u in users if u["active"]]
 
 
 @router.post("/users/{username}")
-def change_user(username: Username, body: UserChange, request: Request, _: Lead) -> dict:
+def change_user(username: Username, body: UserChange, request: Request, lead: Lead) -> dict:
     """Change an account's role, or switch it on or off."""
-    return _accounts(request).change_user(username, body.role, body.active)
+    return _accounts(request).change_user(username, body.role, body.active, lead.username)
 
 
 @public.get("/health")
@@ -215,12 +222,16 @@ def list_incidents(
     limit: int = PageLimit,
     offset: int = PageOffset,
     assigned_to_me: bool = False,
+    newest_first: bool = False,
 ) -> list[dict]:
-    """A page of the person's incidents, oldest first; X-Total-Count gives the full count."""
+    """A page of the person's incidents; X-Total-Count gives the full count.
+
+    Oldest first unless `newest_first`.
+    """
     service = _service(request)
     assigned_to = user.username if assigned_to_me else None
     response.headers["X-Total-Count"] = str(service.count_incidents(user.viewer, assigned_to))
-    return service.list_incidents(limit, offset, user.viewer, assigned_to)
+    return service.list_incidents(limit, offset, user.viewer, assigned_to, newest_first)
 
 
 @router.get("/dashboard")
@@ -244,14 +255,33 @@ def create_incident(body: IncidentCreate, request: Request, user: SignedIn) -> d
 
 @router.get("/incidents/{incident_id}")
 def get_incident(request: Request, incident_id: OwnIncident) -> dict:
-    """One incident, with the fields of GET /incidents and its status version."""
-    return _service(request).get_incident(incident_id)
+    """One incident: the fields of GET /incidents, its status version and its pasted logs."""
+    service = _service(request)
+    pasted = service.deps.repo.pasted_logs(incident_id)
+    return {**service.get_incident(incident_id), "pasted_logs": pasted}
+
+
+@router.post("/incidents/{incident_id}/logs")
+def add_logs(body: PastedText, request: Request, user: SignedIn, incident_id: OwnIncident) -> dict:
+    """How pasted log text is read, masked; with `save` it is also stored for this incident."""
+    return _service(request).add_logs(incident_id, body, user.username)
+
+
+@router.delete("/incidents/{incident_id}/logs/{paste_id}", status_code=204)
+def remove_logs(
+    request: Request,
+    user: SignedIn,
+    incident_id: OwnIncident,
+    paste_id: int = Path(ge=1, le=2**62),
+) -> None:
+    """Leave a paste out of later analyses; reports already made keep their evidence."""
+    _service(request).remove_logs(incident_id, paste_id, user.username)
 
 
 @router.post("/incidents/{incident_id}/assign")
-def assign(body: Assignment, request: Request, lead: Lead, incident_id: OwnIncident) -> dict:
-    """Give the incident to an account, or to nobody; returns the incident."""
-    return _service(request).assign(incident_id, body.assigned_to, lead.username)
+def assign(body: Assignment, request: Request, user: SignedIn, incident_id: OwnIncident) -> dict:
+    """Give an incident you may see to an account, or to nobody; returns the incident."""
+    return _service(request).assign(incident_id, body.assigned_to, user.username)
 
 
 @router.post("/incidents/{incident_id}/seen", status_code=204)
@@ -293,7 +323,7 @@ def list_kb_drafts(
     request: Request,
     response: Response,
     user: SignedIn,
-    status: Literal["draft", "approved", "rejected", "published"] | None = None,
+    status: Literal["draft", "approved", "rejected", "published", "withdrawn"] | None = None,
     incident_id: str | None = Query(None, pattern=INCIDENT_ID_PATTERN),
     limit: int = Query(100, ge=1, le=100),
     offset: int = PageOffset,
@@ -305,18 +335,45 @@ def list_kb_drafts(
     return service.list_kb_drafts(status, user.viewer, limit, offset, incident_id)
 
 
+@router.get("/kb-documents")
+def list_kb_documents(
+    request: Request,
+    response: Response,
+    text: str | None = Query(None, max_length=100),
+    limit: int = Query(25, ge=1, le=100),
+    offset: int = PageOffset,
+) -> list[dict]:
+    """A page of the knowledge base, by document ID; X-Total-Count gives the full count."""
+    service = _service(request)
+    response.headers["X-Total-Count"] = str(service.count_kb_documents(text))
+    return service.list_kb_documents(text, limit, offset)
+
+
+@router.get("/kb-documents/{doc_id}")
+def get_kb_document(request: Request, doc_id: str = Path(pattern=KB_DOC_ID_PATTERN)) -> dict:
+    """One knowledge-base document with its text by section."""
+    return _service(request).kb_document(doc_id)
+
+
+@router.post("/kb-documents", status_code=201)
+def create_kb_document(body: KbDocumentCreate, request: Request, user: SignedIn) -> dict:
+    """Save a new document, or a new version of one, as a draft; a lead approves it."""
+    return _service(request).create_kb_document(body, user.username)
+
+
 @router.post("/kb-drafts/{draft_id}/decision")
 def decide_kb_draft(
     body: KbDraftDecision, request: Request, lead: Lead, draft_id: int = Path(ge=1, le=2**62)
 ) -> dict:
-    """Approve a waiting draft for publishing, or reject it."""
+    """Approve or reject a draft that is not published yet, or withdraw a published one."""
     return _service(request).decide_kb_draft(draft_id, body, lead.username)
 
 
 @router.post("/analyze", status_code=202)
 def analyze(body: AnalyzeRequest, request: Request, user: SignedIn) -> dict:
     """Start an analysis in the background and return its run ID (202)."""
-    run_id = _service(request).start_run(_check_visible(request, user, body.incident_id))
+    incident_id = _check_visible(request, user, body.incident_id)
+    run_id = _service(request).start_run(incident_id, started_by=user.username)
     return {"run_id": run_id, "status": "running"}
 
 
@@ -338,6 +395,20 @@ def review(run_id: OwnRun, body: ReviewRequest, request: Request, user: SignedIn
     """Approve, correct or reject a run's report."""
     decision = HumanReview(**body.model_dump(exclude={"reviews_seen"}), reviewer=user.username)
     return _service(request).review(run_id, decision, body.reviews_seen)
+
+
+@router.post("/runs/{run_id}/web-suggestion/decision")
+def decide_web_suggestion(
+    run_id: OwnRun, body: WebDecision, request: Request, user: SignedIn
+) -> dict:
+    """Accept or reject the solution suggested from the web; the report does not change."""
+    return _service(request).decide_web_suggestion(run_id, body, user.username)
+
+
+@router.post("/runs/{run_id}/web-suggestion/kb-draft", status_code=201)
+def draft_web_solution(run_id: OwnRun, request: Request, user: SignedIn) -> dict:
+    """Save the accepted web solution as a known-problem draft, once its incident is fixed."""
+    return _service(request).draft_web_solution(run_id, user.username)
 
 
 @router.get("/quota")

@@ -34,6 +34,7 @@ code = "PAYDB-1001"
 
 [changes]
 format = "jsonl"
+timezone = "Asia/Kolkata"           # each file needs its own, like the names below
 
 [changes.columns]                   # required: id, ts, service, type
 id = "release.id"                   # a dot reaches into nested JSON
@@ -43,11 +44,15 @@ type = "kind"
 version = "release.version"
 notes = "summary"
 
+[changes.services]
+"payment-api-prod" = "payment-api"
+
 [changes.types]                     # deploy | config | feature_flag | key_rotation | migration
 release = "deploy"
 
 [incidents]
 format = "json"
+timezone = "Asia/Kolkata"
 
 [incidents.columns]                 # required: id, title, symptom, severity, reported_at
 id = "key"
@@ -56,6 +61,9 @@ symptom = "description"
 severity = "priority"
 reported_at = "created"
 services = "components"
+
+[incidents.services]
+"payment-api-prod" = "payment-api"
 
 [incidents.severities]
 P1 = "SEV1"

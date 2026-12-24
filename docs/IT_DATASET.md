@@ -1,6 +1,6 @@
 # Internal IT dataset
 
-The demo database now holds a simulated internal IT estate: the services a company's network, security, identity, endpoint and email teams run for their own staff. The earlier online-shop dataset still exists and can be generated with `--domain shop`. Both are synthetic. No real hosts, staff or addresses are used; sample accounts look like `staff.one@example.com`, and attacker addresses come from the 203.0.113.0/24 documentation range.
+The demo database holds a simulated internal IT estate, at the 15-day scale (62 incidents): the services a company's network, security, identity, endpoint and email teams run for their own staff. The earlier online-shop dataset still exists and can be generated with `--domain shop`. Both are synthetic. No real hosts, staff or addresses are used; sample accounts look like `staff.one@example.com`, and attacker addresses come from the 203.0.113.0/24 documentation range.
 
 ## How to generate and load it
 
@@ -18,7 +18,7 @@ docker compose --profile seed run --rm -e SCALE=large seed
 $env:DOMAIN = "shop"; docker compose --profile seed run --rm seed
 ```
 
-`rca-gen --domain it|shop` picks the system, and `it` is the default. In Docker, the `DOMAIN` variable does the same (default `it`). A new database needs migration `0004_it_split.sql`; the seed job runs `rca-migrate` at the end, but an existing database must be migrated before the first IT seed, because the IT labels use the new `it` split:
+`rca-gen --domain it|shop` picks the system, and `it` is the default. In Docker, the `DOMAIN` variable does the same (default `it`). A new database needs nothing more. One created before 2026-12-17 must be migrated before its first IT seed, because the IT labels use the `it` split that migration `0004_it_split.sql` adds:
 
 ```powershell
 docker compose --profile seed run --rm seed rca-migrate
@@ -134,7 +134,8 @@ The general documents (DOC-101 to DOC-107) cover the on-call handbook, change wi
 
 | File | Holds |
 |---|---|
-| `src/rca/taxonomy.py` | IT services, teams, tiers, error codes, the two new categories |
+| `src/rca/catalogs/demo.toml` | IT services, teams, tiers and error codes, next to the shop ones |
+| `src/rca/taxonomy.py` | the two new categories |
 | `src/rca/data_gen/it_topology.py` | hosts, latencies, timeouts and request paths |
 | `src/rca/data_gen/it_scenarios.py` | the 33 incident types (`IT_LOOK_ALIKE_KEYS` lists the hard ones, `IT_ADDED_KEYS` those only the 15-day scale uses) |
 | `src/rca/data_gen/it_signals.py` | warnings before a fault (scope filling, certificate expiry, spray burst, firewall inspection load, DHCP partner down) and everyday noise |

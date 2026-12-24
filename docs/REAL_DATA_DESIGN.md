@@ -20,7 +20,7 @@ The work has two parts. Part A comes first because Part B needs the real service
 | Question | Options | Choice |
 |---|---|---|
 | Where do service names and error codes live? | (a) edit `taxonomy.py` per system, (b) a catalog file, (c) the database | **(b)**. Editing code per system is error-prone. `taxonomy.py` is a contracts module and may not import the database layer (RULES 1). |
-| How do files get in? | (a) extend `rca-seed`, (b) a separate `rca-import` command, (c) upload in the UI | **(b)**. `rca-seed` empties the tables first. A UI upload needs login first. |
+| How do files get in? | (a) extend `rca-seed`, (b) a separate `rca-import` command, (c) upload in the UI | **(b)**. `rca-seed` empties the tables first. A UI upload needs login first. (Login exists since 2026-12-21; pasting log text or uploading a small log file into one incident is built, see `docs/superpowers/specs/2026-12-24-paste-logs-design.md`.) |
 | Who decides which fix may run? | (a) the model, (b) the report's free-text steps, (c) a fixed list matched by code | **(c)**. Model output and log text are untrusted, so neither may choose an action. |
 
 ## Part A: real data from files
@@ -34,7 +34,7 @@ logs, changes, incidents (JSON/CSV)
 
 ### A1. Catalog file
 
-A TOML file holds the services and error codes now fixed in `src/rca/taxonomy.py`. Python's own
+A TOML file holds the services and error codes, which `src/rca/taxonomy.py` reads at startup. Python's own
 `tomllib` reads it, so there is no new dependency.
 
 ```toml
@@ -53,7 +53,7 @@ benign = false                 # true for normal background noise
 points_to = "payments-db"      # optional: the dependency this error blames
 ```
 
-- The current values move to `src/rca/catalogs/demo.toml`, the default, so the demo is unchanged.
+- The demo's values are in `src/rca/catalogs/demo.toml`, the default.
 - The environment variable `RCA_CATALOG` points to your own file. Docker mounts it read-only into
   every container that imports the taxonomy, the UI included.
 - `ServiceId` stays an enum, built from the file at startup, so its callers do not change. The
@@ -121,6 +121,9 @@ Trace and span IDs are replaced by a keyed hash in the form the trace tool accep
 
 Error codes must look like `ABC-1234` (2 to 6 capitals, 4 digits). The log tool, API, UI and masking
 all expect this form. `code_rules` can map other codes to it; the original is kept in `attrs`.
+
+`timezone` and `services` belong to one section: set them again under `[changes]` and `[incidents]`
+if those files need them.
 
 Changes use the five existing types: deploy, config, feature flag, key rotation, migration.
 
@@ -255,7 +258,7 @@ All of these must be true, checked by the server when the list is shown and agai
 | Setting | `FIX_EXECUTION_MODE`: `off` (default) or `simulated` |
 | Executor | One function: approved action in, result out. It never receives log text, report text or a command |
 | API | `GET /runs/{id}/fix-actions`, `POST /runs/{id}/fix-executions`, `POST /fix-executions/{id}/undo` |
-| Table | `app.fix_executions` (migration `0007`): action as approved, mode, who, when, status, result, undone execution |
+| Table | `app.fix_executions` (a new migration): action as approved, mode, who, when, status, result, undone execution |
 | Statuses | `running`, `succeeded`, `failed`, `unknown` |
 | Double clicks | The request carries a unique key; a repeat returns the first result |
 | Timeout | Marked `unknown` and never retried automatically. A person checks first |
@@ -294,7 +297,7 @@ The analysis workflow does not change.
 |---|---|
 | Catalog | `src/rca/taxonomy.py`, new `src/rca/catalogs/demo.toml` |
 | Import | new `src/rca/importing/`, `pyproject.toml` (command), `tests/unit/test_layers.py` |
-| Database | migrations `0006` and `0007`, `db/init/02_schema.sql`, `db/init/03_grants.sql` |
+| Database | migration `0006`, and a new one for Part B, `db/init/02_schema.sql`, `db/init/03_grants.sql` |
 | Fixes | `src/rca/services/`, `src/rca/api/routes.py`, `src/rca/schemas/`, `src/rca/db/repositories.py`, a new UI panel |
 | Settings | `config/rca.env`, `.env.example`, `docker-compose.yml` |
 | Documents | RULES 12, REQUIREMENTS, ARCHITECTURE, SECURITY, AGENTS, CLAUDE, DATA_DICTIONARY, TASK |

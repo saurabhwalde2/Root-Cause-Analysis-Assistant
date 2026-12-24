@@ -129,10 +129,12 @@ In plain steps:
 ```mermaid
 flowchart LR
     eng([On-call engineer]) -->|browser on 127.0.0.1| sys[RCA Assistant<br/>Docker Compose on one machine]
-    sys -->|masked text only, HTTPS<br/>the only outbound traffic| gem[Gemini API<br/>free tier]
+    sys -->|masked text only, HTTPS| gem[Gemini API<br/>free tier]
+    sys -.->|only if switched on| groq[Groq API<br/>backup]
+    sys -.->|cleaned error words,<br/>with a key only| tav[Tavily<br/>web search]
 ```
 
-Everything runs on one machine. The only data that leaves it is masked prompt text sent to Gemini. Embeddings are computed locally.
+Everything runs on one machine. The only data that leaves it is masked prompt text sent to Gemini, to Groq if you switch it on, and cleaned search words to Tavily if you add its key. Embeddings are computed locally.
 
 ### Containers
 
@@ -156,17 +158,18 @@ flowchart TB
 | Container | What it does | Credentials it gets |
 |---|---|---|
 | `db` | PostgreSQL 18 with pgvector. Data lives in the `pgdata` volume. The scripts in `db/init/` create roles, extensions, schemas and grants on first start only. | owner password and the three role passwords |
-| `api` | FastAPI app. Runs the agent graph, the tools, the model gateway and the embedder. The only container that talks to the database at run time and the only one that talks to Gemini. | app and agent passwords, Gemini key, pseudonym secret |
+| `api` | FastAPI app. Runs the agent graph, the tools, the model gateway and the embedder. The only container that talks to the database at run time and the only one that talks to Gemini or Groq. | app and agent passwords, Gemini key, optional Groq and Tavily keys, pseudonym secret |
 | `ui` | Streamlit page. Talks to the API only. | none, just `API_BASE_URL` |
 | `seed` | One-off job: generates the synthetic dataset from a fixed seed, masks it, loads it and embeds the knowledge base. | owner password, pseudonym secret |
+| `import` | One-off job: `rca-import`, which loads your own exports into the separate copy ([Your own data](#your-own-data)). | owner password, pseudonym secret |
 | `test` | One-off job: the pytest suite inside Docker. | all role passwords, no Gemini key |
 
-All four app containers use one image built from [docker/app.Dockerfile](docker/app.Dockerfile). The embedding model is baked into the image, so nothing is downloaded at run time.
+All app containers are built from [docker/app.Dockerfile](docker/app.Dockerfile); `test` adds the development tools. The embedding model is baked into the image, so nothing is downloaded at run time.
 
 ### Main design choices
 
 - The graph is fixed; the model fills in steps. The model never chooses what to do next. Clustering is SQL, correlation and change matching are Python, and the search query is built in code. The model summarises logs, writes the report and checks claims.
-- Every run is bounded: at most 5 model calls (2 kept for the solution and the verifier), 18,000 tokens, 8,000 input tokens per prompt, 2 searches, 1 rewrite, 3 tool calls per agent turn, 25 graph steps and 180 seconds. When a step cannot afford the model, it uses its deterministic path.
+- Every run is bounded: at most 5 model calls (2 kept for the solution and the verifier; the web search has one more of its own), 18,000 tokens, 8,000 input tokens per prompt, 2 searches, 1 rewrite, 3 tool calls per agent turn, 25 graph steps and 180 seconds. When a step cannot afford the model, it uses its deterministic path.
 - Evidence caps the confidence, whatever the model says: no relevant document, an error code no document mentions, an unclear failure pattern, or claims the verifier could not support all lower the ceiling.
 - Tools are read-only and typed. The model can only call allow-listed tools with validated arguments, which map to fixed, parameterised SQL. It never writes SQL.
 - Logs, tickets and documents are treated as untrusted. They are wrapped in `<untrusted_*>` tags for the model, lines that look like instructions are hidden from it, and the UI shows them as plain text, never as Markdown or HTML.
@@ -179,14 +182,14 @@ Each module may import only from its own layer or the layers below it. `tests/un
 
 | Layer | Modules | What lives there |
 |---|---|---|
-| 1. Interface | `api/`, `ui/`, `importing/cli.py`, `data_gen/cli.py`, `eval/run_eval.py` | HTTP routes, the Streamlit page, command-line entry points |
+| 1. Interface | `api/`, `ui/`, `importing/`, `data_gen/`, `eval/` | HTTP routes, the Streamlit page, the import, data generator and evaluation commands |
 | 2. Application | `services/`, `orchestration/` | use cases (start a run, read it, review it) and the LangGraph graph, nodes, routing and budget |
 | 3. Domain | `agents/`, `llm/prompts/*.md` | one plain function per agent: `run(input, ctx) -> Model` |
-| 4. Capabilities | `tools/`, `rag/retriever.py`, `rag/ingest.py`, `llm/gateway.py`, `privacy/`, `security/` | log and KB tools, hybrid search, the model gateway, masking and quarantine |
-| 5. Infrastructure | `db/`, `llm/gemini_client.py`, `llm/cache.py`, `llm/rate_limiter.py`, `rag/embedder.py`, `config.py`, `log_format.py` | connection pools, SQL, the Gemini SDK, caching, rate limits, embeddings, settings |
-| 0. Contracts | `schemas/`, `taxonomy.py` | Pydantic models, services, error codes and categories; used by every layer |
+| 4. Capabilities | `tools/`, `rag/` (all but the embedder), `llm/gateway.py`, `privacy/`, `security/` | log and KB tools, hybrid search, the model gateway, masking and quarantine |
+| 5. Infrastructure | `db/`, `llm/gemini_client.py`, `llm/groq_client.py`, `web/tavily_client.py`, `llm/cache.py`, `llm/rate_limiter.py`, `rag/embedder.py`, `config.py`, `log_format.py` | connection pools, SQL, the Gemini SDK, caching, rate limits, embeddings, settings |
+| 0. Contracts | `schemas/`, `taxonomy.py`, `errors.py` | Pydantic models, services, error codes and categories; used by every layer |
 
-Two more rules: `langgraph` is imported only in `orchestration/`, and `google.genai` only in `llm/gemini_client.py`.
+Two more rules: `langgraph` is imported only in `orchestration/`, and `google.genai` only in `llm/gemini_client.py`. Only `llm/groq_client.py` calls Groq, and only `web/tavily_client.py` calls Tavily.
 
 ### Agents
 
@@ -195,12 +198,13 @@ Agents never call each other. They read from and write to one shared state objec
 | Agent | Writes | Tools it may call | Model calls |
 |---|---|---|---|
 | `log_analysis` | `log_findings` | `get_error_summary`, `query_logs` | 0 to 2 |
-| `error_correlation` | `correlation` | `get_failing_spans`, `get_service_graph`, `get_deploy_events` | 0 |
-| `cascade_analyzer` | `cascade` | `get_failing_spans`, `get_service_graph` | 0 |
+| `error_correlation` | `correlation` | `get_failing_spans`, `get_deploy_events` | 0 |
+| `cascade_analyzer` | `cascade` | `get_service_graph` | 0 |
 | `change_analyzer` | `change` | `get_deploy_events` | 0 |
 | `knowledge_search` (and `expand_search`) | `knowledge` | `search_kb`, `get_kb_doc` | 0 (1 to rewrite the query) |
 | `solution` | `report` | none | 1 (+1 on a rewrite) |
 | `verifier` | `verification` | none | 0 to 1 |
+| `web_solution` | `web_suggestion`, beside the report | none (one Tavily search) | 0 to 1, on top of the five |
 | `fallback` | the deterministic report | `get_kb_doc` | 0 |
 
 Full specs for each agent are in [AGENTS.md](AGENTS.md).
@@ -215,8 +219,10 @@ Every model call goes through `LLMGateway.generate_structured` in [src/rca/llm/g
 4. check the call fits in the run's token budget;
 5. check the daily quota and wait for the rate limiter, never past the run deadline;
 6. send the request, retrying on 429, 5xx and timeouts with backoff;
-7. fall back to the backup model if the main one keeps failing;
-8. validate the answer against a Pydantic schema, and ask once for a repair if it does not match.
+7. validate the answer against a Pydantic schema, and ask once for a repair if it does not match;
+8. if that model could not answer, for whatever reason, ask the next one: the fallback model, then Groq if it is switched on.
+
+If a model was given up on, the report says which one, at which step and why.
 
 Every request, including failures and cache hits, is recorded in `app.llm_calls`.
 
@@ -273,7 +279,7 @@ PAY-5041 "The payment provider did not respond" after about five seconds; ...
 
 The seed job (`rca-seed`, which calls `rag/ingest.py`) does this for every file:
 
-1. Parse. Read the front-matter and split the body at each `##` heading (Symptoms, Root cause, Resolution, Verification and so on).
+1. Parse. Read the front-matter (`services` and `error_codes` must be lists in square brackets, or the file is refused) and split the body at each `##` heading (Symptoms, Root cause, Resolution, Verification and so on).
 2. Chunk. One chunk per section. A section longer than `CHUNK_MAX_CHARS` (1,200 characters, header included) is cut into overlapping windows of up to that size, with `CHUNK_OVERLAP` (150) characters shared between neighbours and cuts made at a space, never mid-word. Chunks are numbered in document order: `KI-008#c1`, `KI-008#c2`, and so on. These numbers are the IDs the report cites (`kb:KI-008#c1`).
 3. Add a header. Every chunk starts with one line naming its document, so both the vector and the keyword index know where it came from:
    `[known_issue KI-008 | payment-service, ext-payment-provider | PAY-5041] Payment provider slow responses cause checkout timeouts`
@@ -320,7 +326,7 @@ If nothing is relevant on the first try, the graph runs `expand_search` once. It
 
 #### 5. Attaching the fix
 
-Search ranks chunks by how well they match the symptoms, so a document's **Resolution** section rarely makes the top 5. The agent therefore takes the best relevant document (preferring an exact error-code match), fetches it with the `get_kb_doc` tool, and attaches its Resolution chunk. Known issues and runbooks write their Resolution as numbered steps with `Where:`, `How:` and `Check:` lines, which become the structured fix steps in the report.
+Search ranks chunks by how well they match the symptoms, so a document's **Resolution** section rarely makes the top 5. The agent therefore takes the best relevant document (preferring an exact error-code match), fetches it with the `get_kb_doc` tool, and attaches its whole Resolution, up to 4,000 characters, joining the pieces of a section that was cut. Known issues and runbooks write their Resolution as numbered steps with `Where:`, `How:` and `Check:` lines, which become the structured fix steps in the report.
 
 #### 6. Generation: what the model sees
 
@@ -382,10 +388,11 @@ erDiagram
     analysis_runs ||--o{ llm_calls : spends
     analysis_runs ||--o| rca_reports : produces
     analysis_runs ||--o{ human_reviews : reviewed_in
+    analysis_runs ||--o| web_suggestions : suggests
     documents ||--o{ chunks : split_into
 ```
 
-The seeded data is a simulated internal IT estate (VPN, Wi-Fi, proxy, mail, sign-in, MFA, firewall, directory, DNS, DHCP and more): 52 incidents (9 of them look-alikes whose error codes point at the wrong document) and a 61-document knowledge base; the 15-day scale has 62. [docs/IT_DATASET.md](docs/IT_DATASET.md) describes it. The original online-shop dataset is still available with `DOMAIN=shop`.
+The seeded data is a simulated internal IT estate (VPN, Wi-Fi, proxy, mail, sign-in, MFA, firewall, directory, DNS, DHCP and more): 52 incidents (9 of them look-alikes whose error codes point at the wrong document) and a 61-document knowledge base. The 15-day scale, which the demo uses, has 62 incidents and the same documents. [docs/IT_DATASET.md](docs/IT_DATASET.md) describes it. The original online-shop dataset is still available with `DOMAIN=shop`.
 
 Four database roles keep each part to what it needs: `rca_owner` (setup and seeding only), `rca_app` (the API), `rca_agent_ro` (the agent tools: read-only, 5-second statement timeout) and `rca_eval` (evaluation). Column-by-column definitions are in [DATA_DICTIONARY.md](DATA_DICTIONARY.md).
 
@@ -406,7 +413,7 @@ sequenceDiagram
     Svc->>G: invoke on a worker thread (deadline 180 s)
     loop each node
         G->>DB: tool queries (rca_agent_ro)
-        G->>LLM: masked prompt (at most 5 calls per run)
+        G->>LLM: masked prompt (at most 5 calls per run, 6 with a web search)
         G->>DB: agent_steps, tool_calls, llm_calls, checkpoint
     end
     G-->>Svc: final state, or a pause for review
@@ -426,25 +433,30 @@ sequenceDiagram
 | POST | `/sign-out` | | 204; the token stops working |
 | GET | `/me` | | your username, your role and the incidents newly assigned to you |
 | POST | `/me/password` | `{"current_password", "new_password"}` | 204, and your other sign-ins end; 403 if the current password is wrong |
-| GET | `/users` | | every account (leads only) |
+| GET | `/users` | | every account; a member gets only the names in use |
 | POST | `/users/{username}` | `{"role"}` and/or `{"active"}` | the changed account (leads only); 409 if no active lead would be left |
-| POST | `/incidents/{id}/assign` | `{"assigned_to": "<username>"}` or null | the incident (leads only) |
+| POST | `/incidents/{id}/assign` | `{"assigned_to": "<username>"}` or null | the incident; members can assign those they see |
 | POST | `/incidents/{id}/seen` | | 204; an incident assigned to you is no longer listed as new |
-| GET | `/incidents` | `?limit=` (at most 500), `?offset=` and `?assigned_to_me=true` | a page of incidents, oldest first; the `X-Total-Count` header holds how many there are |
-| GET | `/incidents/{id}` | | one incident; 404 for an unknown one |
+| GET | `/incidents` | `?limit=` (at most 500), `?offset=`, `?assigned_to_me=true` and `?newest_first=true` | a page of incidents, oldest first unless `newest_first`; the `X-Total-Count` header holds how many there are |
+| GET | `/incidents/{id}` | | one incident with its pasted logs (`pasted_logs`); 404 for an unknown one |
+| POST | `/incidents/{id}/logs` | `{"text", "service", "timezone", "format", "columns", "save"}` | how the pasted log text, or the text of a CSV or JSON file, was read, masked; stored for this incident only if `save` is true. 409 if the same text is already there |
+| DELETE | `/incidents/{id}/logs/{paste_id}` | | 204; later analyses leave those lines out |
 | GET | `/dashboard` | `?bucket=day` or `hour`, `?limit=`, `?offset=`, `?newest_first=true` | incident counts by status and by severity level (critical, high, medium, low), each split into resolved, in progress and unresolved; a reported/resolved/open trend per day or hour; one row per incident. Each incident counts once, by its latest `demo` run |
 | GET | `/incidents/{id}/latest-run` | | `{"run": ...}`: the incident's latest run, as `/runs/{run_id}` returns it, or null if it was never analysed |
 | POST | `/incidents` | an incident (section 2) | the stored, masked incident; 409 if the ID exists; 422 if masking makes the text too long, or if `reported_at` is before 2000 or more than a day ahead |
 | POST | `/analyze` | `{"incident_id": "INC-2004"}` | 202 `{"run_id", "status": "running"}`; the run already in progress for that incident, if there is one |
-| GET | `/runs/{run_id}` | | the run: status, steps, report, references, reviews, review reasons, and the confidence below which a report goes to review (`review_threshold`) |
+| GET | `/runs/{run_id}` | | the run: status, steps, report, references, reviews, review reasons, the confidence below which a report goes to review (`review_threshold`), and the learned fixes it cites that were withdrawn since (`withdrawn_fixes`) |
 | GET | `/runs/{run_id}/evidence` | | the log lines the report cites, and the lines hidden from the model (`quarantined: true`) |
 | POST | `/runs/{run_id}/review` | `{"decision": "approved" \| "corrected" \| "rejected", "corrected_category", "corrected_origin", "comments", "step_verdicts", "reviews_seen"}` | the updated run; comments are masked, and a repeated click is stored once. `reviews_seen` (optional) is how many reviews the page showed; the API answers 409 if there are more by now. `step_verdicts` optionally marks fix steps `good`, `wrong` or `not_tried`, with a note |
+| POST | `/runs/{run_id}/web-suggestion/decision` | `{"decision": "accepted" \| "rejected", "reason"}` | the updated run; 409 if it has no solution from the web |
+| GET | `/incidents/{id}/history` | | the incident's status and version, and every status change, oldest first |
+| POST | `/incidents/{id}/status` | `{"status": "open" \| "in_progress" \| "resolved", "version", "comment", "verified_check"}` | the same body as `/history`; 409 if someone changed the status since `version`; 422 if `resolved` has neither a check nor a comment, or a SEV1 has no comment |
 | POST | `/incidents/{id}/kb-drafts` | title, symptoms, cause, fix, and optional verification, category, origin, error codes | a learned-fix draft from an incident marked fixed; 409 if the incident is not fixed or already has one waiting |
 | GET | `/kb-drafts` | `?status=`, `?incident_id=`, `?limit=` (at most 100), `?offset=` | a page of learned-fix drafts, newest first; `X-Total-Count` has the full count |
-| POST | `/kb-drafts/{id}/decision` | `{"decision": "approve" \| "reject"}` | the decided draft; 409 if it was already decided |
+| POST | `/kb-drafts/{id}/decision` | `{"decision": "approve" \| "reject" \| "withdraw"}` | the decided draft; 409 if it was already decided. An approved draft can still be rejected until it is published |
 | GET | `/quota` | | model requests used and left today, and when the quota resets |
 
-Bodies over 64 KB get 413; invalid bodies get 422 without echoing the input. Requests must name the API as `127.0.0.1`, `localhost` or `api` (the Compose service name); any other `Host` gets 400. A correction must name the right category or origin.
+Bodies over 64 KB get 413 (over 4 MB for `/incidents/{id}/logs`); invalid bodies get 422 without echoing the input. Requests must name the API as `127.0.0.1`, `localhost` or `api` (the Compose service name); any other `Host` gets 400. A correction must name the right category or origin.
 
 ## 6. Tech stack
 
@@ -453,6 +465,7 @@ Bodies over 64 KB get 413; invalid bodies get 422 without echoing the input. Req
 | Language and packaging | Python 3.12, [uv](https://docs.astral.sh/uv/) with `uv.lock` | fast, reproducible installs |
 | Orchestration | LangGraph 1.x with the PostgreSQL checkpointer | conditional branches, bounded loops, pause and resume for human review |
 | Model | Gemini (Flash-Lite by default) through `google-genai` | largest free quota; structured output and function calling |
+| Backup model (optional, off by default) | Groq over `httpx` | answers when both Gemini models cannot |
 | Structured data | Pydantic v2, `pydantic-settings` | every model answer and API body is validated |
 | Database | PostgreSQL 18, pgvector 0.8 (HNSW), PostgreSQL full-text search | vectors, keywords and metadata in one system |
 | Database access | psycopg 3, `psycopg_pool`, plain parameterised SQL | every query is visible and reviewable |
@@ -460,7 +473,7 @@ Bodies over 64 KB get 413; invalid bodies get 422 without echoing the input. Req
 | Retries | Tenacity | backoff on 429, 5xx and timeouts |
 | API | FastAPI, Uvicorn | typed HTTP layer that the UI, tests and evaluation share |
 | UI | Streamlit, httpx | a usable page without a JavaScript build |
-| Tests and lint | pytest, Ruff | unit tests with a fake model; integration tests on the Docker database |
+| Tests, lint and types | pytest, Ruff, mypy | unit tests with a fake model; integration tests on the Docker database |
 | Runtime | Docker Compose | one command to bring up the database, API and UI |
 
 ## 7. Set up
@@ -530,17 +543,17 @@ Bodies over 64 KB get 413; invalid bodies get 422 without echoing the input. Req
 
 ### In the browser
 
-1. Pick an incident in the sidebar, or add one under **Add an incident**. If it was analysed before, its latest saved report opens. The page address (`?incident=INC-2004`) can be shared.
+1. On the **Incidents** page, press **Investigate** on an incident, or **Create incident** for a new one. If it was analysed before, its latest saved report opens. The page address (`?incident=INC-2004`) can be shared.
 2. Press **Analyze incident**. Each agent's step appears as it finishes. On the test split the median run took 6.7 seconds and the slowest 5 % took over 36 seconds, mostly waiting for the rate limiter.
-3. Read the verdict at the top: the cause in plain words, where it started and the confidence.
+3. Read the verdict at the top: whether a person must check the report and why, the cause in plain words, where it started and the confidence.
 4. **What to do**: fix steps with where, how and how to check each one, and the document each came from; who to escalate to; why this cause.
-5. **How it worked this out**: one panel per step, saying what it checked and what it found.
+5. **How it worked this out**: one point per step on a timeline, saying what it checked and what it found.
 6. **Supporting evidence**: the cited log lines (with where each service first failed), documents and changes.
 7. **Check the report**: say it looks right, is partly wrong (choose the right cause or starting service) or is not useful, with an optional comment.
 
-**Incident status.** Under each ticket, in the **Is it fixed?** box, engineers set the incident **Not fixed yet**, **Being worked on** or **Fixed** (stored as open, in progress and resolved). Resolving asks which check showed recovery, and a SEV1 also needs a comment. Every change is kept with who, when and why. A review comment that says "resolved" or "not resolved yet" only offers the matching change; nothing changes without a click.
+**Incident status.** At the end of the page, under **Is it fixed?**, engineers set the incident **Not fixed yet**, **Being worked on** or **Fixed** (stored as open, in progress and resolved). Resolving asks which check showed recovery, and a SEV1 also needs a comment. Every change is kept with who, when and why. A review comment that says "resolved" or "not resolved yet" only offers the matching change; nothing changes without a click.
 
-**Dashboard** (in the menu) counts the incidents as fixed, being worked on and not fixed yet by the incident status engineers set, with a row underneath for the diagnosis (not analysed, analysing, awaiting review, diagnosis settled, rejected, failed) and a breakdown by severity level (Critical = SEV1, High = SEV2, Medium = SEV3, Low = SEV4). It shows a stacked bar chart of resolved, in progress and unresolved incidents per level, a line chart of incidents reported, resolved and still open per day or hour (India time, unless `DISPLAY_TIMEZONE` is changed), a line chart of incidents reported per level, a table of the figures behind the charts, and an incident list filterable by level, resolution and status. "Auto-refresh" is on by default and reloads the figures every 10 seconds; a change made in the app is in the next reload, and one made by an import can take 10 seconds longer. The assistant never applies fixes, so only the engineer's status says an incident is resolved; an approved diagnosis does not. Evaluation and test runs are not counted in the diagnosis row.
+**Dashboard** (in the menu) starts with what needs attention: open incidents, critical ones among them, reports to check, open incidents assigned to nobody, and the fixed ones. Pressing a number filters the list under it. **Numbers by severity** is the table behind them, per level (Critical = SEV1, High = SEV2, Medium = SEV3, Low = SEV4): the incident status engineers set (fixed, being worked on, not fixed yet) and how far the assistant's report got. It shows a stacked bar chart of resolved, in progress and unresolved incidents per level, a line chart of incidents reported, resolved and still open per day or hour (India time, unless `DISPLAY_TIMEZONE` is changed), a line chart of incidents reported per level, and an incident list filterable by level, resolution and status. "Refresh every 10 seconds" is on by default; a change made in the app is in the next reload, and one made by an import can take 10 seconds longer. The assistant never applies fixes, so only the engineer's status says an incident is resolved; an approved diagnosis does not. Evaluation and test runs are not counted in the report columns.
 
 Good first incidents in the 15-day demo data: `INC-2004` (a rotated key breaks MFA, and the failure spreads to sign-in and the VPN) and `INC-2655` (a fault no document describes: the assistant says UNKNOWN and asks for review). A dataset of another size gives these numbers to different problems.
 
@@ -552,8 +565,8 @@ Everyone registers their own account on the sign-in page. A new account is a mem
 |---|---|---|
 | Incidents they see | those they added or are assigned | all |
 | Analyze, review, update the status, save a known problem | on those incidents | on all |
-| Assign an incident to someone | no | yes |
-| Approve a learned fix, manage accounts (Team page) | no | yes |
+| Assign an incident to someone (on the Dashboard) | those incidents | all |
+| Approve or withdraw a learned fix, manage accounts (Team page) | no | yes |
 
 The first lead is made from the command line, after that person has registered. Leads can then make others on the Team page:
 
@@ -561,7 +574,7 @@ The first lead is made from the command line, after that person has registered. 
 docker compose --profile seed run --rm seed rca-user make-lead <username>
 ```
 
-Generated and imported incidents belong to nobody, so only leads see them until they assign them. A sign-in lasts 12 hours. Everyone can change their own password under **Change password** in the sidebar. For a forgotten password, run the same command with `reset-password` instead of `make-lead`; it asks for the new one.
+Generated and imported incidents belong to nobody, so only leads see them until they assign them. A sign-in lasts 12 hours. Everyone can change their own password under **Change password** in the menu under their username. For a forgotten password, run the same command with `reset-password` instead of `make-lead`; it asks for the new one.
 
 ### From PowerShell, through the API
 
@@ -598,10 +611,10 @@ On the host the app reads `config/rca.env` and `.env` directly and connects to t
 | API logs (JSON lines with `run_id`) | `docker compose logs -f api` |
 | Restart after a code change | `docker compose build api ui` then `docker compose up -d api ui` |
 | Stop everything, keep the data | `docker compose down` |
-| Apply schema changes to an existing database | `docker compose --profile seed run --rm seed rca-migrate` (or `uv run rca-migrate` on the host); no rebuild or reseed. How to write one: `src/rca/db/migrations/README.md` |
+| Apply schema changes to an existing database, and add catalog systems it lacks | `docker compose --profile seed run --rm seed rca-migrate` (or `uv run rca-migrate` on the host); no rebuild or reseed. How to write one: `src/rca/db/migrations/README.md` |
 | Make a registered account a lead | `docker compose --profile seed run --rm seed rca-user make-lead <username>` |
 | Load your own exported logs | see [Your own data](#your-own-data) below |
-| Publish approved learned fixes to the knowledge base | `docker compose --profile seed run --rm seed rca-kb-learn` (or `uv run rca-kb-learn` on the host). Each becomes a `learned` document `LRN-0001`… that the knowledge search can find. A draft whose incident was reopened is skipped until it is fixed again. To remove them all: `DELETE FROM kb.documents WHERE doc_type = 'learned'` as `rca_owner` |
+| Publish approved learned fixes to the knowledge base | `docker compose --profile seed run --rm seed rca-kb-learn` (or `uv run rca-kb-learn` on the host). Each becomes a `learned` document `LRN-0001`… that the knowledge search can find. A draft whose incident was reopened is skipped until it is fixed again. If a published fix turns out to be wrong, a lead withdraws it on the **Learned fixes** page: searches leave it out at once and for good, and reports that cited it still open, with a warning. If its ticket was deleted by `rca-purge` or a reseed, the page no longer lists it: withdraw it with `docker compose --profile seed run --rm seed rca-kb-learn --withdraw LRN-0001`. To remove them all: `DELETE FROM kb.documents WHERE doc_type = 'learned'` as `rca_owner` |
 | List old data, and delete it with `--apply` | `docker compose --profile seed run --rm seed rca-purge` (or `uv run rca-purge` on the host); see [Deleting old data](#deleting-old-data) below |
 | Stop and **delete the database volume** | `docker compose down -v` (needs a new seed afterwards) |
 | Preview the dataset without loading it | `uv run rca-gen --seed 42 --scale small --out data_preview` |
@@ -634,18 +647,18 @@ On the host the app reads `config/rca.env` and `.env` directly and connects to t
 
 ### Deleting old data
 
-`rca-purge` lists what is past its time limit. It deletes only with `--apply`, and there is no undo, so back up the database first and stop using the app while it runs.
+`rca-purge` lists what is past its time limit. It deletes only with `--apply`, and there is no undo, so back up the database first and stop using the app while it runs. Its first line names the systems the database holds imports from, or says `no imported data` for the demo.
 
 | Data | Deleted after | Option |
 |---|---|---|
 | Workflow checkpoints of finished runs | 7 days | `--checkpoint-days` |
 | Finished runs nobody reviewed, with their steps and report | 90 days | `--run-days` |
 | Saved model answers | 30 days | `--cache-days` |
-| Imported logs, changes and tickets | only if you give a limit | `--imported-days` |
+| Imported logs, changes and tickets, and pasted logs (not while their incident has a run in progress or waiting for review) | only if you give a limit | `--imported-days` |
 
 - Imported data is as old as its own date says (when a line was logged or a ticket reported), not the day it was imported.
 - An imported ticket goes with all its runs, reviews and unpublished drafts, reviewed or not. One with a run in progress or waiting for review stays, and the list says so.
-- Kept: runs waiting for review, reviewed runs of other tickets, demo logs and tickets, tickets typed in by hand, and published learned fixes. A learned fix can still quote an expired ticket.
+- Kept: runs waiting for review, reviewed runs of other tickets, demo logs and tickets, tickets typed in by hand, and published learned fixes. A learned fix can still quote an expired ticket; if it is wrong, withdraw it with `rca-kb-learn --withdraw`.
 - Importing an old export again brings its rows back. Once the newest ticket is deleted, its `INC-` number can be given to another one.
 - Backup files and the exports in `imports/` are not touched. Delete those yourself.
 
@@ -670,10 +683,12 @@ All tests run without the Gemini API: unit tests use `FakeLLMGateway`, a scripte
 | Search quality and the no-model baseline | `uv run python -m rca.eval.retrieval_check --split dev` | seeded database; no model calls |
 | Evaluation on the dev split | `uv run rca-eval --split dev` (add `--limit 3` to try it, `--no-llm` for the baseline) | seeded database; uses model quota |
 | Latency and token report for an evaluation | `uv run python -m rca.eval.perf --eval-run <id>` | a finished evaluation run |
+| Whether a prompt, model or search change made anything worse | `uv run python -m rca.eval.regression` (add `--mode live` after a prompt or model change; see [EVALUATION.md](EVALUATION.md#regression-check)) | the database server; it builds its own database. No model offline, about 90 requests live |
+| Whether the fact check notices planted errors | `uv run python -m rca.eval.planted --eval-run <id>` | a finished evaluation run; seven model calls per report, none with `--no-llm` |
 
 The integration tests run in their own database, `rca_test`, on the same server. The first run builds it and loads the medium IT dataset (`SEED=42`), so it takes longer and needs about 150 MB. The demo database is never touched. After changing the generator or the schema files, drop it so the next run rebuilds it: `docker compose exec db sh -c 'dropdb -U "$POSTGRES_USER" rca_test'`. The held-out test split (`rca-eval --split test`) is meant to run once; the harness refuses a second run unless you pass `--allow-rerun`. Evaluation reports go to `reports/`, which is git-ignored.
 
-**On GitHub**, `.github/workflows/checks.yml` runs the same checks on every push and pull request. A type error is shown there but does not fail the job yet; mypy starts with `services/` and `api/`, and the next folder goes into `files` in `pyproject.toml` once it passes. There `REQUIRE_DB=1` makes the database tests fail if the database cannot be reached; without it, as on a laptop, they are skipped. It also scans the locked packages for known vulnerabilities; to run that yourself, use `uv audit --locked`. Four in `orjson` and one in Pillow (`ImageMath`) are listed in the workflow and ignored until a fix is released, because the app does not call that code.
+**On GitHub**, `.github/workflows/checks.yml` runs the same checks on every push and pull request. A type error fails the job; mypy starts with `services/` and `api/`, and the next folder goes into `files` in `pyproject.toml` once it passes. There `REQUIRE_DB=1` makes the database tests fail if the database cannot be reached; without it, as on a laptop, they are skipped. It also scans the locked packages for known vulnerabilities; to run that yourself, use `uv audit --locked`. Four in `orjson` and one in Pillow (`ImageMath`) are listed in the workflow and ignored until a fix is released, because the app does not call that code.
 
 **Before each commit**, `.githooks/pre-commit` runs Ruff and the full suite (about 100 seconds) and stops the commit if anything fails. Turn it on once per copy of the project with `git config core.hooksPath .githooks`. It warns when the database is off, because its tests are then skipped, and when changed files are not in the commit, because the tests read the folder as it is. `git commit --no-verify` skips it. To turn it off: `git config --unset core.hooksPath`.
 
@@ -706,7 +721,7 @@ docker compose --profile seed run --rm seed rca-migrate
 docker compose up -d api ui
 ```
 
-The second command applies any new schema changes; the API refuses to start on a database that is behind its code. The stored data is untouched. A stopping API gives running analyses 30 seconds to finish and marks the rest, and queued ones, `failed` ("interrupted by restart"). After a crash that happens as soon as the API starts again. Only one API process may use a database: a second one stops with "another API process is using the database". Re-seed only if the dataset itself changed, since seeding clears saved runs and reviews.
+The second command applies any new schema changes; the API refuses to start on a database that is behind its code. The stored data is untouched. A stopping API gives running analyses 30 seconds to finish and marks the rest, and queued ones, `failed` ("interrupted by restart"). After a crash, the API continues them from their last finished step when it starts again; one that is cut off a second time is marked `failed`. Only one API process may use a database: a second one stops with "another API process is using the database". Re-seed only if the dataset itself changed, since seeding clears saved runs and reviews.
 
 **Images and GitHub actions** are named by digest or commit (`docker/app.Dockerfile`, `docker-compose.yml`, `.github/workflows/checks.yml`), so they change only when we change them. Security fixes to them do not arrive by themselves either: once a month, look up the newest and replace the part after the `@`.
 
@@ -745,7 +760,10 @@ Values in `.env` override `config/rca.env`. A value that would break the app or 
 |---|---|---|---|
 | `GEMINI_API_KEY` | for model calls | none | Google AI Studio key. Without a real key the API runs deterministically. |
 | `LLM_MODEL_DEFAULT` | no | `gemini-3.5-flash-lite` | model for most calls |
-| `LLM_MODEL_FALLBACK` | no | `gemini-3.1-flash-lite` | model tried when the default keeps failing |
+| `LLM_MODEL_FALLBACK` | no | `gemini-3.1-flash-lite` | model asked when the default could not answer |
+| `LLM_MODEL_BACKUP` | no | empty (off) | a Groq model asked when both Gemini models could not answer, for example `openai/gpt-oss-120b`. Synthetic data only. Needs `GROQ_API_KEY`; Gemini must be set up too |
+| `GROQ_API_KEY` | with a backup model | none | key from console.groq.com |
+| `TAVILY_API_KEY` | for web search | none | key from tavily.com (free, no card). Without it nothing is searched. Made-up data only: Tavily may keep the search words |
 | `LLM_RPM` | yes in Docker | `15` | your real requests-per-minute limit from AI Studio |
 | `LLM_RPD` | yes in Docker | `500` | your real requests-per-day limit from AI Studio |
 | `POSTGRES_PASSWORD` | yes | none | password of `rca_owner` (setup and seeding) |
@@ -761,11 +779,13 @@ Values in `.env` override `config/rca.env`. A value that would break the app or 
 | `LLM_RPM_TARGET_FRACTION` | `0.8` | the rate limiter runs at this share of `LLM_RPM` |
 | `LLM_ENABLED` | `true` | `false` turns the model off: reports come from the logs and known problems only. Restart the API after changing it: `docker compose up -d api` |
 | `LLM_RPD_WARN_FRACTION` | `0.4` | a warning is logged at this share of `LLM_RPD` (per model) |
-| `LLM_RPD_STOP_FRACTION` | `0.5` | calls to a model stop at this share of `LLM_RPD` for the day |
+| `LLM_RPD_STOP_FRACTION` | `0.9` | calls to a model stop at this share of `LLM_RPD` for the day |
+| `LLM_BACKUP_RPM`, `LLM_BACKUP_RPD` | `10`, `100` | your Groq limits per minute and per day; the fractions above apply to them too |
+| `LLM_BACKUP_MAX_INPUT_TOKENS` | `6000` | longest prompt sent to Groq; a longer one skips it |
 | `LLM_PAUSE_AFTER_FAILURES` | `5` | failures in a row before a model is left alone for a while (0 = never) |
 | `LLM_PAUSE_S` | `300` | how long that lasts, in seconds, before one request tests the model again |
 | `LLM_TIMEOUT_S` | `30` | timeout of one model request, in seconds |
-| `LLM_MAX_CALLS_PER_RUN` | `5` | model calls per run (2 are kept for the solution and the verifier) |
+| `LLM_MAX_CALLS_PER_RUN` | `5` | model calls per run (2 are kept for the solution and the verifier); the web search has one of its own on top |
 | `LLM_MAX_TOKENS_PER_RUN` | `18000` | tokens per run, input, output and thinking together |
 | `LLM_MAX_INPUT_TOKENS` | `8000` | largest prompt, estimated locally |
 | `LLM_OUTPUT_ALLOWANCE_TOKENS` | `2000` | output and thinking assumed per call when checking the token budget before sending |
@@ -780,7 +800,11 @@ Values in `.env` override `config/rca.env`. A value that would break the app or 
 | `RUN_ORPHAN_GRACE_S` | `60` | a run still `running` this long past its deadline lost its process and is closed as failed |
 | `RUN_WORKERS` | `2` | analyses the API runs at once; more wait in its queue |
 | `RUN_QUEUE_MAX` | `5` | runs queued or running at once; past this `/analyze` answers 429 |
+| `RUNS_PER_USER_PER_DAY` | `20` | analyses one person may start until the model's daily reset (midnight Pacific time); past this `/analyze` answers 429 for that person only. `0` turns it off. It applies only while the model is on, and not to `rca-eval` |
 | `REVIEW_CONFIDENCE` | `0.6` | reports below this confidence go to human review; from 0.6 to 1, so the rule cannot be switched off |
+| `WEB_SEARCH_ENABLED` | `true` (`false` in `config/real.env`) | search the web when the cause is unknown or undocumented; also needs a Tavily key and a working model |
+| `WEB_SEARCH_PER_DAY` | `30` | searches a day (UTC) for everyone together; stays inside 1,000 free ones a month |
+| `WEB_SEARCH_TIMEOUT_S` | `10` | timeout of one search, in seconds |
 
 ### Log window and correlation (`config/rca.env`)
 
@@ -790,7 +814,7 @@ Values in `.env` override `config/rca.env`. A value that would break the app or 
 | `WINDOW_AFTER_MIN` | `10` | minutes read after it |
 | `WINDOW_WIDEN_MIN` | `30` | padding added on both sides if the window is empty; also the step for looking back when errors are already under way at its start |
 | `WINDOW_MAX_HOURS` | `6` | longest window after widening or looking back (the log tools accept at most 6) |
-| `CHANGE_LOOKBACK_MIN` | `30` | how far before the first error a change counts as recent |
+| `CHANGE_LOOKBACK_MIN` | `30` | how far before the first error a change counts as recent (1 to 360 minutes) |
 | `LATENCY_ANOMALY_K` | `3.0` | a span counts as failing when it takes this many times its service's normal p95 |
 | `BASELINE_LOOKBACK_MIN` | `120` | normal latency is the p95 over this many minutes before the window |
 | `SKEW_TOLERANCE_MS` | `50` | failures this close together count as simultaneous (clock skew) |
@@ -803,15 +827,15 @@ Values in `.env` override `config/rca.env`. A value that would break the app or 
 | `EMBED_DIM` | `384` | vector size; fixed by the database column type |
 | `EMBED_CACHE_DIR` | `.cache/fastembed` (`/models` in the image) | where the embedding model files are |
 | `CHUNK_MAX_CHARS` | `1200` | largest chunk when splitting documents |
-| `CHUNK_OVERLAP` | `150` | characters shared between neighbouring chunks |
+| `CHUNK_OVERLAP` | `150` | characters shared between neighbouring chunks; keep it above 20, or a long section cannot be joined again |
 | `RAG_CANDIDATES` | `20` | candidates from each of vector and full-text search |
-| `RAG_TOP_K` | `5` | chunks returned |
+| `RAG_TOP_K` | `5` | chunks returned (1 to 10) |
 | `RAG_MAX_CHUNKS_PER_DOC` | `2` | at most this many chunks from one document |
 | `RAG_RELEVANCE_THRESHOLD` | `0.80` | cosine similarity needed to count as relevant (an exact error-code match also counts) |
 | `RRF_K` | `60` | Reciprocal Rank Fusion constant |
 | `RRF_CODE_BOOST` | `0.02` | score added for an exact error-code match |
 | `RRF_KNOWN_ISSUE_BONUS` | `0.005` | small tie-break in favour of known issues |
-| `HNSW_EF_SEARCH` | `100` | pgvector HNSW search breadth |
+| `HNSW_EF_SEARCH` | `100` | pgvector HNSW search breadth (1 to 1000) |
 | `RAG_INCLUDE_LEARNED` | `true` | whether investigations also search fixes learned from past incidents (`LRN-` documents). `rca-eval` and the retrieval check always leave them out |
 
 ### Tools, database and logging (`config/rca.env`)
@@ -847,12 +871,13 @@ For example, `docker compose --profile seed run --rm -e SEED=43 -e SCALE=small s
 config/rca.env          tunable settings (committed, no secrets)
 config/real.env         settings of the separate copy for imported data (no secrets)
 config/examples/        example service catalog and import mapping
+config/regression*      limits and accepted baselines of the regression check
 .env.example            template for .env (secrets, model IDs, quota)
 .githooks/              the check that runs before each commit
 .github/workflows/      the same checks on GitHub, on every push and pull request
 db/init/                roles, extensions, schemas and grants, run on first database start
-docker/app.Dockerfile   one image for api, ui, seed and test
-docker-compose.yml      db, api, ui, and the one-off seed and test jobs
+docker/app.Dockerfile   one build for api, ui, seed, import and test
+docker-compose.yml      db, api, ui, and the one-off seed, import and test jobs
 src/rca/
   api/                  FastAPI app and routes
   ui/                   Streamlit page, one module per part of the page
@@ -861,14 +886,15 @@ src/rca/
   agents/               one file per agent, plus the deterministic fallback
   tools/                allow-listed read-only tools for logs and the knowledge base
   rag/                  chunking, embedding, ingestion, hybrid search
-  llm/                  gateway, Gemini client, cache, rate limiter, prompts
+  llm/                  gateway, Gemini and Groq clients, cache, rate limiter, prompts
+  web/                  Tavily client (web search)
   privacy/, security/   masking and instruction quarantine
   db/                   connection pools, the repository (all SQL), migrations (rca-migrate), old-data clean-up (rca-purge)
   schemas/, taxonomy.py shared models, services, error codes, categories
   catalogs/             the demo's services and error codes (demo.toml)
   importing/            loader for exported real data (rca-import)
   data_gen/             synthetic dataset generator and loader (rca-gen, rca-seed)
-  eval/                 evaluation harness, scoring, reports (rca-eval)
+  eval/                 evaluation harness, scoring, reports (rca-eval), regression check
 scripts/                smoke test for Gemini, agent try-out
 tests/                  unit, integration, security and evaluation tests
 docs/                   user guide, demo script, dataset, progress log, diagrams; older material in history/
@@ -876,9 +902,11 @@ docs/                   user guide, demo script, dataset, progress log, diagrams
 
 ## 13. Status and limits
 
-The POC is complete. On the held-out test split (25 synthetic incidents, run once with a frozen configuration) it named the right cause category in 17 of 17 known, noisy and cascading cases and the right origin service in 25 of 25. It answered UNKNOWN and asked for review on all 4 unknown cases, every citation was valid, and the median analysis took 6.7 seconds. On that first run, a baseline with no model scored the same on category and origin and better on automatic fix coverage (0.83 against 0.57). The cause was fixed (the model never saw the matched document's Resolution section), and a second test run on 2026-12-01 put the full system ahead on fix coverage: 0.88 against 0.83 under the same scoring rule, and 0.93 against 0.88 when each step's where and how are scored as well. Category and origin still tie, so on this clean synthetic data the model's value is complete fix steps, calibration (10 of 25 reports sent to review, against all 25) and explanation. The spec asks the full system to beat the baseline on top-1 and fix coverage; it now does on fix coverage, and ties on top-1. Details and caveats are in [EVALUATION.md](EVALUATION.md); a one-page summary is in [docs/manager_summary.md](docs/manager_summary.md).
+The POC is complete. On the held-out test split (25 synthetic incidents, run once with a frozen configuration) it named the right cause category in 17 of 17 known, noisy and cascading cases and the right origin service in 25 of 25. It answered UNKNOWN and asked for review on all 4 unknown cases, every citation was valid, and the median analysis took 6.7 seconds. On that first run, a baseline with no model scored the same on category and origin and better on automatic fix coverage (0.83 against 0.57). The cause was fixed (the model never saw the matched document's Resolution section), and a second test run on 2026-12-01 put the full system ahead on fix coverage: 0.88 against 0.83 under the same scoring rule, and 0.93 against 0.88 when each step's where and how are scored as well. Category and origin still tie, so on this clean synthetic data the model's value is complete fix steps, calibration (10 of 25 reports sent to review, against all 25) and explanation. The spec asks the full system to beat the baseline on top-1 and fix coverage; it now does on fix coverage, and ties on top-1.
 
-Limits: measured on synthetic data only, tried by one person at a time, batch log loading, one model provider. Two of six ambiguous incidents (two concurrent causes) still finish without review. The proposed next step is a 4 to 6 week pilot with one real log source, a paid or self-hosted model, single sign-on, and evaluation on 50 to 100 real past incidents.
+On the harder internal IT data (52 incidents, 2026-12-24) the full system named the right cause in 43 of the 44 incidents that have one, against 37 for the baseline, and left all 8 unknown causes as UNKNOWN. Details and caveats are in [EVALUATION.md](EVALUATION.md); a one-page summary is in [docs/manager_summary.md](docs/manager_summary.md).
+
+Limits: measured on synthetic data only, tried by one person at a time, batch log loading. All scores are for Gemini; the Groq backup has been tried on five incidents only. Two of six ambiguous incidents (two concurrent causes) still finish without review. The proposed next step is a 4 to 6 week pilot with one real log source, a paid or self-hosted model, single sign-on, and evaluation on 50 to 100 real past incidents.
 
 ## 14. More documents
 

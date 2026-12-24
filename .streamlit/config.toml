@@ -20,3 +20,4 @@ font = "sans-serif"
 headingFont = "serif"
 codeFont = "monospace"
 baseRadius = "small"
+headingFontSizes = ["1.875rem", "1.5rem", "1.25rem"]

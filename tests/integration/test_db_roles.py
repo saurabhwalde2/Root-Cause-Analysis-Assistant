@@ -45,6 +45,31 @@ def test_app_cannot_see_dataset_tag(connect_as) -> None:
     _fails(app, "SELECT dataset_tag FROM app.log_events LIMIT 1", errors.InsufficientPrivilege)
 
 
+def test_pasted_lines_can_be_added_but_not_changed(connect_as) -> None:
+    app = connect_as("app", autocommit=False)
+    paste_id = app.execute(
+        "INSERT INTO app.pasted_logs (incident_id, text_hash, lines, without_time, pasted_by) "
+        "SELECT min(incident_id), 'h', 1, 0, 'ops-1' FROM app.incidents RETURNING paste_id"
+    ).fetchone()[0]
+    app.execute(
+        "INSERT INTO app.log_events (ts, service_id, level, message, paste_id) "
+        "SELECT now(), min(service_id), 'ERROR', 'x', %s FROM app.services",
+        (paste_id,),
+    )
+    app.rollback()
+    for sql in (
+        "UPDATE app.log_events SET message = 'x'",
+        "DELETE FROM app.log_events",
+        "DELETE FROM app.pasted_logs",
+        "UPDATE app.pasted_logs SET lines = 0",
+        "INSERT INTO app.log_events (dataset_tag) VALUES ('W-1')",
+    ):
+        _fails(connect_as("app"), sql, errors.InsufficientPrivilege)
+    for role in ("agent_ro", "eval"):
+        who = "SELECT pasted_by FROM app.pasted_logs"
+        _fails(connect_as(role), who, errors.InsufficientPrivilege)
+
+
 def test_agent_ro_settings(connect_as) -> None:
     ro = connect_as("agent_ro")
     assert ro.execute("SHOW statement_timeout").fetchone()[0] == "5s"
@@ -108,3 +133,18 @@ def test_eval_role_can_read_ground_truth_but_not_write_app(connect_as) -> None:
 def test_vector_type_resolves_for_app(connect_as) -> None:
     app = connect_as("app")
     assert app.execute("SELECT '[1,2,3]'::vector <=> '[1,2,3]'::vector").fetchone()[0] == 0
+
+
+@pytest.mark.parametrize("table", ["user_changes", "kb_withdrawals"])
+def test_access_changes_and_withdrawals_are_append_only(connect_as, table: str) -> None:
+    owner = connect_as("owner")
+    query = "SELECT has_table_privilege(%s, 'app.' || %s, %s)"
+
+    def may(role: str, right: str) -> bool:
+        """Whether `role` holds `right` on the whole table."""
+        return owner.execute(query, (role, table, right)).fetchone()[0]
+
+    assert may("rca_app", "INSERT") and may("rca_app", "SELECT")
+    assert not [r for r in ("UPDATE", "DELETE", "TRUNCATE") if may("rca_app", r)]
+    for role in ("rca_agent_ro", "rca_eval"):
+        assert not [r for r in ("SELECT", "INSERT", "UPDATE", "DELETE") if may(role, r)], role

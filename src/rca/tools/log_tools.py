@@ -3,8 +3,14 @@
 Every function takes a connection for rca_agent_ro (SELECT only, 5 s statement timeout). Rows
 are mapped straight onto result models with psycopg's `class_row`, so SQL column aliases must
 match the model field names.
+
+Lines pasted into an incident are left out unless their paste is in `paste_ids`, which comes
+from the run and never from the model's arguments. The error summary and the failing spans count
+those lines whatever their time: a person chose them for this incident. `query_logs` keeps to the
+times it is asked for.
 """
 
+from collections.abc import Sequence
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -116,7 +122,11 @@ class FailingSpans(BaseModel):
 
 
 def get_error_summary(
-    args: ErrorSummaryArgs, conn: psycopg.Connection, *, baseline_min: int
+    args: ErrorSummaryArgs,
+    conn: psycopg.Connection,
+    *,
+    baseline_min: int,
+    paste_ids: Sequence[int] = (),
 ) -> ErrorSummary:
     """Cluster WARN/ERROR/FATAL lines by (service, level, error code), plus latency shifts.
 
@@ -124,10 +134,12 @@ def get_error_summary(
     At most CLUSTER_LIMIT clusters come back, oldest first. Benign ones are the first to go; of
     the rest, the earliest and the loudest are kept.
     """
+    anytime = [] if args.window_only else list(paste_ids)
     total_events, error_events = conn.execute(
         "SELECT count(*), count(*) FILTER (WHERE level IN ('ERROR', 'FATAL')) "
-        "FROM app.log_events WHERE ts BETWEEN %s AND %s",
-        (args.start, args.end),
+        "FROM app.log_events WHERE (ts BETWEEN %s AND %s "
+        "AND (paste_id IS NULL OR paste_id = ANY(%s))) OR paste_id = ANY(%s::bigint[])",
+        (args.start, args.end, list(paste_ids), anytime),
     ).fetchone()
 
     with conn.cursor(row_factory=class_row(ClusterRow)) as cursor:
@@ -141,7 +153,10 @@ def get_error_summary(
                        AS sample_message,
                      (error_code = ANY(%(benign)s::text[])) IS TRUE AS benign
               FROM app.log_events
-              WHERE ts BETWEEN %(start)s AND %(end)s AND level IN ('WARN', 'ERROR', 'FATAL')
+              WHERE level IN ('WARN', 'ERROR', 'FATAL')
+                AND ((ts BETWEEN %(start)s AND %(end)s
+                      AND (paste_id IS NULL OR paste_id = ANY(%(pastes)s)))
+                     OR paste_id = ANY(%(anytime)s::bigint[]))
               GROUP BY service_id, level, error_code) clusters
             ORDER BY benign,
                      least(row_number() OVER (PARTITION BY benign ORDER BY first_seen),
@@ -151,7 +166,9 @@ def get_error_summary(
             """,
             {
                 "start": args.start,
+                "pastes": list(paste_ids),
                 "end": args.end,
+                "anytime": anytime,
                 "message_limit": MESSAGE_LIMIT,
                 "benign": BENIGN_CODES,
                 "limit": CLUSTER_LIMIT + 1,  # one extra row shows whether the cap was hit
@@ -167,14 +184,19 @@ def get_error_summary(
             SELECT (array_agg(log_id ORDER BY ts))[1] AS log_id,
                    left(message, %(message_limit)s) AS message, count(*) AS count
             FROM app.log_events
-            WHERE ts BETWEEN %(start)s AND %(end)s AND level IN ('WARN', 'ERROR', 'FATAL')
+            WHERE level IN ('WARN', 'ERROR', 'FATAL')
+              AND ((ts BETWEEN %(start)s AND %(end)s
+                    AND (paste_id IS NULL OR paste_id = ANY(%(pastes)s)))
+                   OR paste_id = ANY(%(anytime)s::bigint[]))
             GROUP BY message
             ORDER BY min(ts)
             LIMIT %(limit)s
             """,
             {
                 "start": args.start,
+                "pastes": list(paste_ids),
                 "end": args.end,
+                "anytime": anytime,
                 "message_limit": MESSAGE_LIMIT,
                 "limit": MESSAGE_SCAN_LIMIT + 1,
             },
@@ -193,11 +215,13 @@ def get_error_summary(
               FROM app.log_events
               WHERE ts BETWEEN %(baseline_start)s AND %(end)s
                 AND latency_ms IS NOT NULL AND correlation_id IS NOT NULL
+                AND (paste_id IS NULL OR paste_id = ANY(%(pastes)s))
               GROUP BY service_id) per_service
             WHERE baseline_p95_ms IS NOT NULL AND window_p95_ms IS NOT NULL
             """,
             {
                 "start": args.start,
+                "pastes": list(paste_ids),
                 "end": args.end,
                 "baseline_start": args.start - timedelta(minutes=baseline_min),
             },
@@ -213,7 +237,9 @@ def get_error_summary(
     )
 
 
-def query_logs(args: QueryLogsArgs, conn: psycopg.Connection) -> list[LogLine]:
+def query_logs(
+    args: QueryLogsArgs, conn: psycopg.Connection, *, paste_ids: Sequence[int] = ()
+) -> list[LogLine]:
     """Raw lines for one service in a window, oldest first (at most `args.limit`, max 200)."""
     with conn.cursor(row_factory=class_row(LogLine)) as cursor:
         return cursor.execute(
@@ -224,6 +250,7 @@ def query_logs(args: QueryLogsArgs, conn: psycopg.Connection) -> list[LogLine]:
             WHERE service_id = %(service)s AND ts BETWEEN %(start)s AND %(end)s
               AND (%(level)s::text IS NULL OR level = %(level)s)
               AND (%(code)s::text IS NULL OR error_code = %(code)s)
+              AND (paste_id IS NULL OR paste_id = ANY(%(pastes)s))
             ORDER BY ts
             LIMIT %(limit)s
             """,
@@ -231,6 +258,7 @@ def query_logs(args: QueryLogsArgs, conn: psycopg.Connection) -> list[LogLine]:
                 "message_limit": MESSAGE_LIMIT,
                 "service": args.service.value,
                 "start": args.start,
+                "pastes": list(paste_ids),
                 "end": args.end,
                 "level": args.level,
                 "code": args.error_code,
@@ -240,7 +268,12 @@ def query_logs(args: QueryLogsArgs, conn: psycopg.Connection) -> list[LogLine]:
 
 
 def get_failing_spans(
-    args: FailingSpansArgs, conn: psycopg.Connection, *, latency_k: float, baseline_min: int
+    args: FailingSpansArgs,
+    conn: psycopg.Connection,
+    *,
+    latency_k: float,
+    baseline_min: int,
+    paste_ids: Sequence[int] = (),
 ) -> FailingSpans:
     """Spans that errored, or ran at least `latency_k` x their service's baseline p95.
 
@@ -251,6 +284,7 @@ def get_failing_spans(
     """
     params = {
         "start": args.start,
+        "pastes": list(paste_ids),
         "end": args.end,
         "baseline_start": args.start - timedelta(minutes=baseline_min),
         "k": latency_k,
@@ -263,12 +297,15 @@ def get_failing_spans(
               FROM app.log_events
               WHERE ts >= %(baseline_start)s AND ts < %(start)s AND level = 'INFO'
                 AND latency_ms IS NOT NULL AND correlation_id IS NOT NULL
+                AND (paste_id IS NULL OR paste_id = ANY(%(pastes)s))
               GROUP BY service_id)
             SELECT l.log_id, l.ts, l.service_id AS service, l.level, l.error_code,
                    left(l.message, %(message_limit)s) AS message, l.correlation_id,
                    l.latency_ms, baseline.p95 AS baseline_p95_ms
             FROM app.log_events l LEFT JOIN baseline USING (service_id)
-            WHERE l.ts BETWEEN %(start)s AND %(end)s AND l.correlation_id IS NOT NULL
+            WHERE l.correlation_id IS NOT NULL
+              AND ((l.ts BETWEEN %(start)s AND %(end)s AND l.paste_id IS NULL)
+                   OR l.paste_id = ANY(%(pastes)s))
               AND (l.error_code IS NULL OR NOT l.error_code = ANY(%(benign)s::text[]))
               AND (l.level IN ('ERROR', 'FATAL')
                    OR (baseline.p95 IS NOT NULL
@@ -287,7 +324,9 @@ def get_failing_spans(
     untraced_rows = conn.execute(
         """
         SELECT service_id, count(*) FROM app.log_events
-        WHERE ts BETWEEN %(start)s AND %(end)s AND correlation_id IS NULL
+        WHERE correlation_id IS NULL
+          AND ((ts BETWEEN %(start)s AND %(end)s AND paste_id IS NULL)
+               OR paste_id = ANY(%(pastes)s))
           AND (level IN ('ERROR', 'FATAL') OR (level = 'WARN' AND error_code IS NOT NULL))
         GROUP BY service_id
         """,

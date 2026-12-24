@@ -45,11 +45,12 @@ END $$
 """
 
 # Published fixes outlive a re-seed, and a document's ID is its draft's number. Starting at 1
-# again would let the next published fix replace an old one.
+# again would let the next published fix replace an old one, or be hidden as a withdrawn one.
 NUMBER_DRAFTS_AFTER_PUBLISHED = """
 SELECT setval(pg_get_serial_sequence('app.kb_drafts', 'draft_id'),
               max(substr(doc_id, length(%(prefix)s) + 1)::bigint))
-FROM kb.documents WHERE doc_id ~ ('^' || %(prefix)s || '[0-9]+$')
+FROM (SELECT doc_id FROM kb.documents UNION SELECT doc_id FROM app.kb_withdrawals) AS used
+WHERE doc_id ~ ('^' || %(prefix)s || '[0-9]+$')
 HAVING count(*) > 0
 """
 

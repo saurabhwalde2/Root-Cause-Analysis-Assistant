@@ -80,11 +80,14 @@ def test_a_reload_keeps_todays_model_requests_and_clears_the_rest(connect_as) ->
     conn.rollback()
 
 
-def test_a_reload_numbers_new_drafts_after_the_published_fixes(connect_as) -> None:
+def test_a_reload_numbers_new_drafts_after_published_and_withdrawn_fixes(connect_as) -> None:
     conn = connect_as("owner", autocommit=False)
     conn.execute(
         "INSERT INTO kb.documents (doc_id, doc_type, title, source_path, content_sha256) "
         "VALUES ('LRN-90041', 'learned', 'probe', 'learned/LRN-90041', 'probe')"
+    )
+    conn.execute(  # its document was deleted since
+        "INSERT INTO app.kb_withdrawals (doc_id, withdrawn_by) VALUES ('LRN-90045', 'lead-1')"
     )
     clear_tables(conn)
     conn.execute(
@@ -96,4 +99,4 @@ def test_a_reload_numbers_new_drafts_after_the_published_fixes(connect_as) -> No
         "VALUES ('INC-999905', 'probe', 's', 'c', 'f', 'Ops 1') RETURNING draft_id"
     ).fetchone()[0]
     conn.rollback()
-    assert draft_id == 90042
+    assert draft_id == 90046

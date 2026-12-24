@@ -83,7 +83,7 @@ services:
     command: ["--help"]
     depends_on: { db: { condition: service_healthy } }
 
-  # The API: the only service that talks to the database and to Gemini.
+  # The API: the only service that talks to the database and to the AI models.
   # Without a real GEMINI_API_KEY it runs deterministically (evidence-only reports).
   # API_ENV_FILE is read last: config/real.env uses it to switch the model off.
   api:
@@ -99,6 +99,9 @@ services:
       GEMINI_API_KEY: ${GEMINI_API_KEY:-replace-me}
       LLM_MODEL_DEFAULT: ${LLM_MODEL_DEFAULT:-gemini-3.5-flash-lite}
       LLM_MODEL_FALLBACK: ${LLM_MODEL_FALLBACK:-gemini-3.1-flash-lite}
+      GROQ_API_KEY: ${GROQ_API_KEY:-replace-me}
+      LLM_MODEL_BACKUP: ${LLM_MODEL_BACKUP:-}  # empty: no backup provider
+      TAVILY_API_KEY: ${TAVILY_API_KEY:-replace-me}  # without a key: no web search
       LLM_RPM: ${LLM_RPM:?set LLM_RPM in .env}
       LLM_RPD: ${LLM_RPD:?set LLM_RPD in .env}
       RCA_CATALOG: ${RCA_CATALOG:-}  # empty: the demo catalog

@@ -1,5 +1,7 @@
 """Apply versioned schema changes to an existing database, without a rebuild or reseed.
 
+It also adds the catalog's systems that app.services lacks, so logs can be saved for them.
+
     uv run rca-migrate                                          (host)
     docker compose --profile seed run --rm seed rca-migrate     (Docker)
 
@@ -17,6 +19,7 @@ from pathlib import Path
 import psycopg
 
 from rca.config import get_settings
+from rca.db.catalog import check_catalog, save_catalog
 from rca.db.pool import connect
 
 log = logging.getLogger(__name__)
@@ -112,6 +115,8 @@ def main(argv: list[str] | None = None) -> None:
     args = parser.parse_args(argv)
     with connect(get_settings(), "owner", autocommit=True) as conn:
         done = apply_migrations(conn, args.dir)
+        check_catalog(conn)  # another system's database must not get our services
+        save_catalog(conn)
     if done:
         print("rca-migrate applied: " + ", ".join(f"{version:04d}" for version in done))
     else:

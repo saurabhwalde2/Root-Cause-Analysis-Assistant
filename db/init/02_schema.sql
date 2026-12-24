@@ -43,7 +43,8 @@ CREATE TABLE app.log_events (
   attrs          jsonb NOT NULL DEFAULT '{}',
   dataset_tag    text,
   import_id      bigint REFERENCES app.imports,
-  source_key     text             -- keyed hash that tells a line imported twice
+  source_key     text,            -- keyed hash that tells a line imported twice
+  paste_id       bigint           -- the paste it came from; read only for that incident's runs
 );
 CREATE UNIQUE INDEX log_events_source_key ON app.log_events (source_key)
   WHERE source_key IS NOT NULL;
@@ -52,6 +53,7 @@ CREATE INDEX log_events_ts         ON app.log_events (ts);
 CREATE INDEX log_events_corr       ON app.log_events (correlation_id) WHERE correlation_id IS NOT NULL;
 CREATE INDEX log_events_code       ON app.log_events (error_code) WHERE error_code IS NOT NULL;
 CREATE INDEX log_events_import     ON app.log_events (import_id) WHERE import_id IS NOT NULL;
+CREATE INDEX log_events_paste      ON app.log_events (paste_id) WHERE paste_id IS NOT NULL;
 
 CREATE TABLE app.change_events (
   change_id   text PRIMARY KEY,
@@ -80,6 +82,23 @@ CREATE TABLE app.sessions (
   expires_at timestamptz NOT NULL
 );
 CREATE INDEX sessions_username ON app.sessions (username);
+-- No foreign keys in these two (migration 0013): the history must outlive the account, ticket or
+-- draft it is about.
+CREATE TABLE app.user_changes (
+  change_id  bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  username   text NOT NULL,
+  old_role   text NOT NULL,
+  new_role   text NOT NULL,
+  old_active boolean NOT NULL,
+  new_active boolean NOT NULL,
+  changed_by text NOT NULL,          -- a lead, or 'rca-user' for the command
+  changed_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE app.kb_withdrawals (
+  doc_id       text PRIMARY KEY,     -- search leaves this document out; old reports still name it
+  withdrawn_by text NOT NULL,
+  withdrawn_at timestamptz NOT NULL DEFAULT now()
+);
 
 CREATE TABLE app.incidents (
   incident_id       text PRIMARY KEY CHECK (incident_id ~ '^INC-[0-9]{4,6}$'),
@@ -102,6 +121,24 @@ CREATE TABLE app.incidents (
 CREATE INDEX incidents_created_by  ON app.incidents (created_by);
 CREATE INDEX incidents_assigned_to ON app.incidents (assigned_to);
 CREATE UNIQUE INDEX incidents_external_ref ON app.incidents (external_ref);
+
+-- Log text an engineer pasted into an incident (migration 0014); its lines are in log_events.
+CREATE TABLE app.pasted_logs (
+  paste_id     bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  incident_id  text NOT NULL REFERENCES app.incidents ON DELETE CASCADE,
+  text_hash    text NOT NULL,        -- keyed hash that stops the same text being added twice
+  lines        int NOT NULL,
+  without_time int NOT NULL,         -- of those lines, how many got the incident's report time
+  pasted_by    text NOT NULL,
+  pasted_at    timestamptz NOT NULL DEFAULT now(),
+  removed_by   text,
+  removed_at   timestamptz           -- set: later analyses leave its lines out
+);
+CREATE UNIQUE INDEX pasted_logs_once ON app.pasted_logs (incident_id, text_hash)
+  WHERE removed_at IS NULL;
+CREATE INDEX pasted_logs_incident ON app.pasted_logs (incident_id);
+ALTER TABLE app.log_events
+  ADD FOREIGN KEY (paste_id) REFERENCES app.pasted_logs ON DELETE CASCADE;
 
 CREATE TABLE app.incident_status_events (
   event_id       bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -145,10 +182,12 @@ CREATE TABLE app.analysis_runs (
   latency_ms         int,
   used_fallback      boolean NOT NULL DEFAULT false,
   deterministic      boolean NOT NULL DEFAULT false,
-  error              text
+  error              text,
+  started_by         text REFERENCES app.users ON DELETE SET NULL  -- null: evaluation (0013)
 );
 CREATE INDEX analysis_runs_incident ON app.analysis_runs (incident_id);
 CREATE INDEX analysis_runs_status   ON app.analysis_runs (status);
+CREATE INDEX analysis_runs_started_by ON app.analysis_runs (started_by, started_at);
 
 CREATE TABLE app.agent_steps (
   step_id     bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -235,11 +274,29 @@ CREATE TABLE app.review_step_verdicts (
   PRIMARY KEY (review_id, step_order)
 );
 
+-- A solution suggested from the web, and whether a person accepted it (migration 0015).
+CREATE TABLE app.web_suggestions (
+  run_id      uuid PRIMARY KEY REFERENCES app.analysis_runs ON DELETE CASCADE,
+  query       text NOT NULL,         -- the words sent to the search service; empty if none were
+  outcome     text NOT NULL CHECK (outcome IN ('suggested', 'nothing_useful', 'failed')),
+  cause       text NOT NULL,
+  steps       jsonb NOT NULL,        -- [{action, risk, how, check, source}]
+  sources     jsonb NOT NULL,        -- [{number, title, url}]
+  problem     text NOT NULL,         -- why it failed; empty otherwise
+  created_at  timestamptz NOT NULL DEFAULT now(),
+  decision    text CHECK (decision IN ('accepted', 'rejected')),
+  reason      text CHECK (length(reason) <= 500),
+  decided_by  text,
+  decided_at  timestamptz
+);
+CREATE INDEX web_suggestions_created ON app.web_suggestions (created_at);
+
 -- Known problems written from fixed incidents. Only rca-kb-learn, as the owner, turns an
--- approved draft into a kb document of type 'learned' (migration 0003).
+-- approved draft into a kb document of type 'learned' (migration 0003). A draft without an
+-- incident is a document written on the Knowledge base page (migration 0016).
 CREATE TABLE app.kb_drafts (
   draft_id         bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-  incident_id      text NOT NULL REFERENCES app.incidents ON DELETE CASCADE,
+  incident_id      text REFERENCES app.incidents ON DELETE CASCADE,
   title            text NOT NULL CHECK (length(title) <= 200),
   category         text,
   origin_service   text,
@@ -249,17 +306,22 @@ CREATE TABLE app.kb_drafts (
   fix              text NOT NULL CHECK (length(fix) <= 2000),
   verification     text CHECK (length(verification) <= 500),
   status           text NOT NULL DEFAULT 'draft'
-                     CHECK (status IN ('draft', 'approved', 'rejected', 'published')),
+                     CHECK (status IN ('draft', 'approved', 'rejected', 'published', 'withdrawn')),
   created_by       text NOT NULL CHECK (length(created_by) <= 60),
   created_at       timestamptz NOT NULL DEFAULT now(),
   decided_by       text CHECK (length(decided_by) <= 60),
   decided_at       timestamptz,
   published_doc_id text,
-  published_at     timestamptz
+  published_at     timestamptz,
+  replaces_doc_id  text,                         -- hidden from search once this is published
+  source_urls      text[] NOT NULL DEFAULT '{}'  -- the web pages the fix came from
 );
 CREATE INDEX kb_drafts_status ON app.kb_drafts (status, created_at);
 -- One draft per incident may be waiting or approved at a time.
 CREATE UNIQUE INDEX kb_drafts_one_open ON app.kb_drafts (incident_id)
+  WHERE status IN ('draft', 'approved');
+-- And one new version per document.
+CREATE UNIQUE INDEX kb_drafts_one_update ON app.kb_drafts (replaces_doc_id)
   WHERE status IN ('draft', 'approved');
 
 -- Key: sha256(model, prompt version, system, masked user parts, schema, tools, thinking level).

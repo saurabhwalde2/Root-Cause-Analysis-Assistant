@@ -1,7 +1,8 @@
 """Log Analysis agent: what do the logs in the incident window say?
 
 A window that opens on errors already under way is extended back until it opens quietly, so a
-late-reported fault is still read from its onset.
+late-reported fault is still read from its onset. Lines a person added to the incident are read
+whatever their time.
 
 The clustering itself is SQL (get_error_summary). If the budget allows, the model may first
 look closer with up to three query_logs calls (one tool round), then writes a few short
@@ -10,6 +11,7 @@ observations. Without budget, or if the model fails, the deterministic findings 
 
 import time
 from datetime import timedelta
+from typing import Any
 
 from rca.agents.context import FALLBACK_ERRORS, AgentContext
 from rca.agents.intake import widen
@@ -59,9 +61,16 @@ def run(incident: IncidentInput, ctx: AgentContext) -> LogFindings:
         return findings
 
 
-def _error_summary(window: TimeWindow, ctx: AgentContext) -> ErrorSummary:
-    """Error clusters and latency for `window`, from the read-only log tool."""
-    args = {"start": window.start, "end": window.end}
+def _error_summary(
+    window: TimeWindow, ctx: AgentContext, window_only: bool = False
+) -> ErrorSummary:
+    """Error clusters and latency for `window`, from the read-only log tool.
+
+    Lines added to the incident count whatever their time, unless `window_only`.
+    """
+    args: dict[str, Any] = {"start": window.start, "end": window.end}
+    if window_only:
+        args["window_only"] = True
     return ctx.tools.call(AGENT, "get_error_summary", args, ctx.step_id)
 
 
@@ -103,7 +112,7 @@ def _under_way_at_start(window: TimeWindow, summary: ErrorSummary, ctx: AgentCon
         return False  # the usual case, answered without another query
     return any(
         _is_failure(row) and row.count >= EDGE_MIN_LINES
-        for row in _error_summary(edge, ctx).clusters
+        for row in _error_summary(edge, ctx, window_only=True).clusters
     )
 
 
@@ -205,9 +214,11 @@ def _unsampled_injections(messages: list[MessageRow], already: list[int]) -> tup
 
 
 def time_format(findings: LogFindings) -> str:
-    """How prompts write a log time: with its date only if the window covers more than one day."""
-    one_day = findings.window_start.date() == findings.window_end.date()
-    return "%H:%M:%S" if one_day else "%Y-%m-%d %H:%M:%S"
+    """How prompts write a log time: with its date only if the lines cover more than one day."""
+    days = {findings.window_start.date(), findings.window_end.date()}
+    for cluster in findings.clusters:
+        days |= {cluster.first_seen.date(), cluster.last_seen.date()}
+    return "%H:%M:%S" if len(days) == 1 else "%Y-%m-%d %H:%M:%S"
 
 
 def digest(findings: LogFindings) -> str:
@@ -217,6 +228,8 @@ def digest(findings: LogFindings) -> str:
         f"window {findings.window_start:%Y-%m-%d %H:%M:%S}Z to {findings.window_end:{clock}}Z, "
         f"{findings.total_events} lines, {findings.error_events} errors"
     ]
+    if findings.outside_window():
+        lines[0] += "; lines an engineer added to the incident are counted whatever their time"
     for cluster in findings.clusters:
         refs = ", ".join(f"log:{log_id}" for log_id in cluster.sample_log_ids[:3])
         lines.append(

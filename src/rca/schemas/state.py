@@ -14,6 +14,7 @@ from rca.schemas.findings import CorrelationReport, LogFindings
 from rca.schemas.incident import IncidentInput
 from rca.schemas.knowledge import ChangeReport, KnowledgeResult
 from rca.schemas.report import RootCauseReport
+from rca.schemas.web import WebSuggestion
 from rca.taxonomy import RootCauseCategory, ServiceId
 
 
@@ -104,6 +105,8 @@ class RCAState(BaseModel):
     run_mode: RunMode = "demo"
     deadline_at: float  # epoch seconds
     incident: IncidentInput
+    paste_ids: list[int] = Field(default_factory=list)  # the incident's pasted logs at the start
+    pasted_without_time: bool = False  # some of those lines got the report time instead
     log_findings: LogFindings | None = None
     correlation: CorrelationReport | None = None
     cascade: CascadeReport | None = None
@@ -111,8 +114,10 @@ class RCAState(BaseModel):
     knowledge: KnowledgeResult | None = None
     report: RootCauseReport | None = None
     verification: VerificationResult | None = None
+    web_suggestion: WebSuggestion | None = None  # beside the report, never part of it
     review: HumanReview | None = None
     activated_agents: Annotated[list[str], operator.add] = Field(default_factory=list)
     errors: Annotated[list[StepError], operator.add] = Field(default_factory=list)
     budget: Budget = Field(default_factory=Budget)
     status: RunStatus = "running"
+    used_backup_provider: bool = False  # LLM_MODEL_BACKUP answered in at least one step

@@ -65,6 +65,8 @@ class IncidentResult:
     missed_actions: list[str] = field(default_factory=list)  # for a person to check by hand
     summary: str = ""
     error: str | None = None
+    repeat: int = 1  # which repeat of the incident this is (rca-eval --repeat)
+    cost_usd: float = float("nan")  # at the paid list price; set by the harness
 
     @property
     def succeeded(self) -> bool:

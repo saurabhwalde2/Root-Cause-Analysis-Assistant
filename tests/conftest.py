@@ -17,6 +17,7 @@ from psycopg import sql
 from rca.config import ConfigError, Settings, get_settings
 from rca.data_gen.cli import generate
 from rca.data_gen.seed import load
+from rca.db.catalog import save_catalog
 from rca.db.migrate import apply_migrations
 
 TEST_DB = "rca_test"
@@ -79,6 +80,7 @@ def db_available(settings: Settings, tmp_path_factory: pytest.TempPathFactory) -
             _build_test_database(settings, server, tmp_path_factory.mktemp("data_medium"))
     with psycopg.connect(owner, autocommit=True) as conn:
         apply_migrations(conn)
+        save_catalog(conn)  # as rca-migrate does
     return True
 
 

@@ -9,9 +9,10 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 GOOGLE_KEY = re.compile(r"AIza[0-9A-Za-z_-]{35}")
+GROQ_KEY = re.compile(r"gsk_[0-9A-Za-z]{40,}")
 PRIVATE_KEY = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")
 ASSIGNED_SECRET = re.compile(
-    r"^\s*(GEMINI_API_KEY|POSTGRES_PASSWORD|RCA_\w+_PASSWORD|PSEUDONYM_SECRET)\s*=\s*(\S+)",
+    r"^\s*(GEMINI_API_KEY|GROQ_API_KEY|POSTGRES_PASSWORD|RCA_\w+_PASSWORD|PSEUDONYM_SECRET)\s*=\s*(\S+)",
     re.MULTILINE,
 )
 PLACEHOLDERS = ("replace-me", "change-me")
@@ -52,7 +53,8 @@ def test_env_file_is_ignored_by_git_and_docker() -> None:
 def test_no_key_or_private_key_in_tracked_files() -> None:
     for path in _tracked_files():
         text = _text(path)
-        assert not GOOGLE_KEY.search(text), path
+        has_key = bool(GOOGLE_KEY.search(text) or GROQ_KEY.search(text))
+        assert not has_key, path  # a match in the assert would print the key
         assert not PRIVATE_KEY.search(text), path
 
 
@@ -60,5 +62,6 @@ def test_secret_assignments_in_tracked_files_are_placeholders() -> None:
     for path in _tracked_files():
         for name, value in ASSIGNED_SECRET.findall(_text(path)):
             value = value.strip("\"'")
-            is_reference = value.startswith("${")  # compose interpolation from .env
-            assert is_reference or value.startswith(PLACEHOLDERS), f"{path}: {name}"
+            # "${": compose interpolation from .env. Kept out of the assert, which prints values.
+            harmless = value.startswith(("${", *PLACEHOLDERS))
+            assert harmless, f"{path}: {name}"

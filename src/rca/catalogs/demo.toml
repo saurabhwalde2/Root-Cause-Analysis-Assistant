@@ -197,6 +197,12 @@ depends_on = []
 emits_logs = false
 domain = "it"
 
+# For tickets and logs of a system this file does not have. The app knows this ID by name.
+[[services]]
+id = "unlisted-system"
+tier = "core"
+owner_team = "not known"
+
 # ---------------------------------------------------------------- error codes
 
 [[error_codes]]

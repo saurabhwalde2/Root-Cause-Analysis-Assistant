@@ -25,10 +25,15 @@ class RCAError(Exception):
     """Base class for expected, handled failures."""
 
     spent: Spent | None = None  # set by the gateway when a call fails after reaching the model
+    switches: list | None = None  # set by the gateway: which models were tried, and why they failed
 
 
 class ToolError(RCAError):
     """A tool call was refused or failed."""
+
+
+class WebSearchError(RCAError):
+    """The web search service refused, failed or gave an unreadable answer."""
 
 
 class BudgetExceeded(RCAError):

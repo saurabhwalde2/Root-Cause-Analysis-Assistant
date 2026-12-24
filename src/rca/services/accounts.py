@@ -20,7 +20,7 @@ from rca.services.rca_service import Conflict, NotFound
 log = logging.getLogger(__name__)
 SESSION_HOURS = 12
 # Names already in the history for something that is not a person.
-RESERVED = {"local-user", "rca-eval"}
+RESERVED = {"local-user", "rca-eval", "rca-user", "rca-kb-learn"}
 # scrypt cost: about 32 MB and under a second per password. Stored with each hash, so it can be
 # raised later without breaking older ones.
 _LOG_N, _R, _P = 15, 8, 3
@@ -113,7 +113,8 @@ class Accounts:
             and matches
             and self.repo.start_session(_token_hash(token), username, SESSION_HOURS)
         ):
-            log.warning("sign-in refused")
+            # An unknown name is left out: it may be a password typed into the wrong field.
+            log.warning("sign-in refused for %s", username if stored else "an unknown account")
             raise NotSignedIn("the username or password is not right")
         return token
 
@@ -143,12 +144,12 @@ class Accounts:
         """Every account, by name."""
         return self.repo.list_users()
 
-    def change_user(self, username: str, role: str | None, active: bool | None) -> dict:
-        """Change a role or switch an account on or off; return the account.
+    def change_user(self, username: str, role: str | None, active: bool | None, by: str) -> dict:
+        """Change a role or switch an account on or off, recorded with `by`; return the account.
 
         Raises Conflict if no active lead would be left, and NotFound for an unknown account.
         """
-        if not self.repo.change_user(username, role, active):
+        if not self.repo.change_user(username, role, active, by):
             raise Conflict("the last lead has to stay one; make someone else a lead first")
         for user in self.repo.list_users():
             if user["username"] == username:

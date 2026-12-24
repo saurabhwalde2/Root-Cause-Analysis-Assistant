@@ -28,7 +28,7 @@ def run_with_example(code: str) -> subprocess.CompletedProcess[str]:
 
 
 def test_the_demo_catalog_keeps_its_depths() -> None:
-    assert len(ServiceId) == 27
+    assert len(ServiceId) == 28
     assert active_services() == tuple(ServiceId)
     assert dependency_depth(ServiceId.KAFKA_BROKER) == 2
     assert dependency_depth(ServiceId.NOTIFICATION_SERVICE) == 3  # one below the broker
@@ -64,11 +64,11 @@ def test_a_wrong_catalog_is_refused_with_the_reason(
 
 def test_the_app_runs_with_another_catalog() -> None:
     done = run_with_example(
-        "import json, rca.api.main, rca.ui.sidebar, rca.ui.review_view, rca.importing.cli\n"
+        "import json, rca.api.main, rca.ui.paste_view, rca.ui.review_view, rca.importing.cli\n"
         "from rca.schemas.tools import QueryLogsArgs\n"
         "import rca.taxonomy as t\n"
         "print(json.dumps({'depths': {s: t.dependency_depth(s) for s in t.ServiceId},"
-        " 'offered': rca.ui.sidebar.SERVICES,"
+        " 'offered': rca.ui.paste_view.SERVICES,"
         " 'tool': QueryLogsArgs.model_json_schema()['$defs']['ServiceId']['enum']}))"
     )
     assert done.returncode == 0, done.stderr
@@ -80,6 +80,7 @@ def test_the_app_runs_with_another_catalog() -> None:
         "card-provider": 2,
         "night-reports": 0,  # no edge service leads to it
         "old-billing": 0,
+        "unlisted-system": 0,
     }
     assert "old-billing" not in seen["offered"] and "old-billing" in seen["tool"]
 

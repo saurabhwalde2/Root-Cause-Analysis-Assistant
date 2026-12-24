@@ -10,21 +10,19 @@ import streamlit as st
 
 from rca.ui import learned_view
 from rca.ui.api_client import api, error_message
-from rca.ui.text import INCIDENT_STATUS_LABELS, label_safe, local_time, person
+from rca.ui.style import STATUS_COLOURS
+from rca.ui.text import INCIDENT_STATUS_LABELS, label_safe, person, short_time
 
-STATUS_COLOURS = {"open": "red", "in_progress": "blue", "resolved": "green"}
 OTHER_CHECK = "I checked it another way (I'll explain in the note below)"
 SUGGESTION_KEY = "status_suggestion"
 SAVED_KEY = "status_saved"
 
 
 def action_label(current: str, target: str) -> str:
-    """The choice and button text for moving from `current` to `target`."""
+    """The button text for moving from `current` to `target`."""
     if target == "open":
-        return "It's broken again (reopen)" if current == "resolved" else "Nobody is working on it"
-    if target == "in_progress":
-        return "Someone is working on it"
-    return "It's fixed"
+        return "Reopen" if current == "resolved" else "Stop work"
+    return "Start work" if target == "in_progress" else "Mark as fixed"
 
 
 def suggest(incident_id: str, status: str | None, comment: str) -> None:
@@ -41,7 +39,7 @@ def suggest(incident_id: str, status: str | None, comment: str) -> None:
 
 
 def render(incident: dict, run: dict | None) -> None:
-    """The status badge, any offer from a review note, the update form and the history."""
+    """The status, any offer from a review note, the buttons that change it, and the history."""
     incident_id = incident["incident_id"]
     response = api("GET", f"/incidents/{incident_id}/history")
     if response is None or response.status_code != 200:
@@ -51,32 +49,25 @@ def render(incident: dict, run: dict | None) -> None:
     saved = st.session_state.pop(SAVED_KEY, None)
     if saved:
         st.toast(saved)
-    with st.container(border=True, key="incident-status"):
-        badge_column, info_column = st.columns([2, 5], vertical_alignment="center")
-        badge_column.caption("Is it fixed?")
-        badge_column.badge(
-            INCIDENT_STATUS_LABELS[state["status"]], color=STATUS_COLOURS[state["status"]]
-        )
-        info_column.caption(label_safe(_last_change(state)))
-        _offer(incident, state)
-        with st.expander("Update this"):
-            _form(incident, state, run)
-        if state["history"]:
-            with st.expander(f"Past updates ({len(state['history'])})"):
-                _history(state["history"])
-        if state["status"] == "resolved":
-            learned_view.offer(incident, run, state["history"])
+    st.subheader("Is it fixed?", anchor=False)
+    with st.container(horizontal=True, vertical_alignment="center"):
+        st.badge(INCIDENT_STATUS_LABELS[state["status"]], color=STATUS_COLOURS[state["status"]])
+        st.caption(label_safe(_last_change(state)), width="content")
+    _offer(incident, state)
+    _change(incident, state, run)
+    if state["history"]:
+        with st.expander(f"Past updates ({len(state['history'])})"):
+            _history(state["history"])
+    if state["status"] == "resolved":
+        learned_view.offer(incident, run, state["history"])
 
 
 def _last_change(state: dict) -> str:
     """Who updated it last and when, or what to do if nobody has yet."""
     if not state["history"]:
-        return (
-            "Nobody has updated this yet. When someone starts working on the problem, say so "
-            "here. Once you have checked that everything works again, mark it as fixed."
-        )
+        return "Nobody has updated this yet."
     last = state["history"][-1]
-    return f"Updated by {person(last['changed_by'])} on {local_time(last['changed_at'])}."
+    return f"Updated by {person(last['changed_by'])} on {short_time(last['changed_at'])}."
 
 
 def _offer(incident: dict, state: dict) -> None:
@@ -89,8 +80,8 @@ def _offer(incident: dict, state: dict) -> None:
         return
     label = INCIDENT_STATUS_LABELS[offer["status"]].lower()
     st.info(f"Your note says the problem is {label}. Do you want to update it to match?")
-    yes, no, _ = st.columns([3, 2, 3])
-    if yes.button(f"Yes: {action_label(state['status'], offer['status'])}", type="primary"):
+    buttons = st.container(horizontal=True)
+    if buttons.button(f"Yes: {action_label(state['status'], offer['status'])}", type="primary"):
         st.session_state.pop(SUGGESTION_KEY)
         body = {
             "status": offer["status"],
@@ -98,23 +89,37 @@ def _offer(incident: dict, state: dict) -> None:
             "comment": offer["comment"],
         }
         _send(incident["incident_id"], body, offer["status"])
-    if no.button("No, leave it"):
+    if buttons.button("No, leave it"):
         st.session_state.pop(SUGGESTION_KEY)
         st.rerun()
 
 
-def _form(incident: dict, state: dict, run: dict | None) -> None:
-    """Choose what is happening now (fixed asks how it was confirmed), then save."""
+def _choose(incident_id: str, target: str | None) -> None:
+    """Remember which change the form is open for; None closes it."""
+    st.session_state[f"status-target-{incident_id}"] = target
+
+
+def _change(incident: dict, state: dict, run: dict | None) -> None:
+    """A button for each change that makes sense now, or the short form of the one pressed."""
+    incident_id, current = incident["incident_id"], state["status"]
+    target = st.session_state.get(f"status-target-{incident_id}")
+    if target and target != current:
+        _form(incident, state, run, target)
+        return
+    with st.container(horizontal=True):
+        for status in ("open", "in_progress", "resolved"):
+            if status != current:
+                st.button(
+                    action_label(current, status),
+                    key=f"status-{status}-{incident_id}",
+                    on_click=_choose,
+                    args=(incident_id, status),
+                )
+
+
+def _form(incident: dict, state: dict, run: dict | None, target: str) -> None:
+    """A note for this change (fixed also asks how it was confirmed), then save."""
     incident_id = incident["incident_id"]
-    current = state["status"]
-    targets = [status for status in INCIDENT_STATUS_LABELS if status != current]
-    target = st.radio(
-        "What is happening now?",
-        targets,
-        format_func=lambda status: action_label(current, status),
-        horizontal=True,
-        key=f"status-target-{incident_id}",
-    )
     critical = incident["severity"] == "SEV1"
     # A saved update raises the version, which starts an empty form; a refused one keeps the note.
     with st.form(f"status-{incident_id}-{state['version']}"):
@@ -124,27 +129,34 @@ def _form(incident: dict, state: dict, run: dict | None) -> None:
             check = st.selectbox(
                 "How did you confirm it's fixed?",
                 suggested + [OTHER_CHECK],
-                help=(
-                    "These are the checks the assistant suggested in its report (under "
-                    "'How to confirm it's fixed'). Pick the one you did. If you checked "
-                    "another way, pick the last option and describe it in the note."
-                ),
             )
             if not suggested:
                 st.caption(
                     "No suggested checks here yet: press Analyze incident first to get some, "
                     "or describe your check in the note."
                 )
+        web_run_id = _accepted_web_run(run, incident_id) if target == "resolved" else None
+        by_web = web_run_id is not None and st.checkbox(
+            "The web solution fixed it",
+            help="Saves the web solution as a draft for the knowledge base. A lead approves it.",
+        )
         needs_note = target == "resolved" and (critical or check == OTHER_CHECK)
         note = st.text_area(
             "Note (required for critical incidents)"
             if target == "resolved" and critical
-            else "Note",
+            else "Note (needed if you checked it another way)"
+            if target == "resolved"
+            else "Note (optional)",
             max_chars=2000,
             placeholder="For example: renewed the VPN certificate at 10:40, staff connect again",
             key=f"status-note-{incident_id}-{state['version']}",
         )
-        submitted = st.form_submit_button("Save", type="primary")
+        with st.container(horizontal=True):
+            submitted = st.form_submit_button(action_label(state["status"], target), type="primary")
+            cancelled = st.form_submit_button("Cancel")
+    if cancelled:
+        _choose(incident_id, None)
+        st.rerun()
     if not submitted:
         return
     if needs_note and not note.strip():
@@ -157,7 +169,15 @@ def _form(incident: dict, state: dict, run: dict | None) -> None:
     }
     if check and check != OTHER_CHECK:
         body["verified_check"] = check
-    _send(incident_id, body, target)
+    _send(incident_id, body, target, web_run_id if by_web else None)
+
+
+def _accepted_web_run(run: dict | None, incident_id: str) -> str | None:
+    """The open run's ID, if it is this incident's and its web solution was accepted."""
+    if not run or run.get("incident_id") != incident_id:
+        return None
+    accepted = (run.get("web_suggestion") or {}).get("decision") == "accepted"
+    return run["run_id"] if accepted else None
 
 
 def _checks(run: dict | None, incident_id: str) -> list[str]:
@@ -167,12 +187,23 @@ def _checks(run: dict | None, incident_id: str) -> list[str]:
     return [step for step in run["report"].get("verification_steps", []) if step][:10]
 
 
-def _send(incident_id: str, body: dict, target: str) -> None:
-    """Post the change; rerun the page on success so every figure shows it at once."""
+def _send(incident_id: str, body: dict, target: str, web_run_id: str | None = None) -> None:
+    """Post the change; rerun the page on success so every figure shows it at once.
+
+    `web_run_id` is the run whose web solution fixed it; that solution is then saved as a draft.
+    """
     response = api("POST", f"/incidents/{incident_id}/status", json=body)
     if response is not None and response.status_code == 200:
+        _choose(incident_id, None)
         label = INCIDENT_STATUS_LABELS[target].lower()
         st.session_state[SAVED_KEY] = f"Saved: {incident_id} is now marked as {label}"
+        if web_run_id:
+            draft = api("POST", f"/runs/{web_run_id}/web-suggestion/kb-draft")
+            st.session_state[SAVED_KEY] += (
+                ". The web solution waits for a lead on Learned fixes"
+                if draft is not None and draft.status_code == 201
+                else ". The web solution was not saved: use Save this as a known problem"
+            )
         st.rerun()
     st.error(error_message(response, "Your update was not saved. Please try again."))
 
@@ -182,7 +213,7 @@ def _history(history: list[dict]) -> None:
     for event in reversed(history):
         before = INCIDENT_STATUS_LABELS[event["from_status"]]
         after = INCIDENT_STATUS_LABELS[event["to_status"]]
-        when, who = local_time(event["changed_at"]), person(event["changed_by"])
+        when, who = short_time(event["changed_at"]), person(event["changed_by"])
         st.text(f"{when}: {before} → {after}, by {who}")
         if event.get("verified_check"):
             st.text(f"  How it was confirmed: {event['verified_check']}")

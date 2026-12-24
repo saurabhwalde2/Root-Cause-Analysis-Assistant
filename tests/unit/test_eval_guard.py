@@ -7,7 +7,8 @@ from types import SimpleNamespace
 import pytest
 from tests.agent_fakes import make_settings
 
-from rca.eval import run_eval
+from rca.config import Settings
+from rca.eval import planted, run_eval
 
 
 def earlier_runs(monkeypatch, *names: str) -> None:
@@ -64,6 +65,19 @@ def test_the_command_checks_before_it_reads_the_split(
     assert steps == (["guard", "load"] if guarded else ["load"])
 
 
+@pytest.mark.parametrize("extra", [[], ["--no-llm"]])
+def test_the_test_split_cannot_be_repeated(capsys, extra: list[str]) -> None:
+    with pytest.raises(SystemExit):
+        run_eval.main(["--split", "test", "--repeat", "2", "--allow-rerun", *extra])
+    assert "the test split runs once" in capsys.readouterr().err
+
+
+def test_planted_errors_refuse_held_out_reports(capsys) -> None:
+    with pytest.raises(SystemExit):
+        planted.main(["--eval-run", "test-20261201T100000Z-llm"])
+    assert "held-out" in capsys.readouterr().err
+
+
 @pytest.mark.parametrize(("changes", "expected"), [("", "abc1234"), (" M a.py", "abc1234+dirty")])
 def test_uncommitted_changes_mark_the_commit_dirty(
     monkeypatch, changes: str, expected: str
@@ -74,6 +88,22 @@ def test_uncommitted_changes_mark_the_commit_dirty(
     monkeypatch.setattr(run_eval.shutil, "which", lambda name: "git")
     monkeypatch.setattr(run_eval.subprocess, "run", git)
     assert run_eval._commit() == expected
+
+
+@pytest.mark.parametrize("command", [run_eval, planted])
+def test_evaluations_never_use_the_backup_provider(monkeypatch, command) -> None:
+    seen = []
+
+    def stop(settings: Settings, **_: object) -> bool:
+        """Keep the settings and end the command here."""
+        seen.append(settings.llm_model_backup)
+        return False
+
+    monkeypatch.setattr(command, "get_settings", lambda: make_settings(llm_model_backup="m-3"))
+    monkeypatch.setattr(command, "llm_configured", stop)
+    with pytest.raises(SystemExit):
+        command.main(["--split", "it"] if command is run_eval else ["--eval-run", "it-1"])
+    assert seen == [""]
 
 
 def test_a_failing_git_gives_an_unknown_commit(monkeypatch) -> None:

@@ -1,8 +1,8 @@
-"""The dashboard: incidents by severity level and by resolved, in progress or unresolved.
+"""The dashboard: what needs attention now, the incidents behind it, and how it changes over time.
 
-Figures come from the API (GET /dashboard). Resolved, in progress and unresolved are the
-incident status engineers set on the Investigate page; the diagnosis row underneath says how
-far the assistant's analysis got. Incident titles come from tickets, so they are shown only in
+Figures come from the API (GET /dashboard). Fixed, being worked on and not fixed yet are the
+incident status engineers set on the Investigate page; the assistant's reports are counted by
+how far the latest analysis got. Incident titles come from tickets, so they are shown only in
 tables, never as Markdown.
 """
 
@@ -13,7 +13,16 @@ from datetime import UTC, datetime
 import streamlit as st
 
 from rca.ui.api_client import api, error_message
-from rca.ui.text import ZONE_LABEL, category_name, confidence_level, local_time, severity_name
+from rca.ui.style import LEVEL_COLORS, RESOLUTION_COLORS, TEAL
+from rca.ui.text import (
+    ZONE_LABEL,
+    category_name,
+    clock,
+    confidence_level,
+    severity_name,
+    short_time,
+    system_name,
+)
 
 # Diagnosis status, worked out from the latest analysis and its review.
 STATUS_LABELS = {
@@ -53,50 +62,50 @@ STATUS_HELP = {
     "resolved": "Someone checked that everything works again and marked it as fixed "
     "(also called resolved).",
 }
-# Severity uses the status ramp (worst is red); the resolution split uses its own three
-# hues so "unresolved" never reads as "critical" on the same page.
-LEVEL_COLORS = {
-    "critical": "#dc3c3d",
-    "high": "#f18a59",
-    "medium": "#f2a600",
-    "low": "#8a8a8a",
-    "unknown": "#6a4ce2",
-}
-RESOLUTION_COLORS = {"resolved": "#0aac23", "in_progress": "#257de0", "unresolved": "#f47230"}
 BUCKETS = {"hour": "Hour", "day": "Day"}
 REFRESH_SECONDS = 10
 PAGE_SIZE = 500  # the most incidents one GET /dashboard returns
 PAGE_KEY = "dashboard_page"
+BUCKET_KEY = "dashboard_bucket"
+SHOW_KEY = "dashboard_show"  # the figure pressed, which filters the list
 
 
-def render(open_incident: Callable[[str], None] | None = None) -> None:
-    """Draw the dashboard controls, then the figures (refreshed on a timer if asked).
+def _is_open(item: dict) -> bool:
+    """Whether the problem is not fixed yet."""
+    return item["resolution"] != "resolved"
 
-    `open_incident` is called with the ID of an incident picked in the list.
+
+SHOWS: dict[str, tuple[str, Callable[[dict], bool]]] = {
+    "open": ("Open", _is_open),
+    "critical": (
+        "Critical open",
+        lambda item: _is_open(item) and item["severity_level"] == "critical",
+    ),
+    "review": ("Reports to check", lambda item: item["status"] == "awaiting_review"),
+    "unassigned": ("Unassigned", lambda item: _is_open(item) and not item.get("assigned_to")),
+    "fixed": ("Fixed", lambda item: not _is_open(item)),
+}
+
+
+def render(show_picked: Callable[[dict], None] | None = None) -> None:
+    """Draw the title and the refresh switch, then the figures (refreshed on a timer if asked).
+
+    `show_picked` is called with the incident ticked in the list, to draw what can be done with it.
     """
-    title, bucket_box, live_box = st.columns([5, 3, 3], vertical_alignment="bottom")
-    title.title("Dashboard", anchor=False)
-    bucket = bucket_box.segmented_control(
-        "Show the charts by",
-        list(BUCKETS),
-        default="day",
-        format_func=BUCKETS.get,
-        key="dashboard_bucket",
-    )
-    live = live_box.toggle(
-        "Auto-refresh",
-        value=True,
-        key="dashboard_live",
-        help=f"Refresh the numbers by themselves every {REFRESH_SECONDS} seconds.",
-    )
-    # The control returns None when the selected segment is clicked again.
-    bucket = bucket or "day"
-    st.fragment(_figures, run_every=REFRESH_SECONDS if live else None)(bucket, open_incident)
+    with st.container(horizontal=True, vertical_alignment="center"):
+        st.title("Dashboard", anchor=False, width="stretch")
+        live = st.toggle(
+            f"Refresh every {REFRESH_SECONDS} seconds", value=True, key="dashboard_live"
+        )
+    st.fragment(_figures, run_every=REFRESH_SECONDS if live else None)(show_picked)
 
 
-def _figures(bucket: str, open_incident: Callable[[str], None] | None = None) -> None:
-    """Fetch the dashboard and draw tiles, charts and tables, or an error."""
-    page = st.session_state.get(PAGE_KEY, 1)
+def _figures(show_picked: Callable[[dict], None] | None = None) -> None:
+    """Fetch the dashboard and draw the figures, the list and the charts, or an error."""
+    # Both controls are drawn under what they change, so their values are read from the session.
+    page = st.session_state.get(PAGE_KEY) or 1
+    # The control holds None when the selected segment is clicked again.
+    bucket = st.session_state.get(BUCKET_KEY) or "day"
     params = {
         "bucket": bucket,
         "limit": PAGE_SIZE,
@@ -109,78 +118,73 @@ def _figures(bucket: str, open_incident: Callable[[str], None] | None = None) ->
         return
     body = response.json()
     if not body["total"]:
-        st.info("There are no incidents for you yet. Add one on the left, under Investigate.")
+        st.info("There are no incidents for you yet. Create one on the Incidents page.")
         return
-    _resolution_tiles(body)
-    _level_tiles(body["by_level"])
-    _diagnosis_tiles(body["counts"])
-    st.caption(
-        "Fixed, being worked on and not fixed yet are set by people on the Investigate page. "
-        "The row about the assistant's reports counts each incident once, by its latest "
-        f"analysis; test runs are left out. Updated {local_time(datetime.now(UTC).isoformat())}."
-    )
+    pages = math.ceil(body["total"] / PAGE_SIZE)
+    if page > pages:  # incidents were removed meanwhile
+        st.session_state[PAGE_KEY] = pages
+        st.rerun()
+    _tiles(body, pages)
+    list_tab, severity_tab = st.tabs(["List of incidents", "Numbers by severity"])
+    with severity_tab:
+        _by_severity(body["by_level"], body["by_severity"])
+    with list_tab:
+        _incident_table(body["incidents"], body["review_threshold"], show_picked)
+        if pages > 1:
+            st.pagination(pages, key=PAGE_KEY)
+            st.caption("Newest first. The choices above search this page only.")
+    st.divider()
+    with st.container(horizontal=True, vertical_alignment="center"):
+        st.subheader("Over time", anchor=False, width="stretch")
+        st.segmented_control(
+            "Show the charts by",
+            list(BUCKETS),
+            default="day",
+            format_func=BUCKETS.get,
+            key=BUCKET_KEY,
+            label_visibility="collapsed",
+        )
     bar_box, backlog_box = st.columns(2)
     with bar_box:
         _resolution_by_level(body["by_level"])
     with backlog_box:
         _backlog_trend(body["trend"], bucket)
     _volume_trend(body["trend"], body["by_level"], bucket)
-    list_tab, severity_tab = st.tabs(["List of incidents", "Numbers by severity"])
-    with severity_tab:
-        _by_severity(body["by_level"], body["by_severity"])
-    with list_tab:
-        _page_choice(body["total"])
-        _incident_table(body["incidents"], body["review_threshold"], open_incident)
 
 
-def _page_choice(total: int) -> None:
-    """Which page of the incident list to show, if there is more than one."""
-    pages = math.ceil(total / PAGE_SIZE)
-    if pages > 1:
-        st.selectbox(
-            f"Page (of {pages}, newest incidents first)", range(1, pages + 1), key=PAGE_KEY
-        )
-        st.caption("The choices below search this page only.")
+def _tiles(body: dict, pages: int) -> None:
+    """What needs attention and what is fixed; pressing a figure shows only those in the list."""
+    critical = body["by_level"].get("critical", {})
+    unassigned = sum(map(SHOWS["unassigned"][1], body["incidents"]))
+    figures = {
+        "open": body["total"] - body["resolutions"]["resolved"],
+        "critical": critical.get("unresolved", 0) + critical.get("in_progress", 0),
+        "review": body["counts"].get("awaiting_review", 0),
+        "unassigned": unassigned,
+        "fixed": body["resolutions"]["resolved"],
+    }
+    shown = st.session_state.get(SHOW_KEY)
+    with st.container(key="tiles"):
+        for box, (key, (label, _)) in zip(st.columns(len(SHOWS)), SHOWS.items(), strict=True):
+            # The API does not count these, so with more pages it is the count of this one.
+            where = " on this page" if key == "unassigned" and pages > 1 else ""
+            box.button(
+                f"**{figures[key]:,}** {label}{where}",
+                key=f"tile-{key}",
+                type="primary" if shown == key else "secondary",
+                on_click=_show,
+                args=(key,),
+                width="stretch",
+            )
+    st.caption(
+        f"Press a number to see only those incidents, and again to see all {body['total']:,}. "
+        f"Updated {clock(datetime.now(UTC).isoformat())}."
+    )
 
 
-def _resolution_tiles(body: dict) -> None:
-    """Total, resolved, in progress and unresolved, side by side."""
-    resolutions = body["resolutions"]
-    total, resolved, in_progress, unresolved = st.columns(4)
-    total.metric("All incidents", body["total"], border=True)
-    for box, key in (
-        (resolved, "resolved"),
-        (in_progress, "in_progress"),
-        (unresolved, "unresolved"),
-    ):
-        box.metric(RESOLUTION_LABELS[key], resolutions[key], help=STATUS_HELP[key], border=True)
-
-
-def _diagnosis_tiles(counts: dict[str, int]) -> None:
-    """How far the assistant's analysis got, one small tile per diagnosis status."""
-    st.caption("The assistant's reports")
-    for box, (key, label) in zip(
-        [*st.columns(3), *st.columns(3)], STATUS_LABELS.items(), strict=True
-    ):
-        box.metric(label, counts.get(key, 0), help=DIAGNOSIS_HELP[key])
-
-
-def _level_tiles(by_level: dict[str, dict[str, int]]) -> None:
-    """One tile per severity level: how many, and how many are still open."""
-    levels = [level for level in by_level if level != "unknown" or sum(by_level[level].values())]
-    for box, level in zip(st.columns(len(levels)), levels, strict=True):
-        counts = by_level[level]
-        still_open = counts["in_progress"] + counts["unresolved"]
-        severity = LEVEL_SEVERITY.get(level)
-        box.metric(
-            f"{LEVEL_LABELS[level]} ({severity})" if severity else LEVEL_LABELS[level],
-            sum(counts.values()),
-            delta=f"{still_open} not fixed",
-            # Red when anything is open, grey when everything at this level is resolved.
-            delta_color="inverse" if still_open else "off",
-            delta_arrow="off",
-            border=True,
-        )
+def _show(key: str) -> None:
+    """Filter the list by this figure, or show all again if it was on already."""
+    st.session_state[SHOW_KEY] = None if st.session_state.get(SHOW_KEY) == key else key
 
 
 def _resolution_by_level(by_level: dict[str, dict[str, int]]) -> None:
@@ -234,7 +238,7 @@ def _backlog_trend(points: list[dict], bucket: str) -> None:
     st.markdown("**New, fixed and still open over time**")
     series = {"reported": "New", "resolved": "Fixed", "open": "Still open"}
     colors = {
-        "reported": "#257de0",
+        "reported": TEAL,
         "resolved": RESOLUTION_COLORS["resolved"],
         "open": RESOLUTION_COLORS["unresolved"],
     }
@@ -333,11 +337,22 @@ def _by_severity(by_level: dict[str, dict[str, int]], by_severity: dict[str, dic
         statuses = by_severity.get(severity, {})
         rows.append(
             {"Severity": severity_name(severity) if severity else LEVEL_LABELS[level]}
+            | {"Total": sum(counts.values())}
             | {RESOLUTION_LABELS[key]: n for key, n in counts.items()}
             | {STATUS_LABELS[key]: n for key, n in statuses.items() if key != "resolved"}
-            | {"Total": sum(counts.values())}
         )
-    st.dataframe(rows, hide_index=True, width="stretch")
+    helps = {RESOLUTION_LABELS[key]: words for key, words in STATUS_HELP.items()}
+    helps |= {STATUS_LABELS[key]: words for key, words in DIAGNOSIS_HELP.items()}
+    st.dataframe(
+        rows,
+        hide_index=True,
+        width="stretch",
+        column_config={name: st.column_config.Column(help=words) for name, words in helps.items()},
+    )
+    st.caption(
+        "The columns up to “Not fixed yet” are what people set on the Investigate page. The others "
+        "are about the assistant's reports, one per incident, by its latest analysis."
+    )
 
 
 def picked_incident(rows: list[dict], selected: list[int]) -> str | None:
@@ -348,9 +363,12 @@ def picked_incident(rows: list[dict], selected: list[int]) -> str | None:
 def _incident_table(
     incidents: list[dict],
     review_threshold: float,
-    open_incident: Callable[[str], None] | None = None,
+    show_picked: Callable[[dict], None] | None = None,
 ) -> None:
-    """These incidents with severity and status; empty filters show all, a row opens it."""
+    """These incidents with severity and status; no figure pressed and empty filters show all.
+
+    `show_picked` draws what can be done with the incident of the ticked row, under the table.
+    """
     level_box, resolution_box, status_box = st.columns(3)
     levels = level_box.multiselect(
         "Severity",
@@ -370,34 +388,37 @@ def _incident_table(
         placeholder="All",
         format_func=STATUS_LABELS.get,
     )
+    shown = st.session_state.get(SHOW_KEY)
     rows = [
         {
             "Incident": item["incident_id"],
+            "Title": item["title"],
             "Severity": severity_name(item["severity"]),
             "Fixed?": RESOLUTION_LABELS[item["resolution"]],
             "Assistant's report": STATUS_LABELS[item["status"]],
             "Assigned to": item.get("assigned_to") or "",
-            "Title": item["title"],
-            "Reported on": local_time(item["reported_at"]),
-            "Fixed on": local_time(item["resolved_at"]),
+            f"Reported ({ZONE_LABEL})": short_time(item["reported_at"]),
+            f"Fixed ({ZONE_LABEL})": short_time(item["resolved_at"]),
             "Cause": category_name(item["root_cause_category"])
             if item["root_cause_category"]
             else "",
-            "Where it started": item["origin_service"] or "",
+            "Where it started": system_name(item["origin_service"] or ""),
             "How sure": confidence_level(item["confidence"], review_threshold)
             if item["confidence"] is not None
             else "",
-            "Last analysed": local_time(item["last_run_at"]),
+            f"Analysed ({ZONE_LABEL})": short_time(item["last_run_at"]),
         }
         for item in incidents
-        if (not levels or item["severity_level"] in levels)
+        if (shown is None or SHOWS[shown][1](item))
+        and (not levels or item["severity_level"] in levels)
         and (not resolutions or item["resolution"] in resolutions)
         and (not statuses or item["status"] in statuses)
     ]
     if not rows:
         st.caption("No incidents match what you picked above.")
         return
-    st.caption("Tick the box at the start of a row to open that incident.")
+    st.caption("Tick the box at the start of a row to assign or open that incident.")
+    # No key: when the rows change the tick is cleared, so it never moves to another incident.
     table = st.dataframe(
         rows,
         hide_index=True,
@@ -406,5 +427,5 @@ def _incident_table(
         selection_mode="single-row",
     )
     picked = picked_incident(rows, table.selection.rows)
-    if picked and open_incident:
-        open_incident(picked)
+    if picked and show_picked:
+        show_picked(next(item for item in incidents if item["incident_id"] == picked))

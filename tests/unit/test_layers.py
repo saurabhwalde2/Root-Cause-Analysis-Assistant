@@ -32,9 +32,11 @@ LAYER_BY_PREFIX: list[tuple[str, int]] = [
     ("rca.security", 4),
     ("rca.db", 5),
     ("rca.llm.gemini_client", 5),
+    ("rca.llm.groq_client", 5),
     ("rca.llm.cache", 5),
     ("rca.llm.rate_limiter", 5),
     ("rca.rag.embedder", 5),
+    ("rca.web", 5),
     ("rca.config", 5),
     ("rca.log_format", 5),
 ]

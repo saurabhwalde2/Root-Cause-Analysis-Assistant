@@ -6,10 +6,14 @@ error codes get a fixed boost, because embeddings blur exact codes such as PAY-4
 issues get a small extra bonus so that, among documents sharing a code, the curated answer
 ranks above historical postmortems.
 
-The boost outweighs any text rank, so when code matches fill every slot, the last one goes to
-the best document that matches on text alone: a cause described in words (a certificate that
+The boost outweighs any text rank, so when code matches fill every slot, one goes to the best
+document that matches on text alone: a cause described in words (a certificate that
 expired, a firewall setting) would otherwise never be seen next to the documents for its
 symptoms' codes.
+
+Withdrawn documents are left out. Without learned documents (evaluation) they are not: only
+learned ones are ever withdrawn as wrong, and a curated one is hidden because a learned one
+replaced it.
 """
 
 import re
@@ -23,12 +27,14 @@ from rca.schemas.knowledge import KbHit
 _SQL = """
 WITH v AS (
   SELECT chunk_id, row_number() OVER (ORDER BY embedding <=> %(qvec)s::vector) AS r
-  FROM kb.chunks WHERE %(learned)s OR chunk_id NOT LIKE 'LRN-%%'
+  FROM kb.chunks WHERE (%(learned)s OR chunk_id NOT LIKE 'LRN-%%')
+    AND (NOT %(learned)s OR doc_id NOT IN (SELECT doc_id FROM app.kb_withdrawals))
   ORDER BY embedding <=> %(qvec)s::vector LIMIT %(cand)s),
 f AS (
   SELECT chunk_id, row_number() OVER (ORDER BY ts_rank_cd(tsv, q) DESC) AS r
   FROM kb.chunks, websearch_to_tsquery('english', %(qtext)s) AS q
   WHERE tsv @@ q AND (%(learned)s OR chunk_id NOT LIKE 'LRN-%%')
+    AND (NOT %(learned)s OR doc_id NOT IN (SELECT doc_id FROM app.kb_withdrawals))
   ORDER BY ts_rank_cd(tsv, q) DESC LIMIT %(cand)s)
 SELECT c.chunk_id, c.doc_id, d.doc_type, d.title, d.category, c.content,
        1 - (c.embedding <=> %(qvec)s::vector) AS cosine,
@@ -81,7 +87,8 @@ def hybrid_search(
 ) -> list[KbHit]:
     """Return up to `top_k` fused hits, at most `max_per_doc` chunks per document.
 
-    If every hit matches a code, the last is swapped for the best text-only hit, if any.
+    If every hit matches a code, the best text-only hit, if any, takes the place of the last
+    chunk whose document is listed already, or else of the last hit.
     """
     query_vector = to_vector_literal(embedder.embed_query(query))
     with conn.transaction():
@@ -112,7 +119,10 @@ def hybrid_search(
     if len(hits) == params.top_k and all(hit.code_match for hit in hits):
         text_only = next((row for row in rows if not row[8]), None)
         if text_only is not None:
-            hits[-1] = _hit(text_only)
+            doc_ids = [hit.doc_id for hit in hits]
+            repeats = [i for i, doc_id in enumerate(doc_ids) if doc_id in doc_ids[:i]]
+            hits.pop(repeats[-1] if repeats else -1)
+            hits.append(_hit(text_only))
     return hits
 
 

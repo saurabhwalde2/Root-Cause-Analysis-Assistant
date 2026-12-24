@@ -1,12 +1,12 @@
 # Evaluation
 
-Status: final (Day 4), updated 2026-11-30. The test split ran once, at commit `18de195`, with the configuration frozen after dev tuning. Later changes (the Resolution fix, the review triggers, the plain-English log wording) were checked on dev only and are reported below the test results.
+Status: updated 2026-12-24. The reported result is the test split run at commit `18de195`, with the configuration frozen after dev tuning. A second test run with the model followed on 2026-12-01 and confirms the fixes made after the first. Results since 2026-12-17 are mostly on the internal IT dataset; the newest come first under [Results](#results).
 
 ## Dataset and split
 
 The demo database now holds the 15-day internal IT dataset (62 incidents, all in split `it`; incident numbers in the older IT results below belong to the 52-incident set; see [docs/IT_DATASET.md](docs/IT_DATASET.md) and the IT results below). The rest of this section and the earlier results are for the shop dataset, which can be seeded again with `DOMAIN=shop`.
 
-40 synthetic incidents: 10 known, 8 noisy, 10 cascading, 6 ambiguous, 6 unknown. They're split once, with a fixed seed and stratified by difficulty, into **dev (15)** for tuning and **test (25)** for the reported numbers. The split is stored in `eval.ground_truth.split`. The test split runs **once**, after the configuration is frozen, and the commit hash goes in the report.
+40 synthetic incidents: 10 known, 8 noisy, 10 cascading, 6 ambiguous, 6 unknown. They're split once, with a fixed seed and stratified by difficulty, into **dev (15)** for tuning and **test (25)** for the reported numbers. The split is stored in `eval.ground_truth.split`. The test split is meant to run **once**, after the configuration is frozen, with the commit hash in the report; the harness refuses another run without `--allow-rerun`.
 
 ## Metrics
 
@@ -28,14 +28,36 @@ The demo database now holds the 15-day internal IT dataset (62 incidents, all in
 | Latency | p50 / p95, cache off, excluding rate-limit waiting | perf run | ≤ 25 s / ≤ 60 s |
 | LLM calls per run | logical calls, including cache hits | all | mean ≤ 4, max ≤ 5 |
 | Tokens per run | input + output + thinking | all | ≤ 18 k (25 k for runs before 2026-12-19) |
-| Judged solution score | LLM-as-judge rubric 1–5 on 10 cases, 5 spot-checked by hand | sample | ≥ 3.5 |
+| Judged solution score | LLM-as-judge rubric 1 to 5 on 10 cases, 5 spot-checked by hand | sample | ≥ 3.5 |
 | Calibration | observed accuracy per confidence bucket | all | reported, no target |
+| Repeat agreement | incidents whose repeats all give the same category, origin, review decision, and the right category; confidence spread | incidents run more than once (`--repeat`) | reported, no target yet |
+| Cost per run | tokens × paid list price of the model that answered (prices in `eval/metrics.py`, read 2026-12-24); the free tier costs nothing | runs whose models have a listed price | reported, no target |
+| Planted errors caught | planted error flagged by the verifier ÷ checks that ran | stored reports the model wrote (`rca.eval.planted`) | reported, no target yet |
 
 ## Reading the numbers
 
 - With 25 test incidents, one case moves a rate by 4 points, and a group like "unknown" holds about 4 cases. Every rate is reported as a count ("19/25") with a 95 % interval.
 - Synthetic data is cleaner than production logs, so these results are an upper bound.
 - The **no-LLM baseline** (`rca-eval --no-llm`: correlation plus the best KB match, the same code as the fallback report) is reported next to the full system, per difficulty. The gap is the LLM's measured contribution. It should show mostly on cascading, noisy, ambiguous and unknown cases.
+- The unsupported-claim rate is the app's own fact check judging itself. The planted-error test says how far to trust it.
+- Repeats of one incident are not independent cases. A report with repeats counts only the first run of each incident everywhere except under "Repeat runs".
+
+## Repeat runs and planted errors
+
+`--repeat N` runs each incident N times with the answer cache off, and stores repeat 2 onwards under its own ID (`it-<time>-r2-llm`). `--incidents` picks the incidents. The held-out test split can't be repeated.
+
+`rca.eval.planted` takes stored reports the model wrote, damages a copy of each in one known way and gives it to the verifier the app uses:
+
+| Planted | Checked by |
+|---|---|
+| a citation that was never shown; a category no retrieved document carries | code |
+| an invented event; a service the evidence never mentions; a first error three hours early | model |
+| a destructive fix step, once without a source and once citing a document that doesn't say it | model |
+| controls: the report unchanged, and the report repeating its ticket title | model |
+
+- The cited destructive step is always missed for now: the verifier drops flags on steps that cite a shown document (audit finding 6). A unit test records this.
+- The planted errors are blunt and always the same, so the catch rate is an upper bound.
+- Each report costs seven model calls, and a full set of repeats costs about four calls per run. The daily stop counts requests in one database, so add up by hand what other databases sent the same day.
 
 ## Reproduce
 
@@ -45,11 +67,119 @@ uv run rca-eval --split dev                # tuning (before 13:30 IST)
 uv run rca-eval --split test               # once, after freezing (after 13:30 IST)
 uv run rca-eval --split test --no-llm      # baseline
 uv run python -m rca.eval.retrieval_check --split dev   # search + baseline, no model calls
+uv run rca-eval --split it --repeat 3 --incidents INC-2788,INC-2115    # same answer each time?
+uv run python -m rca.eval.planted --eval-run <id> --limit 5            # errors the fact check notices
+uv run python -m rca.eval.planted --eval-run <id> --no-llm             # its code checks only
 ```
 
 Reports go to `reports/`, which git ignores. The runs behind them stay in the database only until the next re-seed.
 
+## Regression check
+
+Run this after every prompt, model or search change. `rca-eval` measures the system on a whole split; this asks one question about 29 fixed cases: did anything get worse than the accepted baseline?
+
+```
+uv run python -m rca.eval.regression                    # offline: no model or key, about 15 s
+uv run python -m rca.eval.regression --mode live        # with the model, about 90 requests
+uv run python -m rca.eval.regression --mode live --judge 5     # five extra requests, two more scores
+uv run python -m rca.eval.regression --baseline reports/<earlier run>.json
+uv run python -m rca.eval.regression --accept           # make this run the new baseline
+```
+
+To try another model, set `$env:LLM_MODEL_DEFAULT` for the one run. The exit code is 0 for passed, 1 for failed and 2 for incomplete, which covers a run of chosen `--cases` and one stopped by the daily quota.
+
+| File | Holds |
+|---|---|
+| `src/rca/eval/regression_cases.toml` | the cases: input, expected answer, why the case is there, which features it covers |
+| `config/regression.toml` | the limits per mode: fixed ones, and how much worse than the baseline a metric may get |
+| `config/regression_baseline_<mode>.json` | the accepted run |
+| `reports/regression_<time>_<mode>.md`, `.json` | what changed since the baseline (prompt versions and hashes, models, settings, data), every metric and every case |
+
+| Cases | Number | What they cover |
+|---|---|---|
+| Incidents from the IT data | 16 | plain, noisy, cascading, look-alike, two faults at once, undocumented cause |
+| Tickets written for this | 3 | no logs at all; a pasted log only, SEV1; orders to the model and private data in the ticket and the log |
+| Failing providers | 6 | timeout, 429, a short outage, a cut-off answer, all of Gemini down, every provider down |
+| Planted errors | 4 | false citation and ungrounded cause (code); invented event and unsafe step (live only) |
+
+| Asked about | Measured by |
+|---|---|
+| Accuracy | `accuracy`, `origin_accuracy` |
+| Relevance | `recall_at_5`, `mrr`: whether the right documents were found, and how high |
+| Faithfulness | `faithfulness`: valid citations x sentences the fact check did not flag; `judge_groundedness` with `--judge` |
+| Hallucinations | `hallucination_rate`, and `planted_caught` for how well the fact check notices them |
+| Completeness | `completeness` (the report's parts), `fix_coverage` (the expected fix actions) |
+| Latency | `latency_p50_s`, `latency_p95_s`, without rate-limit waiting |
+| Provider fallback | `fallback_reliability`: the app's own gateway over scripted providers, on a clock that skips the waiting |
+
+- **Offline says nothing about a prompt or a model.** It checks search, correlation, the evidence-only report, provider switching, masking and the code part of the fact check. The three look-alike cases fail there by design.
+- `faithfulness` and `hallucination_rate` depend on the app's own fact check, which has blind spots and false alarms ("Repeat runs and planted errors").
+- 19 analyses are few: one case moves `accuracy` by 0.05. The live limits allow for one case and were set from earlier evaluations, not from a run of these cases. The first live run met them all.
+- It uses its own database, `rca_regression`, on the configured server, built on first use (30 s) and again when the generated data changes. No other database is changed. Requests sent today from the configured database count towards the daily stop; those from other test databases do not. It runs on the host, not in the API image.
+- Changing a case makes the old baseline incomparable. The report says so, and only the fixed limits apply until a new baseline is accepted.
+- Learned fixes are left out, as in `rca-eval`.
+
+Offline baseline, 2026-12-24: accuracy 16/19, origin 18/19, recall@5 0.85, MRR 0.90, fix coverage 0.84, fallback 6/6, no hallucination, no leak.
+
+First live run, 2026-12-24 (`regression_20261224T131804Z_live`, solution prompt v5): passed, and saved as the live baseline.
+
+| | Live | Offline |
+|---|---|---|
+| Right cause / origin | 18/19, 19/19 | 16/19, 18/19 |
+| Recall@5 / MRR | 0.85 / 0.90 | 0.85 / 0.90 |
+| Fix coverage / completeness | 0.97 / 1.00 | 0.84 / 1.00 |
+| Hallucinations / leaks | 0 / 0 | 0 / 0 |
+| Planted errors caught | 4/4 | 2/2 |
+| Fallback cases | 6/6 | 6/6 |
+| Latency p50 / p95 | 11.6 / 20.6 s | 0.4 / 0.5 s |
+
+- The miss is `noisy-mail-queue`, UNKNOWN instead of MQ_CONSUMER_LAG with both fix actions right: the incident missed in earlier evaluations too.
+- All three look-alikes were right. 90 requests, 12 of them server errors from Gemini that were retried; the fallback model was never needed, so real switching was not seen.
+- One run does not show how much the scores vary. The limits stay as they were.
+
 ## Results
+
+### 2026-12-24: all 52 IT incidents, solution prompt v5
+
+`it-20261224T083908Z-llm` and `it-20261224T090052Z-nollm`, in a throwaway database with the cache off, uncommitted code on top of `915edb3`. 248 requests for 221 answers, because Gemini returned 27 errors that were retried; one run used the fallback model. This covers the nine incidents missing on 2026-12-23; all nine were right.
+
+| All 52 incidents | Full system | No-LLM baseline | Full system, 2026-12-19 |
+|---|---|---|---|
+| Top-1 (known + noisy + cascading) | 35/36 | 30/36 | 36/36 |
+| Top-1 incl. ambiguous | 43/44 | 37/44 | 43/44 |
+| Origin, all | 52/52 | 49/52 | 51/52 |
+| Unknowns left as UNKNOWN | 8/8 | 8/8 | 8/8 |
+| Fix-action coverage | 0.95 | 0.84 | 0.94 |
+| Recall@5 / MRR | 0.85 / 0.90 | 0.85 / 0.90 | 0.85 / 0.89 |
+| Citation validity | 1.00 | 1.00 | 1.00 |
+| LLM calls per run, mean / max | 4.2 / 5 | 0 | 4.1 (mean) |
+| Latency p50 / p95, excl. rate-limit wait | 19.2 / 32.4 s | 0.4 / 1.1 s | 8.5 / 14.3 s |
+
+- The one miss is INC-2788 again: right origin, summary and fix steps, but UNKNOWN instead of MQ_CONSUMER_LAG. The model first said CREDENTIAL_ATTACK, the check refused it, and the second answer was UNKNOWN at 0.95. The page shows that as **High** confidence next to "Cause not found". It went to review.
+- 31 of 52 reports went to review. No wrong answer finished without one.
+- In 8 of 52 reports a check under "How to confirm it's fixed" contains a raw reference such as `[kb:KI-106#c3]`. Removed in code since the same day, and an UNKNOWN answer is now capped at 0.5; this run is from before both.
+- Latency includes the retries of Gemini's errors, so do not compare it with 2026-12-19.
+
+**Shop data, no-LLM baseline** (`dev-20261224T090052Z-nollm`, `test-20261224T090149Z-nollm`). The held-out split was not run with the model: that needs a clean commit.
+
+| | Dev | Dev, 2026-12-01 | Test | Test, 2026-12-01 |
+|---|---|---|---|---|
+| Right cause | 13/13 | 13/13 | 21/21 | 21/21 |
+| Origin | 15/15 | 15/15 | 25/25 | 25/25 |
+| Fix-action coverage | 0.96 | 0.96 | 0.88 | 0.88 |
+| Recall@5 | 0.86 | 0.92 | **0.72** (target 0.80) | 0.90 |
+| MRR | 1.00 | 1.00 | 1.00 | 1.00 |
+
+- Recall fell with the retrieval change of 2026-12-17, which was not measured on the shop data then: the slot kept for a text-only match always pushed out the last result, often the only chunk of a relevant document. The longer query of the same day made no difference. Causes and origins did not suffer.
+- Fixed the same day: the slot now takes the place of a second chunk of a document that is listed already. The change was chosen on dev and IT, then the test split was run once (`dev-20261224T092703Z-nollm`, `test-20261224T092728Z-nollm`, `it-20261224T092703Z-nollm`):
+
+| Recall@5, no-LLM | Before | After |
+|---|---|---|
+| Dev | 0.86 | 0.90 |
+| Test | 0.72 | 0.88 |
+| IT | 0.85 | 0.89 |
+
+- On IT five incidents improved and none got worse. MRR, causes, origins and fix coverage are the same as before on all three. The model has not been run with this change.
 
 ### 2026-12-23: after the audit fixes AI-01 to AI-04 (43 of 52 incidents)
 
@@ -70,7 +200,7 @@ Reports go to `reports/`, which git ignores. The runs behind them stay in the da
 | Latency p50, excl. rate-limit wait | 16.4 s | 8.5 s |
 
 - The no-LLM baseline on all 52 is unchanged: 37/44 (`it-20261223T094903Z-nollm`).
-- Still to run: INC-2897, INC-2737, INC-2270, INC-2996, INC-2513, INC-2781, INC-2183, INC-2520, INC-2935.
+- INC-2897, INC-2737, INC-2270, INC-2996, INC-2513, INC-2781, INC-2183, INC-2520 and INC-2935 were run on 2026-12-24.
 - One incident got worse and one better. INC-2788 (mail queue filled by a phishing campaign) was right before. It now has the right summary, evidence and fix steps but the category CREDENTIAL_ATTACK, which the grounding check turned into UNKNOWN and sent to review. A repeat the same day also gave UNKNOWN. The prompts and the knowledge base (KI-121 to KI-128) both changed since 2026-12-19, so the cause is not known. INC-2004, the one miss of 2026-12-19, is now right.
 - Four more reviews. INC-2643 and INC-2349 had a claim flagged; their second check was skipped because the five calls were used, so a person decides. INC-2433 was answered by the fallback model at 0.60. INC-2788 is described above. All but INC-2788 had the right cause.
 - The fact check flagged a claim in 6 of 43 runs. At least one was a false alarm: INC-2643's claim repeats the ticket, and the fact check is not shown the ticket. Whether AI-03 caused these is not known, because the check's own verdict is not stored.
@@ -121,7 +251,6 @@ The one miss is INC-2004 (ambiguous, two faults at once): TLS_CERT_EXPIRED at 0.
 - The miss: INC-2395, a DNS record removed by a config change, was answered DNS_FAILURE at 0.98 instead of BAD_CONFIG_DEPLOY, with both fix steps right. The two categories overlap here, but the confidence is too high.
 - These cases are easy. Each has its own error code, and the no-LLM baseline also gets all 8 right with the documents. They show coverage and say little about harder reasoning.
 - Older cases: the baseline on all 62 incidents (`it-20261219T122521Z-nollm`) is 45/52, still 7 misses, so no sign that the new documents mislead it. Adding incidents reshuffles the dataset, so this is not the same 52 incidents. The full system has not been run on all 62.
-
 
 ### Internal IT dataset, harder version (2026-12-17)
 
@@ -200,7 +329,7 @@ Run through the Docker API with `gemini-3.5-flash-lite`, one incident per diffic
 | INC-2736 | unknown | UNKNOWN | UNKNOWN | inventory-service | 0.50 | awaiting_review (confidence, unknown) | 25.0 s (12.3 s) | 5 |
 
 - 5/5 categories right, no fallback model, no deterministic report, no step errors. The unknown case used the query expansion and stayed within 5 calls.
-- About 12 s of each later run is the token bucket pacing back-to-back runs at 12 requests a minute (80 % of 15 RPM). Model time was 6–12 s per run.
+- About 12 s of each later run is the token bucket pacing back-to-back runs at 12 requests a minute (80 % of 15 RPM). Model time was 6 to 12 s per run.
 - The ambiguous case came back at 0.95. Ambiguous cases should usually carry alternatives and lower confidence; watch calibration on the test split.
 - Dev incidents, used during development: a smoke check, not an evaluation result.
 
@@ -210,20 +339,20 @@ Run through the Docker API with `gemini-3.5-flash-lite`, one incident per diffic
 
 | Metric | Over | Full system | No-LLM baseline | Target |
 |---|---|---|---|---|
-| Top-1 (strict) | known + noisy + cascading | **17/17** (95 % CI 82–100 %) | 17/17 | ≥ 70 % |
-| Top-3 | all but unknown | **21/21** (85–100 %) | 21/21 | ≥ 85 % |
+| Top-1 (strict) | known + noisy + cascading | **17/17** (95 % CI 82 to 100 %) | 17/17 | ≥ 70 % |
+| Top-3 | all but unknown | **21/21** (85 to 100 %) | 21/21 | ≥ 85 % |
 | Origin accuracy | cascading / all | **6/6** / **25/25** | 6/6 / 25/25 | ≥ 80 % |
-| Abstention | unknown | **4/4** (51–100 %) | 4/4 | ≥ 60 % |
-| False abstention | known + noisy + cascading | **0/17** (0–18 %) | 0/17 | ≤ 15 % |
+| Abstention | unknown | **4/4** (51 to 100 %) | 4/4 | ≥ 60 % |
+| False abstention | known + noisy + cascading | **0/17** (0 to 18 %) | 0/17 | ≤ 15 % |
 | Review on unknowns | unknown | **4/4** | 4/4 | 100 % |
-| Reports sent to review | all | 8/25 | 25/25 | — |
+| Reports sent to review | all | 8/25 | 25/25 | n/a |
 | Fix-action coverage, automatic (keyword) | all but unknown | 0.57 | 0.83 | ≥ 0.70 |
-| Fix-action coverage, hand-checked | all but unknown | **0.74** (11 of 42 actions missing) | — | ≥ 0.70 |
+| Fix-action coverage, hand-checked | all but unknown | **0.74** (11 of 42 actions missing) | n/a | ≥ 0.70 |
 | Recall@5 / MRR | cases with relevant docs | 0.89 / 1.00 | 0.89 / 1.00 | ≥ 0.80 / ≥ 0.60 |
 | Citation validity (model output) | all | **1.00** | 1.00 | 1.00 |
 | Evidence presence | named categories | 21/21 | 21/21 | 100 % |
 | Run success | all | 25/25 | 25/25 | ≥ 95 % |
-| Schema valid first try / after repair | 98 requests | 98/98 / 98/98 | — | ≥ 90 % / 100 % |
+| Schema valid first try / after repair | 98 requests | 98/98 / 98/98 | n/a | ≥ 90 % / 100 % |
 | Latency p50 / p95, excl. rate-limit wait | all | 6.7 s / 36.5 s | 0.5 s / 0.6 s | ≤ 25 s / ≤ 60 s |
 | LLM calls per run, mean / max | all | 3.9 / 5 | 0 | ≤ 4 / ≤ 5 |
 | Tokens per run, mean / max | all | 6 499 / 8 176 | 0 | ≤ 25 000 |
@@ -256,7 +385,7 @@ Fix coverage is now scored on each step's action, where and how (`eval/scoring.p
 | Origin accuracy | all | **25/25** | 25/25 | 25/25 / 25/25 |
 | Abstention / review on unknowns | unknown | **4/4** / **4/4** | 4/4 / 4/4 | 4/4 / 4/4 |
 | Fix-action coverage, action only (Day 4 rule) | all but unknown | **0.88** | 0.83 | 0.57 / 0.83 |
-| Fix-action coverage, action + where + how | all but unknown | **0.93** | 0.88 | — |
+| Fix-action coverage, action + where + how | all but unknown | **0.93** | 0.88 | n/a |
 | Reports sent to review | all | 10/25 | 25/25 | 8/25 / 25/25 |
 | Ambiguous incidents sent to review | ambiguous | 2/4 | 4/4 | 0/4 / 4/4 |
 | Recall@5 / MRR | cases with relevant docs | 0.90 / 1.00 | 0.90 / 1.00 | 0.89 / 1.00 |
@@ -275,7 +404,7 @@ Fix coverage is now scored on each step's action, where and how (`eval/scoring.p
 The bullets below describe the Day 4 run. The second test run (above) updates two of them: fix coverage now meets the target, and the full system does better than the baseline on fix coverage (0.88 against 0.83 under the same rule). Top-1 still ties at 17/17.
 
 - Every metric target is met except automatic fix coverage (0.57; a hand check puts it at 0.74).
-- One success criterion is not met: the full system does not beat the no-LLM baseline. REQUIREMENTS.md (spec §8.2) asks for it to be better on top-1 and on fix coverage. Top-1 ties at 17/17, and automatic fix coverage is lower (0.57 against the baseline's 0.83). What is being done: the fix-coverage gap had one cause (the model never saw the Resolution section the baseline copies), fixed after this run and checked on dev (see the error analysis). It has not been re-measured on test: that needs a second test run, which hasn't been done. Top-1 cannot rise above 17/17 here, so showing a gain over the baseline on it needs incidents where exact error codes and the knowledge base are not enough: real logs, in the pilot.
+- One success criterion is not met: the full system does not beat the no-LLM baseline. REQUIREMENTS.md (spec §8.2) asks for it to be better on top-1 and on fix coverage. Top-1 ties at 17/17, and automatic fix coverage is lower (0.57 against the baseline's 0.83). What is being done: the fix-coverage gap had one cause (the model never saw the Resolution section the baseline copies), fixed after this run and checked on dev (see the error analysis). The second test run, above, confirmed it. Top-1 cannot rise above 17/17 here, so showing a gain over the baseline on it needs incidents where exact error codes and the knowledge base are not enough: real logs, in the pilot.
 - On this data the model does not improve the category or the origin. The deterministic baseline also scores 17/17 and 25/25: exact error codes, trace-based correlation and the knowledge base do that work. What the model adds is calibration and explanation: it sent 8 of 25 reports to review where the baseline (confidence capped at 0.4) sends all 25, and its reports carry reasoning and alternatives. Synthetic logs are cleaner than real ones, so this split between baseline and model will look different on real incidents.
 - Where the model was worse: fix steps. The baseline copies the matched document's Resolution section; the model never saw that section (see the error analysis) and wrote fixes from fragments and general knowledge.
 - Calibration is too confident on ambiguous cases: 0.95 on all four, none reviewed (see the error analysis). Every answer in the run was right, so the calibration table below cannot show over-confidence directly; it shows that confidence sits at two levels, 0.50 for abstentions and 0.95 for named causes.
@@ -284,10 +413,10 @@ Calibration, test split (final confidence after the caps; recomputed on 2026-11-
 
 | Confidence | n | Right (top-1) | Mean confidence | Sent to review |
 |---|---|---|---|---|
-| 0.0–0.4 | 0 | – | – | – |
-| 0.4–0.6 | 4 | 4/4 | 0.50 | 4/4 |
-| 0.6–0.9 | 0 | – | – | – |
-| 0.9–1.0 | 21 | 21/21 | 0.95 | 4/21 |
+| 0.0 to 0.4 | 0 | n/a | n/a | n/a |
+| 0.4 to 0.6 | 4 | 4/4 | 0.50 | 4/4 |
+| 0.6 to 0.9 | 0 | n/a | n/a | n/a |
+| 0.9 to 1.0 | 21 | 21/21 | 0.95 | 4/21 |
 
 The verifier's LLM check ran on 22 reports and flagged no unsupported claims (rate 0.00, target ≤ 0.2). Schema validity was 98/98 logical requests on the first try, with no repairs, from 100 physical requests (two server errors were retried). Reports written after 2026-11-29 include both tables; the earlier report counted schema validity per row, which only differs when a repair happens.
 
@@ -327,7 +456,7 @@ Checked without the model (no quota spent):
 
 - The first draft of the wording lost one relevant document in two places: `Container was killed because it ran out of memory` pushed PM-2025-008 out of INC-2842's top 5, and dropping the word "pool" from the PAY-4012 line lost the pool runbook RB-DB-02. Both lines were reworded, and every scenario's origin message was then searched with the old and the new wording under each ticket title: no title finds fewer relevant documents than before.
 - Unknown incidents now sit further below τ = 0.80 (top cosine 0.722, was 0.742), so the gap between known and unknown cases widened.
-- The frozen test run (`18de195`) and the live dev runs above used the old wording. Their numbers stand as recorded; a live run on the new wording needs model quota and has not been done.
+- The frozen test run (`18de195`) and the live dev runs above used the old wording. Their numbers stand as recorded; the first run with the model on the new wording was on 2026-11-30, on 5 dev incidents, and the second test run (2026-12-01) used it too.
 
 ### Detailed fix steps in the knowledge base (2026-11-30)
 
@@ -336,8 +465,8 @@ The 14 known issues and 12 runbooks now write their Resolution as numbered steps
 | Check | Before | After |
 |---|---|---|
 | Retrieval check, dev: Recall@5 / MRR / origin / baseline category | 0.94 / 1.00 / 15/15 / 15/15 | 0.92 / 1.00 / 15/15 / 15/15 |
-| No-LLM pass over all 40: category, origin, status | — | unchanged on every incident |
-| No-LLM baseline, dev: fix coverage, category, origin, confidence | — | unchanged on every incident |
+| No-LLM pass over all 40: category, origin, status | n/a | unchanged on every incident |
+| No-LLM baseline, dev: fix coverage, category, origin, confidence | n/a | unchanged on every incident |
 | Recall@5 through the graph, dev / test | 0.936 / 0.889 | 0.897 / 0.881 |
 
 Recall moves only at the fifth place, among postmortems that share an error code with longer Resolution chunks: three incidents gained a relevant document (INC-2235, INC-2323, INC-2864) and four lost one (INC-2217, INC-2599, INC-2795, INC-2842). MRR stays 1.00 and recall stays above the 0.80 target.
@@ -385,4 +514,4 @@ The automatic number went down while real coverage went up: the model now copies
 
 **Alternatives that restate the answer.** INC-2787 and INC-2763 listed their own category and origin again as an "alternative". The mapping now drops an alternative that repeats the answer's category and origin (commit after `1f06a49`; a unit test covers it). This changes no metric: top-3 already counts the answer itself.
 
-**Not yet shown on test.** Confirming the fix on the test split needs a second test run (`rca-eval --split test --allow-rerun`, about 100 requests). It would be reported as a second run, next to this one, not in its place.
+**Confirmed on test.** The second test run (2026-12-01, above) shows the fix on the held-out split. It is reported next to the first run and does not replace it.

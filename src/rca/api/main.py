@@ -8,6 +8,7 @@ search is fast) and fails any run left "running" by a previous process.
 
 import logging
 import math
+import re
 import threading
 import time
 from collections import deque
@@ -32,6 +33,9 @@ from rca.services.rca_service import Busy, Conflict, InvalidInput, NotFound, RCA
 
 log = logging.getLogger("rca.api")
 MAX_BODY_BYTES = 64 * 1024
+# A log file may have 2 MB; quotes and line breaks take twice the room inside the request.
+MAX_LOGS_BODY_BYTES = 4 * 1024 * 1024 + MAX_BODY_BYTES
+LOGS_PATH = re.compile(r"/incidents/[^/]+/logs")
 DRAIN_LIMIT_BYTES = 1024 * 1024  # bigger bodies are refused without being read
 # The API is bound to 127.0.0.1. A web page can still point its own domain there (DNS rebinding),
 # so requests must also name the API by one of these hosts.
@@ -40,7 +44,6 @@ ALLOWED_HOSTS = ["127.0.0.1", "localhost", "api"]
 RATE_WINDOW_S = 60.0
 SIGN_INS_PER_MIN = 10  # for one username, so a password cannot be guessed by trying many
 ALL_SIGN_INS_PER_MIN = 60  # for everyone together: each one costs about a second of work
-BUSY_RETRY_AFTER_S = 30  # a run takes well under the 180 s deadline, so a slot frees soon
 
 
 class PostRateLimiter:
@@ -100,7 +103,7 @@ def _default_service() -> tuple[RCAService, Callable[[], None]]:
     warm_up = getattr(deps.embedder, "warm_up", None)  # test embedders have none
     if warm_up:
         warm_up()
-    service.sweep_orphans()
+    service.recover_runs()
 
     def close() -> None:
         """Stop the run workers, close every pool, then let another process start."""
@@ -142,20 +145,21 @@ def create_app(
     async def limit_body(
         request: Request, call_next: Callable[[Request], Awaitable[Response]]
     ) -> Response:
-        """Answer 413 to bodies over 64 KB, declared or chunked."""
+        """Answer 413 to bodies over 64 KB (4 MB for logs), declared or chunked."""
+        is_logs = LOGS_PATH.fullmatch(request.url.path) is not None
+        limit = MAX_LOGS_BODY_BYTES if is_logs else MAX_BODY_BYTES
+        too_large = {"error": f"request body larger than {'4 MB' if is_logs else '64 KB'}"}
         declared = request.headers.get("content-length")
-        if declared and declared.isdigit() and int(declared) > MAX_BODY_BYTES:
+        if declared and declared.isdigit() and int(declared) > limit:
             if int(declared) <= DRAIN_LIMIT_BYTES:
                 await request.body()  # read it, or the socket is reset before the 413 arrives
-            return JSONResponse({"error": "request body larger than 64 KB"}, status_code=413)
+            return JSONResponse(too_large, status_code=413)
         if request.method in ("POST", "PUT", "PATCH"):
             body = bytearray()
             async for chunk in request.stream():  # a chunked body does not state its size
                 body += chunk
-                if len(body) > MAX_BODY_BYTES:
-                    return JSONResponse(
-                        {"error": "request body larger than 64 KB"}, status_code=413
-                    )
+                if len(body) > limit:
+                    return JSONResponse(too_large, status_code=413)
             request._body = bytes(body)  # where Starlette looks for a body that was already read
         return await call_next(request)
 
@@ -198,9 +202,9 @@ def create_app(
 
     @app.exception_handler(Busy)
     async def busy(_: Request, exc: Busy) -> JSONResponse:
-        """429 when the run queue is full; the client may retry shortly."""
+        """429 when the run queue is full or a person is past their daily limit."""
         log.warning("analysis refused: %s", exc)
-        headers = {"Retry-After": str(BUSY_RETRY_AFTER_S)}
+        headers = {"Retry-After": str(exc.retry_after_s)}
         return JSONResponse({"error": str(exc)}, status_code=429, headers=headers)
 
     @app.exception_handler(InvalidInput)

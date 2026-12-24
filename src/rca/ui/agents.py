@@ -9,6 +9,8 @@ from collections.abc import Callable
 
 import streamlit as st
 
+from rca.schemas.findings import LogFindings
+from rca.ui.style import bullets
 from rca.ui.text import (
     PATTERN_NAMES,
     ZONE_LABEL,
@@ -17,6 +19,7 @@ from rca.ui.text import (
     label_safe,
     plural,
     reference,
+    sentence_start,
 )
 
 AGENT_NAMES = {
@@ -29,6 +32,7 @@ AGENT_NAMES = {
     "expand_search": "Searched again, more widely",
     "solution": "Wrote the report",
     "verifier": "Checked the report against the evidence",
+    "web_search": "Searched the web",
     "human_review": "A person checked it",
     "finalize": "Finished",
 }
@@ -37,17 +41,19 @@ STATUS_NOTES = {
     "skipped": "Not needed this time.",
     "error": "This step hit an error; the rest carried on.",
 }
+CUT_OFF = "interrupted by restart"  # the API's error for a step whose process died
 
 
 def render(run: dict) -> None:
-    """Every agent step of the run as a panel, in order."""
+    """Every agent step of the run on one timeline, in order; each opens to its details."""
     references = run.get("references", {})
-    for number, step in enumerate(run["steps"], start=1):
-        name = AGENT_NAMES.get(step["agent"], step["agent"])
-        finding, body = _describe(step, references)
-        with st.expander(f"{number}. {name}: {label_safe(finding)}"):
-            body()
-            _cost(step)
+    with st.container(key="timeline", gap="xxsmall"):
+        for step in run["steps"]:
+            name = AGENT_NAMES.get(step["agent"], step["agent"])
+            finding, body = _describe(step, references)
+            with st.expander(f"**{label_safe(name)}**: {label_safe(finding)}"):
+                body()
+                _cost(step)
 
 
 def _describe(step: dict, references: dict) -> tuple[str, Callable[[], None]]:
@@ -57,13 +63,17 @@ def _describe(step: dict, references: dict) -> tuple[str, Callable[[], None]]:
         if key in output:
             return describer(output[key], references)
     if step["agent"] == "intake_guard":
-        return "read the ticket and chose the log window", lambda: st.text(
+        return "chose the time window of logs to read", lambda: st.text(
             "Checked the ticket's fields and set the time window to read: 30 minutes before the "
             "report to 10 minutes after."
         )
     if step["agent"] == "human_review":
         return "recorded the reviewer's decision", lambda: st.text(
             "The run waited here for a person to approve, correct or reject the report."
+        )
+    if step.get("error") == CUT_OFF:
+        return "was cut off", lambda: st.text(
+            "The program stopped during this step, so its result was lost."
         )
     return "done", lambda: None
 
@@ -73,7 +83,7 @@ def _log_findings(findings: dict, _: dict) -> tuple[str, Callable[[], None]]:
     """Log analyst: volume, error groups, slow services, quarantined lines."""
     clusters = sorted(findings["clusters"], key=lambda cluster: -cluster["count"])
     finding = (
-        f"read {plural(findings['total_events'], 'log line')}, "
+        f"{plural(findings['total_events'], 'log line')}, "
         f"{plural(findings['error_events'], 'error')} in {plural(len(clusters), 'group')}"
     )
 
@@ -84,16 +94,18 @@ def _log_findings(findings: dict, _: dict) -> tuple[str, Callable[[], None]]:
             f"Every log line from {clock(findings['window_start'])} to "
             f"{clock(findings['window_end'])} {ZONE_LABEL}, grouped by service and error code."
         )
+        if LogFindings.model_validate(findings).outside_window():
+            st.text("Also the lines added to this incident by hand, which have other times.")
         st.caption("Found")
         if clusters:
             st.dataframe(
                 [
                     {
-                        "service": cluster["service"],
-                        "code": cluster["error_code"] or "",
-                        "lines": cluster["count"],
-                        "first": clock(cluster["first_seen"]),
-                        "example": cluster["sample_message"],
+                        "Service": cluster["service"],
+                        "Code": cluster["error_code"] or "",
+                        "Lines": cluster["count"],
+                        "First": clock(cluster["first_seen"]),
+                        "Example": cluster["sample_message"],
                     }
                     for cluster in clusters
                 ],
@@ -114,8 +126,7 @@ def _log_findings(findings: dict, _: dict) -> tuple[str, Callable[[], None]]:
             )
         if findings.get("observations"):
             st.caption("Notes from the model")
-            for note in findings["observations"]:
-                st.text(f"- {note}")
+            bullets(findings["observations"], "notes")
 
     return finding, body
 
@@ -164,7 +175,7 @@ def _correlation(report: dict, references: dict) -> tuple[str, Callable[[], None
 def _cascade(cascade: dict, _: dict) -> tuple[str, Callable[[], None]]:
     """Cascade analyst: the chain the failure travelled along."""
     chain = cascade.get("chain", [])
-    finding = f"traced the spread through {plural(len(chain), 'service')}"
+    finding = f"through {plural(len(chain), 'service')}"
 
     def body() -> None:
         """The chain from origin to edge, and every service hit."""
@@ -299,6 +310,25 @@ def _verification(result: dict, references: dict) -> tuple[str, Callable[[], Non
     return finding, body
 
 
+def _web(found: dict, _: dict) -> tuple[str, Callable[[], None]]:
+    """Web search: what was sent, and whether anything useful came back."""
+    finding = {
+        "suggested": "found a possible solution (see What to do)",
+        "nothing_useful": "found nothing useful",
+        "failed": "could not search",
+    }[found["outcome"]]
+
+    def body() -> None:
+        """The words sent, and the reason if the search failed."""
+        st.caption("Checked")
+        st.text(f"Searched for: {found['query']}" if found["query"] else "Nothing was sent.")
+        if found["problem"]:
+            st.caption("Found")
+            st.text(sentence_start(found["problem"]) + ".")
+
+    return finding, body
+
+
 DESCRIBERS: dict[str, Callable[[dict, dict], tuple[str, Callable[[], None]]]] = {
     "log_findings": _log_findings,
     "correlation": _correlation,
@@ -307,6 +337,7 @@ DESCRIBERS: dict[str, Callable[[dict, dict], tuple[str, Callable[[], None]]]] = 
     "knowledge": _knowledge,
     "report": _report,
     "verification": _verification,
+    "web_suggestion": _web,
 }
 
 
@@ -320,6 +351,6 @@ def _cost(step: dict) -> None:
     if step.get("reason"):
         parts.append(f"ran because: {step['reason']}")
     st.caption(label_safe(", ".join(parts)))
-    if step["status"] in STATUS_NOTES:
+    if step["status"] in STATUS_NOTES and step.get("error") != CUT_OFF:
         note = STATUS_NOTES[step["status"]]
         st.text(note + (f" {step['error']}" if step.get("error") else ""))

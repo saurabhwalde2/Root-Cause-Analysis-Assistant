@@ -5,7 +5,7 @@ import streamlit as st
 
 from rca.taxonomy import RootCauseCategory, active_services
 from rca.ui.api_client import api, error_message
-from rca.ui.text import category_name, local_time, person, plain_reason
+from rca.ui.text import category_name, person, short_time, system_name
 
 CATEGORIES = [category.value for category in RootCauseCategory]
 SERVICES = [service.value for service in active_services()]
@@ -83,14 +83,9 @@ def render(run: dict) -> dict | None:
         )
         # A form that is not drawn loses what was typed, so it stays open.
         st.session_state[change_key] = True
-    if run["status"] == "awaiting_review":
-        reasons = run.get("review_reasons") or ["the assistant asked for a person to check it"]
-        st.caption("A person needs to check this report before anyone acts on it, because:")
-        for reason in reasons:
-            st.text(f"- {plain_reason(reason)}")
     for past in run.get("reviews", []):
         decision = PAST_DECISIONS.get(past["decision"], past["decision"])
-        line = f"{decision} by {person(past['reviewer'])} on {local_time(past['reviewed_at'])}"
+        line = f"{decision} by {person(past['reviewer'])} on {short_time(past['reviewed_at'])}"
         if past["decision"] == "corrected":
             corrected = past.get("corrected_category")
             line += f": {category_name(corrected)}" if corrected else ""
@@ -109,7 +104,7 @@ def render(run: dict) -> dict | None:
     if run["status"] == "completed" and run.get("reviews"):
         st.caption(
             "Someone has already checked this report. Whether the problem itself is fixed is "
-            "shown at the top of the page."
+            "at the end of the page."
         )
         if not st.toggle("Change this answer", key=change_key):
             return None
@@ -141,6 +136,7 @@ def _form(run: dict) -> dict | None:
                 "Which system it started in",
                 SERVICES,
                 index=SERVICES.index(origin_now) if origin_now in SERVICES else None,
+                format_func=system_name,
                 placeholder="The assistant could not tell; choose one if you know",
             )
         choices = _step_choices(run)

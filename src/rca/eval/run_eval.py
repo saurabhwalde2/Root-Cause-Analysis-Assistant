@@ -5,10 +5,12 @@
     uv run rca-eval --split test                 # once, after freezing (clean commit only)
     uv run rca-eval --split test --no-llm        # the deterministic baseline
     uv run rca-eval --split it                   # the internal IT dataset
+    uv run rca-eval --split it --repeat 3 --incidents INC-2788,INC-2115   # same answer each time?
 
 Incidents run one at a time through `RCAService` (the same path as the API), in run mode
 `eval`. A run that pauses for review is scored first, then approved automatically, recorded as
 reviewer "rca-eval". Results go to eval.results and to reports/eval_<run id>.md / .csv.
+Repeats run with the answer cache off, and each repeat has its own ID in eval.results.
 
 This package is the only code that reads the eval schema, and it does so as rca_eval.
 """
@@ -27,6 +29,7 @@ from psycopg.rows import dict_row
 from rca.config import Settings, get_settings
 from rca.db.pool import connect
 from rca.eval.judge import JudgeScore, judge_run, summarise
+from rca.eval.metrics import list_price_usd
 from rca.eval.report import EvalMeta, write_report
 from rca.eval.scoring import IncidentResult, score_run
 from rca.llm.gateway import LLMGateway
@@ -51,14 +54,26 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument(
         "--judge", type=int, default=0, metavar="N", help="LLM-judge a sample of N incidents"
     )
+    parser.add_argument(
+        "--repeat", type=int, default=1, metavar="N", help="run each incident N times, uncached"
+    )
+    parser.add_argument(
+        "--incidents", default="", metavar="IDS", help="only these incidents, comma-separated"
+    )
     args = parser.parse_args(argv)
+    if args.repeat < 1:
+        parser.error("--repeat must be 1 or more")
+    if args.repeat > 1 and args.split == "test":
+        parser.error("the test split runs once: --repeat works on dev and it only")
     # Documents learned from fixed incidents may come from evaluation incidents and would
     # hand the answers back, so evaluation searches the curated knowledge base only.
     # The pause after failures is off too: it would score a run of evidence-only reports as the
-    # model's.
+    # model's. No backup provider either: the scores are Gemini's.
     settings = get_settings().model_copy(
-        update={"rag_include_learned": False, "llm_pause_after_failures": 0}
+        update={"rag_include_learned": False, "llm_pause_after_failures": 0, "llm_model_backup": ""}
     )
+    if args.repeat > 1:  # a cached answer would make every repeat look the same
+        settings = settings.model_copy(update={"llm_cache_enabled": False})
     use_llm = not args.no_llm
     if use_llm and not llm_configured(settings):
         raise SystemExit("the model is off (LLM_ENABLED or GEMINI_API_KEY); use --no-llm")
@@ -68,16 +83,22 @@ def main(argv: list[str] | None = None) -> None:
         _guard_test_run(settings, commit, args.allow_rerun)
 
     labels, incidents = _load_split(settings, args.split)
+    if args.incidents:
+        incidents = _only(incidents, args.incidents)
     if args.limit:
         incidents = incidents[: args.limit]
     started = datetime.now(UTC)
     mode = "LLM" if use_llm else "no-LLM baseline"
     eval_run_id = f"{args.split}-{started:%Y%m%dT%H%M%SZ}-{'llm' if use_llm else 'nollm'}"
-    print(f"{eval_run_id}: {len(incidents)} incidents, {mode}, commit {commit}")
+    times = f" x {args.repeat} repeats" if args.repeat > 1 else ""
+    print(f"{eval_run_id}: {len(incidents)} incidents{times}, {mode}, commit {commit}")
 
-    outcome = _run_all(settings, incidents, labels, use_llm, args.judge if use_llm else 0)
+    judge_count = args.judge if use_llm else 0
+    outcome = _run_all(settings, incidents, labels, use_llm, judge_count, args.repeat)
     results = outcome.results
-    stats = _llm_call_stats(settings, [result.run_id for result in results])
+    _add_costs(settings, results)
+    first = [result for result in results if result.repeat == 1]
+    stats = _llm_call_stats(settings, [result.run_id for result in first])
     meta = EvalMeta(
         eval_run_id=eval_run_id,
         split=args.split,
@@ -95,9 +116,11 @@ def main(argv: list[str] | None = None) -> None:
         stopped_early=outcome.stopped,
         judge=summarise(outcome.judge_scores) if args.judge and use_llm else {},
     )
-    _store_results(settings, eval_run_id, results)
+    for repeat in range(1, args.repeat + 1):
+        group = [result for result in results if result.repeat == repeat]
+        _store_results(settings, _repeat_id(eval_run_id, repeat), group)
     path = write_report(results, meta, REPORTS_DIR)
-    top1 = [result.top1 for result in results if result.difficulty != "unknown"]
+    top1 = [result.top1 for result in first if result.difficulty != "unknown"]
     print(f"top-1 {sum(top1)}/{len(top1)} (excluding unknown) · report: {path}")
 
 
@@ -117,9 +140,11 @@ def _run_all(
     labels: dict[str, dict],
     use_llm: bool,
     judge_count: int,
+    repeats: int = 1,
 ) -> _Outcome:
     """Run each incident in turn; stop early (keeping what ran) if the daily quota runs low.
 
+    An incident's repeats run one after another, so an early stop leaves whole groups behind.
     Then, if asked, judge an evenly spread sample of the runs (one model call each).
     """
     outcome = _Outcome()
@@ -127,27 +152,30 @@ def _run_all(
         checkpoint_pool, saver = make_checkpointer(settings)
         service = RCAService(deps, saver, workers=1, default_run_mode="eval")
         try:
-            for number, incident in enumerate(incidents, start=1):
+            planned = [(inc, repeat) for inc in incidents for repeat in range(1, repeats + 1)]
+            for number, (incident, repeat) in enumerate(planned, start=1):
                 if use_llm and _requests_left(service) < settings.llm_max_calls_per_run:
-                    outcome.stopped = f"daily LLM quota nearly used up after {number - 1} incidents"
+                    outcome.stopped = f"daily LLM quota nearly used up after {number - 1} runs"
                     break
                 run_id = service.start_run(incident["incident_id"], wait=True)
                 run = service.get_run(run_id)
                 result = score_run(run, labels[incident["incident_id"]])
+                result.repeat = repeat
                 outcome.results.append(result)
                 if run["status"] == "awaiting_review":
                     service.review(run_id, _auto_approval())
                 print(
-                    f"  {number:2}/{len(incidents)} {result.incident_id} {result.difficulty:9} "
+                    f"  {number:2}/{len(planned)} {result.incident_id} {result.difficulty:9} "
                     f"{result.predicted_category:20} {'ok ' if result.top1 else 'MISS'} "
                     f"origin {'ok' if result.origin_correct else 'MISS'} "
                     f"{result.latency_ms / 1000:5.1f} s",
                     flush=True,
                 )
             if judge_count and deps.gateway:
+                first = [result for result in outcome.results if result.repeat == 1]
                 try:
                     outcome.judge_scores = _judge_sample(
-                        deps.gateway, service, outcome.results, labels, judge_count
+                        deps.gateway, service, first, labels, judge_count
                     )
                 except Exception as exc:  # the judge is optional: keep the results
                     print(f"  judge skipped: {type(exc).__name__}: {exc}")
@@ -212,6 +240,23 @@ def _load_split(settings: Settings, split: str) -> tuple[dict[str, dict], list[d
     return labels, incidents
 
 
+def _only(incidents: list[dict], wanted: str) -> list[dict]:
+    """The incidents named in a comma-separated list; exits if one is not in the split."""
+    ids = {part.strip() for part in wanted.split(",") if part.strip()}
+    missing = ids - {incident["incident_id"] for incident in incidents}
+    if missing or not ids:
+        sys.exit(f"rca-eval: not in this split: {', '.join(sorted(missing)) or 'no IDs given'}")
+    return [incident for incident in incidents if incident["incident_id"] in ids]
+
+
+def _repeat_id(eval_run_id: str, repeat: int) -> str:
+    """The eval.results ID of one repeat: `it-<time>-llm`, then `it-<time>-r2-llm`."""
+    if repeat == 1:
+        return eval_run_id
+    start, mode = eval_run_id.rsplit("-", 1)
+    return f"{start}-r{repeat}-{mode}"
+
+
 def _store_results(settings: Settings, eval_run_id: str, results: list[IncidentResult]) -> None:
     """Insert one eval.results row per incident."""
     rows = [
@@ -241,6 +286,23 @@ def _store_results(settings: Settings, eval_run_id: str, results: list[IncidentR
             "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
             rows,
         )
+
+
+def _add_costs(settings: Settings, results: list[IncidentResult]) -> None:
+    """Set each result's cost from the tokens of its model requests (0 without any)."""
+    if not results:
+        return
+    with connect(settings, "eval") as conn:
+        rows = conn.execute(
+            "SELECT run_id::text, model, sum(tokens_in), sum(tokens_out), sum(tokens_thinking) "
+            "FROM app.llm_calls WHERE run_id = ANY(%s::uuid[]) AND NOT cached GROUP BY 1, 2",
+            ([result.run_id for result in results],),
+        ).fetchall()
+    costs: dict[str, float] = {}
+    for run_id, model, *tokens in rows:
+        costs[run_id] = costs.get(run_id, 0.0) + list_price_usd(model, *map(int, tokens))
+    for result in results:
+        result.cost_usd = costs.get(result.run_id, 0.0)
 
 
 @dataclass

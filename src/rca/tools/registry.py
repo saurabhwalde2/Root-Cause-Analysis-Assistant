@@ -7,7 +7,7 @@ Asking the model which tools to call is agent work and lives in `agents/tool_rou
 
 import json
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
 from typing import Any, Protocol
@@ -62,14 +62,14 @@ TOOLS: dict[str, ToolSpec] = {
             "get_error_summary",
             tool_args.ErrorSummaryArgs,
             log_tools.get_error_summary,
-            ("baseline_min",),
+            ("baseline_min", "paste_ids"),
         ),
-        ToolSpec("query_logs", tool_args.QueryLogsArgs, log_tools.query_logs),
+        ToolSpec("query_logs", tool_args.QueryLogsArgs, log_tools.query_logs, ("paste_ids",)),
         ToolSpec(
             "get_failing_spans",
             tool_args.FailingSpansArgs,
             log_tools.get_failing_spans,
-            ("latency_k", "baseline_min"),
+            ("latency_k", "baseline_min", "paste_ids"),
         ),
         ToolSpec("get_service_graph", tool_args.ServiceGraphArgs, log_tools.get_service_graph),
         ToolSpec("get_deploy_events", tool_args.DeployEventsArgs, log_tools.get_deploy_events),
@@ -80,12 +80,8 @@ TOOLS: dict[str, ToolSpec] = {
 
 TOOLS_BY_AGENT: dict[str, tuple[str, ...]] = {
     "log_analysis": ("get_error_summary", "query_logs"),
-    "error_correlation": (
-        "get_failing_spans",
-        "get_service_graph",
-        "get_deploy_events",
-    ),
-    "cascade_analyzer": ("get_failing_spans", "get_service_graph"),
+    "error_correlation": ("get_failing_spans", "get_deploy_events"),
+    "cascade_analyzer": ("get_service_graph",),
     "change_analyzer": ("get_deploy_events",),
     "knowledge_search": ("search_kb", "get_kb_doc"),
     "solution": (),
@@ -124,6 +120,7 @@ class ToolRunner:
     embedder: Embedder | None
     settings: Settings
     recorder: ToolRecorder
+    paste_ids: Sequence[int] = ()  # logs pasted into the run's incident
     calls: list[ToolOutcome] = field(default_factory=list)
 
     def declarations(self, agent: str, only: tuple[str, ...] | None = None) -> list[ToolDecl]:
@@ -185,6 +182,7 @@ class ToolRunner:
             "params": lambda: retrieval_params(self.settings),
             "latency_k": lambda: self.settings.latency_anomaly_k,
             "baseline_min": lambda: self.settings.baseline_lookback_min,
+            "paste_ids": lambda: self.paste_ids,
         }
         return {need: available[need]() for need in spec.needs}
 

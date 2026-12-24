@@ -18,9 +18,7 @@ jobs:
       - run: uv sync --locked
       - run: uv run --no-sync ruff check .
       - run: uv run --no-sync ruff format --check .
-      # Reports only for now: a type error shows here but does not fail the job.
       - run: uv run --no-sync mypy
-        continue-on-error: true
       # Passwords for a throwaway database: the app refuses the example ones, which would fail every
       # database test. No Gemini key, so nothing calls the model.
       - run: sed 's/change-me-/ci-only-/' .env.example > .env

@@ -286,7 +286,9 @@ def test_the_example_mapping_fits_the_example_catalog() -> None:
             sys.executable,
             "-c",
             "import sys, pathlib; from rca.importing.mapping import load_mapping;"
-            "print(load_mapping(pathlib.Path(sys.argv[1])).source)",
+            "m = load_mapping(pathlib.Path(sys.argv[1]));"
+            "files = (m.logs, m.changes, m.incidents);"
+            "print(m.source, all(f.timezone and f.services for f in files))",
             str(examples / "mapping.toml"),
         ],
         env={**os.environ, "RCA_CATALOG": str(examples / "catalog.toml")},
@@ -294,7 +296,7 @@ def test_the_example_mapping_fits_the_example_catalog() -> None:
         text=True,
         timeout=60,
     )
-    assert done.stdout.strip() == "shop-logs", done.stderr
+    assert done.stdout.strip() == "shop-logs True", done.stderr
 
 
 # --------------------------------------------------------------------------- runbooks
@@ -321,6 +323,9 @@ Restart it.
         (DOC.replace("title: Restart payments", "title: [oops"), "header cannot be read"),
         (DOC.replace("## Resolution\nRestart it.\n", ""), "no ## sections"),
         ("just text", "missing front-matter"),
+        (DOC.replace("[payment-service]", "payment-service"), "services must be a list"),
+        (DOC.replace("category:", "error_codes: PAY-5041\ncategory:"), "error_codes must be"),
+        (DOC.replace("category:", "error_codes: [5041]\ncategory:"), "error_codes must be"),
     ],
 )
 def test_a_wrong_runbook_stops_the_import(tmp_path: Path, text: str, problem: str) -> None:

@@ -6,6 +6,22 @@ from collections.abc import Iterable, Sequence
 
 UNKNOWN = "UNKNOWN"
 
+# USD per million tokens (input, output with thinking), paid tier, read on 2026-12-24 from
+# https://aistudio.google.com/docs/pricing. The free tier costs nothing: these say what a run
+# would cost on a paid key.
+LIST_PRICES = {
+    "gemini-3.5-flash-lite": (0.30, 2.50),
+    "gemini-3.1-flash-lite": (0.25, 1.50),
+}
+
+
+def list_price_usd(model: str, tokens_in: int, tokens_out: int, tokens_thinking: int) -> float:
+    """What these tokens cost at the paid list price (NaN for a model without a listed price)."""
+    if model not in LIST_PRICES:
+        return float("nan")
+    price_in, price_out = LIST_PRICES[model]
+    return (tokens_in * price_in + (tokens_out + tokens_thinking) * price_out) / 1_000_000
+
 
 # --------------------------------------------------------------------------- retrieval
 def recall_at_k(retrieved_doc_ids: Sequence[str], relevant: Sequence[str], k: int = 5) -> float:

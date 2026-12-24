@@ -1,5 +1,7 @@
 """Learned fixes: save a fixed incident as a known problem, and approve drafts for publishing.
 
+Drafts of documents written on the Knowledge base page (ui/kb_view.py) are approved here too.
+
 A draft is only a proposal. It reaches the knowledge base when a person approves it here and
 whoever runs the system publishes approved drafts with `rca-kb-learn`. Draft text is shown with
 st.text, never as Markdown: it is typed by people and may hold anything.
@@ -7,12 +9,23 @@ st.text, never as Markdown: it is typed by people and may hold anything.
 
 import math
 import re
+from collections.abc import Callable
+from urllib.parse import urlsplit
 
 import streamlit as st
 
+from rca.rag.chunking import fix_steps
 from rca.taxonomy import RootCauseCategory, active_services
 from rca.ui.api_client import api, error_message
-from rca.ui.text import agreed_diagnosis, category_name, label_safe, local_time, person
+from rca.ui.text import (
+    agreed_diagnosis,
+    category_name,
+    label_safe,
+    person,
+    short_time,
+    system_name,
+)
+from rca.web.tavily_client import is_safe_link
 
 CATEGORIES = [category.value for category in RootCauseCategory if category.value != "UNKNOWN"]
 SERVICES = [service.value for service in active_services()]
@@ -22,29 +35,40 @@ DRAFT_STATES = {
     "approved": "Approved, waiting to be published",
     "published": "Published to the knowledge base",
     "rejected": "Rejected",
+    "withdrawn": "Withdrawn, no longer suggested",
 }
+DECIDED = {"approve": "Draft approved.", "reject": "Draft rejected.", "withdraw": "Fix withdrawn."}
 SAVED_KEY = "draft_saved"
 PAGE_SIZE = 25  # drafts of one state shown at a time
+# The longest text each field takes (schemas/api.py).
+LIMITS = {"title": 200, "symptoms": 1000, "cause": 1000, "fix": 2000, "verification": 500}
 
 
 def prefill(incident: dict, run: dict | None, history: list[dict]) -> dict:
     """Starting values for a draft: the ticket, the report if one is open, and the fix note.
 
-    The fix and how it was confirmed come from the latest change to "fixed" in the history.
+    The fix and how it was confirmed come from the latest change to "fixed" in the history. An
+    accepted solution from the web fills in what these leave empty, for the engineer to correct.
     """
     fixed = next((event for event in reversed(history) if event["to_status"] == "resolved"), {})
     open_run = run if run and run.get("incident_id") == incident["incident_id"] else {}
     report = open_run.get("report") or {}
     # A reviewer's correction wins over the report's own answer.
-    category, origin, _ = agreed_diagnosis(open_run) if report else (None, None, False)
+    category, origin, corrected = agreed_diagnosis(open_run) if report else (None, None, False)
+    # The report's words explain its own answer, so they are no use once that was corrected.
+    explained = category in CATEGORIES and not corrected
+    web = open_run.get("web_suggestion") or {}
+    if web.get("decision") != "accepted":
+        web = {}
+    tried = " ".join(step["action"] for step in web.get("steps", []))
     return {
         "title": incident["title"],
         "category": category if category in CATEGORIES else None,
         "origin_service": origin if origin in SERVICES else None,
         "error_codes": _origin_codes(run, incident["incident_id"]),
         "symptoms": incident.get("symptom") or incident["title"],
-        "cause": report.get("summary") or "",
-        "fix": fixed.get("comment") or "",
+        "cause": (report.get("summary") or "") if explained else web.get("cause", ""),
+        "fix": fixed.get("comment") or tried,
         "verification": fixed.get("verified_check") or "",
     }
 
@@ -86,13 +110,34 @@ def _draft_form(incident: dict, start: dict) -> None:
         "approve it first, on the Learned fixes page."
     )
     incident_id = incident["incident_id"]
-    with st.form(f"kb-draft-{incident_id}"):
-        title = st.text_input("Short title", value=start["title"], max_chars=200)
-        symptoms = st.text_area("What users saw", value=start["symptoms"], max_chars=1000)
-        cause = st.text_area("What caused it", value=start["cause"], max_chars=1000)
-        fix = st.text_area("What fixed it", value=start["fix"], max_chars=2000)
+    body = draft_fields(f"kb-draft-{incident_id}", start)
+    if body is None:
+        return
+    response = api("POST", f"/incidents/{incident_id}/kb-drafts", json=body)
+    if response is not None and response.status_code == 201:
+        st.session_state[SAVED_KEY] = "Saved as a draft. A lead can approve it on Learned fixes."
+        st.rerun()
+    st.error(error_message(response, "The draft was not saved. Please try again."))
+
+
+def draft_fields(key: str, start: dict) -> dict | None:
+    """The form for a draft, filled in from `start`; its fields once it is sent and complete."""
+    with st.form(key):
+        title = st.text_input("Short title", value=start["title"], max_chars=LIMITS["title"])
+        symptoms = st.text_area(
+            "What users saw", value=start["symptoms"], max_chars=LIMITS["symptoms"]
+        )
+        cause = st.text_area("What caused it", value=start["cause"], max_chars=LIMITS["cause"])
+        fix = st.text_area(
+            "What fixed it",
+            value=start["fix"],
+            max_chars=LIMITS["fix"],
+            help="Put each step on its own line. A step can say Where:, How: and Check:.",
+        )
         verification = st.text_input(
-            "How you confirmed it was fixed", value=start["verification"], max_chars=500
+            "How you confirmed it was fixed",
+            value=start["verification"],
+            max_chars=LIMITS["verification"],
         )
         category_column, origin_column = st.columns(2)
         category = category_column.selectbox(
@@ -106,6 +151,7 @@ def _draft_form(incident: dict, start: dict) -> None:
             "Where it started",
             SERVICES,
             index=SERVICES.index(start["origin_service"]) if start["origin_service"] else None,
+            format_func=system_name,
             placeholder="Leave empty if not known",
         )
         codes_text = st.text_input(
@@ -115,11 +161,11 @@ def _draft_form(incident: dict, start: dict) -> None:
         )
         submitted = st.form_submit_button("Save as a draft", type="primary")
     if not submitted:
-        return
+        return None
     codes, rejected = parse_codes(codes_text)
     if rejected:
         st.error(f"Not an error code: {label_safe(', '.join(rejected))}. Use the form ABC-1234.")
-        return
+        return None
     body = {
         "title": title.strip(),
         "symptoms": symptoms.strip(),
@@ -132,24 +178,21 @@ def _draft_form(incident: dict, start: dict) -> None:
     }
     if min(len(body["title"]), len(body["symptoms"]), len(body["cause"]), len(body["fix"])) < 3:
         st.error("Please fill in the title, what users saw, what caused it and what fixed it.")
-        return
-    response = api("POST", f"/incidents/{incident_id}/kb-drafts", json=body)
-    if response is not None and response.status_code == 201:
-        st.session_state[SAVED_KEY] = "Saved as a draft. A lead can approve it on Learned fixes."
-        st.rerun()
-    st.error(error_message(response, "The draft was not saved. Please try again."))
+        return None
+    return body
 
 
-def render_page(can_decide: bool) -> None:
+def render_page(can_decide: bool, to_incidents: Callable[[], None] | None = None) -> None:
     """The Learned fixes page: drafts to approve, approved ones to publish, and the rest.
 
-    Only a lead can decide; the API refuses anyone else.
+    Only a lead can decide; the API refuses anyone else. `to_incidents` goes to the Incidents
+    page, for the button shown while there is nothing here.
     """
     st.title("Learned fixes", anchor=False)
     st.caption(
-        "Fixes that engineers saved from fixed incidents. Approve one only if the fix is right "
-        "and safe to suggest again. Approved fixes join the knowledge base when they are "
-        "published."
+        "Fixes that engineers saved from fixed incidents, and documents they wrote. Approve one "
+        "only if the fix is right and safe to suggest again. Approved fixes join the "
+        "knowledge base when they are published."
     )
     saved = st.session_state.pop(SAVED_KEY, None)
     if saved:
@@ -171,26 +214,30 @@ def render_page(can_decide: bool) -> None:
         if page > pages:  # the last draft on the last page was just decided
             st.session_state[page_key] = pages
             st.rerun()
-        st.markdown(f"**{title} ({total})**")
+        st.subheader(f"{title} ({total})", anchor=False)
         if status == "approved":
             st.caption(
-                "These are not in the knowledge base yet. Whoever runs the system adds them."
+                "These are not in the knowledge base yet. Whoever runs the system adds them. "
+                "Until then a lead can still reject one."
             )
-        if pages > 1:
-            st.selectbox(f"Page (of {pages}, newest first)", range(1, pages + 1), key=page_key)
         for draft in response.json():
             _draft_card(draft, can_decide)
+        if pages > 1:
+            st.pagination(pages, key=page_key)
     if not found:
-        st.info(
-            "No learned fixes yet. Mark an incident as fixed, then use “Save this as a known "
-            "problem” under it."
-        )
+        with st.container(border=True, horizontal_alignment="center", key="no-fixes"):
+            st.subheader("No learned fixes yet", anchor=False, width="content")
+            st.text("Mark an incident as fixed, then save its fix as a known problem.")
+            if to_incidents and st.button("Go to Incidents"):
+                to_incidents()
 
 
 def _draft_card(draft: dict, can_decide: bool) -> None:
-    """One draft: its fields as plain text, and Approve / Reject for a lead while it is waiting."""
+    """One draft: its fields as plain text, and what a lead may decide about it."""
     with st.container(border=True, key=f"draft-{draft['draft_id']}"):
-        st.text(f"{draft['title']}  ({draft['incident_id']})")
+        replaces = draft.get("replaces_doc_id")
+        written = f"new version of {replaces}" if replaces else "new document"
+        st.text(f"{draft['title']}  ({draft['incident_id'] or written})")
         for label, key in (
             ("What users saw", "symptoms"),
             ("What caused it", "cause"),
@@ -201,34 +248,97 @@ def _draft_card(draft: dict, can_decide: bool) -> None:
                 label_column, value_column = st.columns([1, 4])
                 label_column.caption(label)
                 value_column.text(draft[key])
+        _web_pages(draft.get("source_urls") or [])
+        if replaces and draft["status"] in ("draft", "approved"):
+            _current_version(draft, replaces)
         details = [
             category_name(draft["category"]) if draft.get("category") else "type not set",
             f"started in {draft['origin_service']}" if draft.get("origin_service") else "",
             ", ".join(draft.get("error_codes") or []),
         ]
         st.caption(label_safe(" · ".join(part for part in details if part)))
-        line = f"Written by {person(draft['created_by'])} on {local_time(draft['created_at'])}"
+        line = f"Written by {person(draft['created_by'])} on {short_time(draft['created_at'])}"
         if draft.get("decided_by"):
-            decided_by, decided_at = person(draft["decided_by"]), local_time(draft["decided_at"])
-            line += f"; {draft['status']} by {decided_by} on {decided_at}"
+            decided_by, decided_at = person(draft["decided_by"]), short_time(draft["decided_at"])
+            word = "rejected" if draft["status"] == "rejected" else "approved"
+            line += f"; {word} by {decided_by} on {decided_at}"
         if draft.get("published_doc_id"):
             line += f"; knowledge-base ID {draft['published_doc_id']}"
+        if draft.get("withdrawn_by"):
+            by, at = person(draft["withdrawn_by"]), short_time(draft["withdrawn_at"])
+            line += f"; withdrawn by {by} on {at}"
         st.caption(label_safe(line + "."))
-        if draft["status"] != "draft" or not can_decide:
+        if not can_decide:
             return
-        approve, reject, _ = st.columns([1, 1, 4])
-        if approve.button("Approve", type="primary", key=f"approve-{draft['draft_id']}"):
+        if draft["status"] == "published":
+            with st.popover("Withdraw"):
+                st.caption(
+                    "The assistant stops suggesting this fix at once. This cannot be undone; a "
+                    "corrected fix can be saved from the incident."
+                    if draft["incident_id"]
+                    else "The assistant stops using this document at once. This cannot be undone, "
+                    "and an older version it replaced does not come back."
+                )
+                if st.button("Withdraw this fix", key=f"withdraw-{draft['draft_id']}"):
+                    _decide(draft, "withdraw")
+        if draft["status"] not in ("draft", "approved"):
+            return
+        buttons = st.container(horizontal=True)
+        if draft["status"] == "draft" and buttons.button(
+            "Approve", type="primary", key=f"approve-{draft['draft_id']}"
+        ):
             _decide(draft, "approve")
-        if reject.button("Reject", key=f"reject-{draft['draft_id']}"):
+        if buttons.button("Reject", key=f"reject-{draft['draft_id']}"):
             _decide(draft, "reject")
+
+
+def _web_pages(urls: list[str]) -> None:
+    """The web pages a fix came from; only safe addresses become links."""
+    if not urls:
+        return
+    label_column, value_column = st.columns([1, 4])
+    label_column.caption("Web pages it came from")
+    with value_column:
+        for url in urls:
+            if is_safe_link(url):
+                st.link_button(
+                    label_safe(f"Open {urlsplit(url).hostname}"),
+                    url,
+                    type="tertiary",
+                    icon=":material/open_in_new:",
+                )
+            else:
+                st.text(url)
+
+
+def _current_version(draft: dict, doc_id: str) -> None:
+    """The text this draft would replace, read only when someone asks for it."""
+    if not st.toggle(f"Show {doc_id} as it is now", key=f"current-{draft['draft_id']}"):
+        return
+    response = api("GET", f"/kb-documents/{doc_id}")
+    if response is None or response.status_code != 200:
+        st.error(error_message(response, f"Could not load {doc_id}."))
+        return
+    document = response.json()
+    st.text(document["title"])
+    document_text(document)
+
+
+def document_text(document: dict) -> None:
+    """A knowledge-base document's sections as plain text, one under the other."""
+    for heading, text in document["sections"].items():
+        label_column, value_column = st.columns([1, 4])
+        label_column.caption(label_safe(heading))
+        if heading == "Resolution":
+            text = "\n".join(f"{n}. {step}" for n, step in enumerate(fix_steps(text), start=1))
+        value_column.text(text)
 
 
 def _decide(draft: dict, decision: str) -> None:
     """Send the decision; rerun on success so the draft moves to its new group."""
     response = api("POST", f"/kb-drafts/{draft['draft_id']}/decision", json={"decision": decision})
     if response is not None and response.status_code == 200:
-        word = "approved" if decision == "approve" else "rejected"
-        st.session_state[SAVED_KEY] = f"Draft {word}."
+        st.session_state[SAVED_KEY] = DECIDED[decision]
         st.rerun()
     st.error(error_message(response, "The decision was not saved. Please try again."))
 

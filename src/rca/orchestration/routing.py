@@ -152,6 +152,8 @@ def review_reasons(state: RCAState, threshold: float) -> list[str]:
         reasons.append("verifier: needs human")
     if state.verification and not state.verification.llm_checked and not report.deterministic:
         reasons.append("fact check did not run")
+    if state.used_backup_provider:
+        reasons.append("backup AI provider worked on this report")
     reasons += _moved_origin(report, state.correlation)
     if state.incident.severity == Severity.SEV1:
         reasons.append("SEV1 incident")
@@ -161,6 +163,10 @@ def review_reasons(state: RCAState, threshold: float) -> list[str]:
         reasons.append("busy window: not every log line was read")
     if state.log_findings and state.log_findings.started_earlier:
         reasons.append("errors already present at the start of the logs: it may have begun earlier")
+    if state.pasted_without_time:
+        reasons.append("pasted lines without a time: which failure came first is uncertain")
+    if state.log_findings and state.log_findings.outside_window():
+        reasons.append("added lines from outside the analysis window: check they belong here")
     if report.root_cause_category != RootCauseCategory.UNKNOWN:
         reasons += _unclear_origin(state.correlation)
         reasons += competing_evidence(state.log_findings, state.correlation, state.change)
@@ -238,6 +244,22 @@ def _failed_services(
     return failed
 
 
+def needs_web_search(state: RCAState) -> str | None:
+    """Why the web is worth asking: our own documents do not explain this failure. None if they do.
+
+    Each of these also sends the report to a person (an unknown cause, or a capped confidence).
+    """
+    knowledge = state.knowledge
+    if knowledge is not None and not knowledge.relevant:
+        return "no known problem matches"
+    if knowledge is not None and knowledge.origin_code and not knowledge.origin_code_known:
+        return f"no known problem mentions {knowledge.origin_code}"
+    report = final_report(state)
+    if report is not None and report.root_cause_category == RootCauseCategory.UNKNOWN:
+        return "root cause unknown"
+    return None
+
+
 def route_after_verify(state: RCAState, threshold: float = 0.6) -> str:
     """Regenerate once if asked and affordable; else review or finalize."""
     verification, budget = state.verification, state.budget
@@ -246,3 +268,14 @@ def route_after_verify(state: RCAState, threshold: float = 0.6) -> str:
     if wants_revision and can_regenerate:
         return "regenerate"
     return "review" if review_reasons(state, threshold) else "final"
+
+
+def route_to_review(state: RCAState, threshold: float, web_on: Callable[[], bool]) -> str:
+    """As `route_after_verify`, with the web search on the way to a review that needs it.
+
+    Only for people's own analyses: web results change, so evaluation scores would too.
+    """
+    route = route_after_verify(state, threshold)
+    if route == "review" and state.run_mode == "demo" and web_on() and needs_web_search(state):
+        return "web"
+    return route

@@ -91,13 +91,13 @@ def test_cache_hit_makes_no_sdk_call() -> None:
 
 def test_429_storm_retries_then_falls_back(tmp_path) -> None:  # TC-13
     rl = LLMRateLimited("429")
-    client = ScriptedClient(rl, rl, rl, rl, ok(GOOD))
+    client = ScriptedClient(rl, rl, ok(GOOD))
     gw, store, slept = gateway(client)
     res = call(gw)
     assert res.data == GOOD and res.used_fallback_model and res.model == "m-fallback"
-    assert [c["model"] for c in client.calls] == ["m-default"] * 4 + ["m-fallback"]
-    assert len(slept) == 3 and all(s >= 2 for s in slept)  # exponential backoff with jitter
-    assert sum(r.error == "LLMRateLimited" for r in store.records) == 4
+    assert [c["model"] for c in client.calls] == ["m-default"] * 2 + ["m-fallback"]
+    assert len(slept) == 1 and all(s >= 2 for s in slept)  # exponential backoff with jitter
+    assert sum(r.error == "LLMRateLimited" for r in store.records) == 2
 
 
 def test_retry_after_is_honoured() -> None:
@@ -121,8 +121,9 @@ def test_retry_after_past_the_deadline_skips_to_the_fallback_model() -> None:
 def test_backoff_never_sleeps_past_the_deadline() -> None:
     client = ScriptedClient(LLMServerError("503"), ok(GOOD))
     slept: list[float] = []
+    one_model = settings(llm_model_fallback="m-default")
     gw = GeminiGateway(
-        client, settings(), MemoryStore(), b"s", sleep=slept.append, clock=lambda: 1000.0
+        client, one_model, MemoryStore(), b"s", sleep=slept.append, clock=lambda: 1000.0
     )
     call(gw, deadline=1031.0)  # 1 s spare; the backoff would be 2-3 s
     assert slept == [1.0]
@@ -192,8 +193,9 @@ def test_five_failures_pause_the_model_and_the_fallback_keeps_working(caplog) ->
     assert client.calls[-1]["model"] == "m-fallback" and len(client.calls) == 8  # not even tried
     timer.now = 300.0
     assert call(gw).model == "m-default"  # the test request worked: back to normal
-    assert ["paused" in m for m in caplog.messages] == [True, False]
-    assert "answering again" in caplog.messages[1]
+    health = [m for m in caplog.messages if "gave no answer" not in m]
+    assert ["paused" in m for m in health] == [True, False]
+    assert "answering again" in health[1]
 
 
 def test_a_failed_test_request_is_not_retried() -> None:
@@ -236,14 +238,17 @@ def test_malformed_json_is_repaired_once() -> None:  # TC-14
 
 
 def test_repair_failure_raises_bad_output() -> None:
-    gw, _, _ = gateway(ScriptedClient(RawResponse(text="nope"), RawResponse(text="still nope")))
+    gw, _, _ = gateway(
+        ScriptedClient(RawResponse(text="nope"), RawResponse(text="still nope")),
+        llm_model_fallback="m-default",
+    )
     with pytest.raises(LLMBadOutput):
         call(gw)
 
 
 def test_no_repair_when_only_one_call_is_allowed() -> None:
     client = ScriptedClient(RawResponse(text="nope"))
-    gw, _, _ = gateway(client)
+    gw, _, _ = gateway(client, llm_model_fallback="m-default")
     with pytest.raises(LLMBadOutput):
         call(gw, max_calls=1)
     assert len(client.calls) == 1
@@ -329,7 +334,7 @@ def test_the_response_schema_counts_toward_the_prompt_cap() -> None:
 
 def test_a_fallback_models_answer_is_not_cached_under_the_requested_model() -> None:
     rl = LLMRateLimited("429")
-    gw, store, _ = gateway(ScriptedClient(rl, rl, rl, rl, ok(GOOD)))
+    gw, store, _ = gateway(ScriptedClient(rl, rl, ok(GOOD)))
     assert call(gw).model == "m-fallback"
     assert store.cache == {}
 
@@ -371,7 +376,7 @@ def test_repair_prompt_masks_and_quarantines_the_echoed_answer() -> None:
 
 def test_oversized_repair_is_refused_and_the_first_call_is_still_charged() -> None:
     client = ScriptedClient(RawResponse(text="x" * 3000, tokens_in=40, tokens_out=900))
-    gw, _, _ = gateway(client, llm_max_input_tokens=400)
+    gw, _, _ = gateway(client, llm_max_input_tokens=400, llm_model_fallback="m-default")
     with pytest.raises(PromptTooLarge) as caught:
         call(gw, user_parts=["y" * 700])  # fits alone, not with the echoed answer
     assert len(client.calls) == 1
@@ -380,7 +385,9 @@ def test_oversized_repair_is_refused_and_the_first_call_is_still_charged() -> No
 
 def test_repair_is_refused_when_the_first_request_took_the_last_quota_slot() -> None:
     client = ScriptedClient(RawResponse(text="nope"), ok(GOOD))
-    gw, _, _ = gateway(client, store=MemoryStore(used_today=89))  # stop at 90
+    gw, _, _ = gateway(
+        client, store=MemoryStore(used_today=89), llm_model_fallback="m-default"
+    )  # stop at 90
     with pytest.raises(QuotaExhausted) as caught:
         call(gw)
     assert len(client.calls) == 1 and caught.value.spent.calls == 1
@@ -388,7 +395,7 @@ def test_repair_is_refused_when_the_first_request_took_the_last_quota_slot() -> 
 
 def test_failed_repair_reports_both_calls_and_their_tokens() -> None:
     first, second = RawResponse(text="nope", tokens_in=100), RawResponse(text="no", tokens_in=150)
-    gw, _, _ = gateway(ScriptedClient(first, second))
+    gw, _, _ = gateway(ScriptedClient(first, second), llm_model_fallback="m-default")
     with pytest.raises(LLMBadOutput) as caught:
         call(gw)
     assert caught.value.spent.calls == 2 and caught.value.spent.tokens_in == 250
@@ -419,7 +426,7 @@ def test_cache_hit_needs_no_token_budget() -> None:
 
 def test_retries_and_fallback_count_as_one_logical_call() -> None:
     rl = LLMRateLimited("429")
-    gw, _, _ = gateway(ScriptedClient(rl, rl, rl, rl, ok(GOOD)))
+    gw, _, _ = gateway(ScriptedClient(rl, rl, ok(GOOD)))
     assert call(gw).calls == 1
 
 
@@ -427,8 +434,9 @@ def test_retries_and_fallback_count_as_one_logical_call() -> None:
 def test_rate_limit_wait_never_runs_past_the_deadline() -> None:
     now = 1000.0
     client = ScriptedClient(ok(GOOD))
+    one_model = settings(llm_model_fallback="m-default")
     gw = GeminiGateway(
-        client, settings(), MemoryStore(), b"s", sleep=lambda s: None, clock=lambda: now
+        client, one_model, MemoryStore(), b"s", sleep=lambda s: None, clock=lambda: now
     )
     slow = TokenBucket(12, burst=1, clock=lambda: now, sleep=lambda s: None)
     slow.acquire()  # empty: the next request waits 5 s

@@ -11,7 +11,7 @@ from datetime import UTC, datetime
 from zoneinfo import ZoneInfo
 
 from rca.config import get_settings
-from rca.taxonomy import ServiceId
+from rca.taxonomy import UNLISTED, ServiceId
 
 
 def zone_label(zone: ZoneInfo) -> str:
@@ -27,6 +27,7 @@ DEFAULT_USER = "Unnamed user"
 API_DEFAULT_USER = "local-user"  # what the API stores when a client sends no name
 SERVICE_IDS = {service.value for service in ServiceId}
 HIGH_CONFIDENCE = 0.9
+NOT_LISTED = "Not listed / other"
 
 CATEGORY_NAMES = {
     "DB_POOL_EXHAUSTION": "Database connection pool exhausted",
@@ -51,7 +52,7 @@ PATTERN_NAMES = {
     "multiple_independent": "more than one independent failure",
     "unclear": "no clear pattern",
 }
-_MARKDOWN = re.compile(r"([\\`*_{}\[\]()#+\-.!|~<>])")
+_MARKDOWN = re.compile(r"([\\`*_{}\[\]()#+\-.!|~<>$])")
 INCIDENT_STATUS_LABELS = {
     "open": "Not fixed yet",
     "in_progress": "Being worked on",
@@ -59,9 +60,11 @@ INCIDENT_STATUS_LABELS = {
 }
 # Read a reviewer's comment for a status it states. Only used to offer a change the person then
 # confirms with a click; a status never changes from comment text alone. Negations come first,
-# so "not resolved yet" reads as open, not resolved.
+# so "not resolved yet" and "it isn't fixed" read as open, not resolved.
+_NOT = r"(?:not|never|cannot|\w+n['’]t|isnt|wasnt|hasnt|cant)"
+_BETWEEN = r"(?:(?:yet|been|be|get|fully|completely|really|actually|properly)\s+){0,3}"
 _SAYS_OPEN = re.compile(
-    r"\b(unresolved|not\s+(?:yet\s+)?(?:resolved|fixed|recovered)|"
+    rf"\b(unresolved|{_NOT}\s+{_BETWEEN}(?:resolved?|fix(?:ed)?|recover(?:ed)?|back\s+to\s+normal)|"
     r"still\s+(?:broken|failing|down|open)|reopen\w*)\b",
     re.IGNORECASE,
 )
@@ -91,6 +94,11 @@ _HIDDEN_WORDS = {
     "PHONE": "phone number",
     "USER": "user name",
 }
+
+
+def system_name(service: str) -> str:
+    """A system's name for the page: its ID, or plain words for one the catalog lacks."""
+    return NOT_LISTED if service == UNLISTED else service
 
 
 def readable(run: dict) -> dict:
@@ -169,6 +177,15 @@ def local_time(value: str | None) -> str:
     return moment.strftime("%d %b %Y, %H:%M:%S %Z") if moment else ""
 
 
+def short_time(value: str | None) -> str:
+    """The same time for reading: "4 Nov, 20:22", with the year only if it is not this one."""
+    moment = _moment(value)
+    if not moment:
+        return ""
+    year = "" if moment.year == datetime.now(ZONE).year else f" {moment.year}"
+    return f"{moment.day} {moment:%b}{year}, {moment:%H:%M}"
+
+
 def with_utc(value: str) -> str:
     """`local_time` with the UTC time after it, which tickets and logs often use."""
     utc = _moment(value).astimezone(UTC)
@@ -224,6 +241,10 @@ _REASONS = [
         re.compile(r"^starting service differs: report says (\S+), logs point to (\S+)$"),
         lambda m: f"the report says it started in {m[1]}, but the logs point to {m[2]}",
     ),
+    (
+        re.compile(r"^backup AI provider worked on this report$"),
+        lambda m: "a backup AI service helped write it, because the usual one did not answer",
+    ),
     (re.compile(r"^SEV1 incident$"), lambda m: "this is a critical (SEV1) incident"),
     (
         re.compile(r"^busy window: .*$"),
@@ -247,6 +268,17 @@ _REASONS = [
     (
         re.compile(r"^errors outside the failure chain: (\S+) on ([\w-]+)$"),
         lambda m: f"{m[2]} had its own errors ({m[1]}) that this cause does not explain",
+    ),
+    (
+        re.compile(r"^pasted lines without a time: .*$"),
+        lambda m: "some pasted lines had no time, so it is unclear which failure came first",
+    ),
+    (
+        re.compile(r"^added lines from outside the analysis window: .*$"),
+        lambda m: (
+            "some added log lines are not from around the time of the report, so check "
+            "that they belong to this incident"
+        ),
     ),
     (re.compile(r"^no report$"), lambda m: "the assistant could not write a report"),
 ]
@@ -290,7 +322,8 @@ def reference(ref: str, references: dict[str, dict]) -> str:
     return ref
 
 
-REF_IN_TEXT = re.compile(r"\[?((?:kb:[A-Z]+-[\w-]+#c\d+|log:\d+|chg:CHG-\d+)(?:,\s*)?)+\]?")
+_REFS = r"(?:(?:kb:[A-Z]+-[\w-]+#c\d+|log:\d+|chg:CHG-\d+)(?:,\s*)?)+"
+REF_IN_TEXT = re.compile(rf"\({_REFS}\)|\[?{_REFS}\]?")  # models cite in either
 _ONE_REF = re.compile(r"kb:[A-Z]+-[\w-]+#c\d+|log:\d+|chg:CHG-\d+")
 
 
@@ -298,4 +331,5 @@ def split_refs(sentence: str) -> tuple[str, list[str]]:
     """A sentence without its bracketed reference IDs, and those IDs in order."""
     refs = _ONE_REF.findall(sentence)
     text = REF_IN_TEXT.sub("", sentence).strip()
-    return re.sub(r"\s+([.,;])", r"\1", text), list(dict.fromkeys(refs))
+    text = re.sub(r"\s+([.,;)])", r"\1", text)
+    return re.sub(r" {2,}", " ", text), list(dict.fromkeys(refs))

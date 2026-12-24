@@ -29,7 +29,7 @@ def main(argv: list[str] | None = None) -> None:
     unknown = f"rca-user: there is no account called {args.username}; register on the page first"
     if args.action == "make-lead":
         try:
-            Accounts(repo).change_user(args.username, "lead", True)
+            Accounts(repo).change_user(args.username, "lead", True, "rca-user")
         except NotFound:
             sys.exit(unknown)
         print(f"rca-user: {args.username} is now a lead")

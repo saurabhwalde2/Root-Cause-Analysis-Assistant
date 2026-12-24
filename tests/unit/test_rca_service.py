@@ -62,9 +62,10 @@ class FakeGraph:
         self.on_start: Callable[[Any], None] = lambda state: None
         self.on_resume: Callable[[dict], None] = lambda review: None
 
-    def invoke(self, payload: Any, config: dict) -> dict:
+    def invoke(self, payload: Any, config: dict, durability: str | None = None) -> dict:
         """Record the payload: a resume Command for a review, else the initial state."""
         self.invoked.append(payload)
+        self.durability = durability
         if hasattr(payload, "resume"):
             self.on_resume(payload.resume)
         else:
@@ -84,6 +85,7 @@ class FakeRepo:
         self.incidents: list[dict] = []
         self.reviews: list[dict] = []
         self.started: list[str] = []
+        self.started_by: list[str | None] = []
         self.run_status = run_status
         self.taken = taken
         self.status_events: list[dict] = []
@@ -104,6 +106,10 @@ class FakeRepo:
         """The stored incident with this ID, if any."""
         return next((i for i in self.incidents if i["incident_id"] == incident_id), None)
 
+    def pasted_logs(self, incident_id: str) -> list[dict]:
+        """No pasted logs."""
+        return []
+
     def latest_run_id(self, incident_id: str, run_mode: str) -> str | None:
         """The one run, for every incident but INC-5002, which was never analysed."""
         self.latest_mode = run_mode
@@ -115,10 +121,26 @@ class FakeRepo:
             raise psycopg.errors.UniqueViolation("duplicate key value")
         self.incidents.append({**incident, "created_by": created_by})
 
-    def start_run(self, incident_id: str, run_mode: str, model: str) -> str:
+    def start_run(
+        self, incident_id: str, run_mode: str, model: str, started_by: str | None = None
+    ) -> str:
         """Record a new run and return its ID."""
         self.started.append(incident_id)
+        self.started_by.append(started_by)
         return str(uuid.uuid4())
+
+    def runs_since(self, username: str, since: datetime) -> int:
+        """How many runs this person started; all of them are from today."""
+        assert since <= datetime.now(UTC)
+        return self.started_by.count(username)
+
+    def withdraw_kb_draft(self, draft_id: int, withdrawn_by: str) -> bool:
+        """Withdraw a published draft; False for any other."""
+        draft = self.get_kb_draft(draft_id)
+        if draft is None or draft["status"] != "published":
+            return False
+        draft.update(status="withdrawn", withdrawn_by=withdrawn_by)
+        return True
 
     def finish_run(self, run_id: str, status: str, *rest: Any, **kwargs: Any) -> None:
         """Runs need no closing here."""
@@ -190,9 +212,10 @@ class FakeRepo:
         return len(self.list_kb_drafts(status))
 
     def decide_kb_draft(self, draft_id: int, to_status: str, decided_by: str) -> bool:
-        """Decide a waiting draft; False if it was already decided."""
+        """Decide a waiting draft, or reject an approved one; False if it was already decided."""
         draft = self.get_kb_draft(draft_id)
-        if draft is None or draft["status"] != "draft":
+        allowed = ("draft", "approved") if to_status == "rejected" else ("draft",)
+        if draft is None or draft["status"] not in allowed:
             return False
         draft.update(status=to_status, decided_by=decided_by)
         return True
@@ -203,10 +226,11 @@ class FakeRepo:
         offset: int = 0,
         viewer: str | None = None,
         assigned_to: str | None = None,
+        newest_first: bool = False,
     ) -> list[dict]:
         """The stored incidents, paged as the database pages them."""
         end = None if limit is None else offset + limit
-        return self.incidents[offset:end]
+        return (self.incidents[::-1] if newest_first else self.incidents)[offset:end]
 
     def count_incidents(self, viewer: str | None = None, assigned_to: str | None = None) -> int:
         """How many incidents are stored."""
@@ -284,6 +308,18 @@ def wait_until(condition: Callable[[], bool], timeout_s: float = 5.0) -> None:
     while not condition():
         assert time.monotonic() < end, "timed out"
         time.sleep(0.01)
+
+
+@pytest.mark.parametrize(
+    ("backup", "left"),
+    [("", {"m-1": 440, "m-2": 440}), ("m-3", {"m-1": 440, "m-2": 440, "m-3": 80})],
+)
+def test_quota_lists_each_model_with_its_own_limit(make_service, backup, left) -> None:
+    repo = FakeRepo()
+    repo.requests_today = lambda model: 10
+    models = {"llm_model_default": "m-1", "llm_model_fallback": "m-2", "llm_model_backup": backup}
+    quota = make_service(repo, llm_rpd=500, llm_backup_rpd=100, **models).quota()
+    assert quota["left"] == left and quota["limit_per_model"] == 450
 
 
 def test_incident_text_is_masked_before_it_is_stored(make_service) -> None:
@@ -469,6 +505,31 @@ def test_analyze_is_429_once_the_run_queue_is_full(make_service) -> None:
     assert "already queued or running" in refused.json()["error"]
     assert repo.started == ["INC-5001", "INC-5002"]  # the refused run left no row behind
     assert again.json()["run_id"] == first.json()["run_id"]  # a repeat still gets its run
+
+
+def test_the_daily_limit_counts_one_persons_new_analyses_only(make_service) -> None:
+    repo = FakeRepo()
+    repo.incidents += [stored_incident(f"INC-500{n}") for n in range(1, 4)]
+    service = make_service(repo, runs_per_user_per_day=2)
+    service.deps.gateway = object()
+    release = threading.Event()
+    service.graph.on_start = lambda state: release.wait(5)
+    with api(service) as client:
+        first, _, repeated, refused = (
+            client.post("/analyze", json={"incident_id": f"INC-500{n}"}) for n in (1, 2, 1, 3)
+        )
+        release.set()
+    assert repeated.json()["run_id"] == first.json()["run_id"]  # still running, so not a new one
+    assert refused.status_code == 429 and "2 analyses" in refused.json()["error"]
+    assert int(refused.headers["retry-after"]) > 0
+    service = make_service(repo, runs_per_user_per_day=2)
+    service.start_run("INC-5003", started_by="lead-1", wait=True)  # no model, nothing to save
+    service.deps.gateway = object()
+    service.start_run("INC-5003", started_by="ops-2", wait=True)
+    service.start_run("INC-5003", wait=True)  # the evaluation
+    service = make_service(repo, runs_per_user_per_day=0)  # off
+    service.deps.gateway = object()
+    service.start_run("INC-5003", started_by="lead-1", wait=True)
 
 
 def test_posts_past_the_per_minute_limit_are_429(make_service) -> None:
@@ -665,6 +726,7 @@ def test_the_deadline_starts_when_a_worker_picks_the_run_up(make_service) -> Non
     release.set()
     wait_until(lambda: "INC-5002" in deadlines)
     assert deadlines["INC-5002"] >= released_at + service.deps.settings.run_deadline_s
+    assert service.graph.durability == "sync"  # so a crash never repeats a finished step
 
 
 def test_shutdown_lets_a_running_analysis_finish(make_service) -> None:
@@ -991,18 +1053,163 @@ def test_bad_drafts_are_refused(make_service, setup, path, body, code) -> None:
     assert repo.drafts == []
 
 
-def test_a_draft_is_decided_once(make_service) -> None:
+def test_a_report_names_the_withdrawn_fixes_it_cites(make_service, monkeypatch) -> None:
+    repo = FakeRepo()
+    service = make_service(repo)
+    cited = {
+        "kb:LRN-0007#c1": {"kind": "document", "doc_id": "LRN-0007"},
+        "kb:KI-001#c1": {"kind": "document", "doc_id": "KI-001"},
+        "log:7": {"kind": "log"},
+    }
+    monkeypatch.setattr(rca_service, "describe", lambda run, log_lines: cited)
+    asked = []
+    repo.withdrawn_fixes = lambda ids: asked.append(ids) or [{"doc_id": "LRN-0007"}]
+    assert service.get_run(RUN_ID)["withdrawn_fixes"] == [{"doc_id": "LRN-0007"}]
+    assert asked == [["KI-001", "LRN-0007"]]
+
+
+def test_a_draft_keeps_one_line_per_step(make_service) -> None:
+    repo = FakeRepo()
+    fixed_incident(repo)
+    with api(make_service(repo)) as client:
+        fix = "Stop  it\n\n  Start it\nmail ops-team@example.com"
+        draft = client.post("/incidents/INC-5001/kb-drafts", json=draft_body(fix=fix)).json()
+    lines = draft["fix"].split("\n")
+    assert lines[:2] == ["Stop it", "Start it"] and lines[2].startswith("mail <EMAIL_")
+
+
+def test_a_document_is_a_masked_draft_and_an_update_needs_fix_steps(
+    make_service, monkeypatch
+) -> None:
+    repo = FakeRepo()
+    service = make_service(repo)
+    sections = {"KI-001": {"Resolution": "1. Do it."}, "DOC-001": {"Overview": "About it."}}
+
+    def kb_document(doc_id: str) -> dict:
+        """Two documents, one without fix steps."""
+        if doc_id not in sections:
+            raise rca_service.NotFound(f"document {doc_id} not found")
+        return {"sections": sections[doc_id]}
+
+    monkeypatch.setattr(service, "kb_document", kb_document)
+    with api(service) as client:
+        new = client.post("/kb-documents", json=draft_body())
+        update = client.post("/kb-documents", json=draft_body(replaces_doc_id="KI-001"))
+        codes = [
+            client.post("/kb-documents", json=draft_body(replaces_doc_id=doc_id)).status_code
+            for doc_id in ("DOC-001", "KI-999", "not an id")
+        ]
+    assert new.status_code == update.status_code == 201
+    assert "<EMAIL_" in new.json()["fix"] and new.json()["created_by"] == "lead-1"
+    assert new.json()["replaces_doc_id"] is None
+    assert update.json()["replaces_doc_id"] == "KI-001"
+    assert codes == [409, 404, 422] and len(repo.drafts) == 2
+
+
+def web_run(**suggestion: Any) -> dict:
+    """A run of INC-5001 whose solution from the web was accepted."""
+    step = {"action": "Start the broker.", "risk": "low", "how": "h", "check": "c", "source": 2}
+    found = {
+        "decision": "accepted",
+        "cause": "The broker is down",
+        "steps": [step, step | {"action": "Look again", "how": "", "check": ""}],
+        "sources": [{"number": 2, "title": "t", "url": "https://example.org/a"}],
+    }
+    return {
+        "run_id": RUN_ID,
+        "incident_id": "INC-5001",
+        "status": "completed",
+        "reviews": [],
+        "report": {"origin_service": "unlisted-system"},
+        "steps": [{"output": {"knowledge": {"query_codes": ["CFG-4001", "x"]}}}],
+        "web_suggestion": found | suggestion,
+    }
+
+
+def web_service(make_service, monkeypatch, run: dict) -> tuple[RCAService, FakeRepo]:
+    """A service with that run and its fixed incident."""
+    repo = FakeRepo()
+    fixed_incident(repo)
+    repo.status_history = lambda incident_id: [
+        {"to_status": "resolved", "comment": "orders move again", "verified_check": None}
+    ]
+    service = make_service(repo)
+    monkeypatch.setattr(service, "get_run", lambda run_id: run)
+    monkeypatch.setattr(service, "run_incident", lambda run_id: "INC-5001")
+    return service, repo
+
+
+def test_the_web_solution_that_fixed_it_becomes_a_draft(make_service, monkeypatch) -> None:
+    service, _ = web_service(make_service, monkeypatch, web_run())
+    path = f"/runs/{RUN_ID}/web-suggestion/kb-draft"
+    with api(service) as client:
+        saved, again = client.post(path), client.post(path)
+    draft = saved.json()
+    assert saved.status_code == 201 and again.status_code == 409
+    assert (draft["status"], draft["incident_id"]) == ("draft", "INC-5001")
+    assert draft["cause"] == "The broker is down"
+    assert draft["fix"] == "Start the broker. How: h. Check: c.\nLook again."
+    assert draft["verification"] == "orders move again"
+    assert draft["source_urls"] == ["https://example.org/a"]
+    assert draft["origin_service"] is None and draft["error_codes"] == ["CFG-4001"]
+
+
+def test_web_steps_too_long_for_a_draft_keep_their_actions(make_service, monkeypatch) -> None:
+    long = {"action": "a" * 290, "risk": "low", "how": "h" * 390, "check": "c" * 290, "source": 2}
+    run = web_run(steps=[long] * 5)
+    service, _ = web_service(make_service, monkeypatch, run)
+    assert service.draft_web_solution(RUN_ID, "ops-1")["fix"] == "\n".join(["a" * 290] * 5)
+
+
+@pytest.mark.parametrize("decision", [None, "rejected"])
+def test_only_an_accepted_web_solution_becomes_a_draft(make_service, monkeypatch, decision) -> None:
+    service, repo = web_service(make_service, monkeypatch, web_run(decision=decision))
+    with pytest.raises(rca_service.Conflict, match="no accepted solution"):
+        service.draft_web_solution(RUN_ID, "ops-1")
+    assert repo.drafts == []
+
+
+def test_a_web_solution_is_not_saved_before_the_incident_is_fixed(
+    make_service, monkeypatch
+) -> None:
+    service, repo = web_service(make_service, monkeypatch, web_run())
+    repo.incidents[0]["status"] = "open"
+    with pytest.raises(rca_service.Conflict, match="as fixed"):
+        service.draft_web_solution(RUN_ID, "ops-1")
+
+
+def test_only_a_published_fix_can_be_withdrawn(make_service) -> None:
+    repo = FakeRepo()
+    fixed_incident(repo)
+    with api(make_service(repo)) as client:
+        client.post("/incidents/INC-5001/kb-drafts", json=draft_body())
+        early = client.post("/kb-drafts/1/decision", json={"decision": "withdraw"})
+        repo.drafts[0] |= {"status": "published", "published_doc_id": "LRN-0001"}
+        withdrawn = client.post("/kb-drafts/1/decision", json={"decision": "withdraw"})
+        twice = client.post("/kb-drafts/1/decision", json={"decision": "withdraw"})
+        listed = client.get("/kb-drafts", params={"status": "withdrawn"})
+    assert early.status_code == twice.status_code == 409
+    assert withdrawn.json()["withdrawn_by"] == "lead-1"
+    assert [draft["draft_id"] for draft in listed.json()] == [1]
+
+
+def test_an_approved_draft_can_be_rejected_until_it_is_published(make_service) -> None:
     repo = FakeRepo()
     fixed_incident(repo)
     with api(make_service(repo)) as client:
         client.post("/incidents/INC-5001/kb-drafts", json=draft_body())
         approved = client.post("/kb-drafts/1/decision", json={"decision": "approve"})
-        twice = client.post("/kb-drafts/1/decision", json={"decision": "reject"})
+        twice = client.post("/kb-drafts/1/decision", json={"decision": "approve"})
+        rejected = client.post("/kb-drafts/1/decision", json={"decision": "reject"})
+        repo.drafts[0]["status"] = "published"
+        late = client.post("/kb-drafts/1/decision", json={"decision": "reject"})
         missing = client.post("/kb-drafts/9/decision", json={"decision": "approve"})
         bad_status = client.get("/kb-drafts", params={"status": "live"})
     assert approved.status_code == 200
     assert (approved.json()["status"], approved.json()["decided_by"]) == ("approved", "lead-1")
     assert twice.status_code == 409 and "already approved" in twice.json()["error"]
+    assert rejected.status_code == 200 and rejected.json()["status"] == "rejected"
+    assert late.status_code == 409
     assert missing.status_code == 404
     assert bad_status.status_code == 422
 

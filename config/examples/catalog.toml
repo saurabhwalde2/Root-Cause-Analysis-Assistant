@@ -36,6 +36,12 @@ tier = "core"
 owner_team = "team-payments"
 retired = true                      # old runs still open; it is not offered for new work
 
+# Optional: with this ID the pages offer "Not listed / other" for systems missing from this file.
+[[services]]
+id = "unlisted-system"
+tier = "core"
+owner_team = "not known"
+
 [[error_codes]]                     # 2 to 6 capitals, a hyphen, 4 digits
 code = "PAYDB-1001"
 service = "payment-api"

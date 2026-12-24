@@ -16,6 +16,7 @@ CLEAN_UP = (
     "DELETE FROM app.analysis_runs WHERE incident_id IN "
     "(SELECT incident_id FROM app.incidents WHERE created_by = %(name)s)",
     "DELETE FROM app.incidents WHERE created_by = %(name)s",
+    "DELETE FROM app.user_changes WHERE %(name)s IN (username, changed_by)",
     "DELETE FROM app.users WHERE username = %(name)s",
 )
 
@@ -27,7 +28,7 @@ def account(settings: Settings, role: str = "member") -> Iterator[tuple[str, str
     accounts = Accounts(Repository(lambda: connect(settings, "owner", autocommit=True)))
     accounts.register(username, PASSWORD)
     if role == "lead":
-        accounts.change_user(username, "lead", None)
+        accounts.change_user(username, "lead", None, "rca-user")
     try:
         yield username, accounts.sign_in(username, PASSWORD)
     finally:

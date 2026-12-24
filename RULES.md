@@ -5,7 +5,7 @@ Non-negotiable rules for anyone changing this code, human or AI assistant. If a 
 ## Architecture
 
 1. Layers: Contracts (`schemas/`, `taxonomy.py`) may be imported by every layer and import only Pydantic and the standard library. Every other module imports only from its own layer or below: interface → application → domain → capabilities → infrastructure. `tests/unit/test_layers.py` enforces this.
-2. LangGraph is imported only in `src/rca/orchestration/`. `google.genai` is imported only in `src/rca/llm/gemini_client.py`.
+2. LangGraph is imported only in `src/rca/orchestration/`. `google.genai` is imported only in `src/rca/llm/gemini_client.py`, and only `src/rca/llm/groq_client.py` calls Groq. Only `src/rca/web/tavily_client.py` calls Tavily (web search).
 3. Agents are plain functions: `run(inp: Model, ctx: AgentContext) -> Model`. They do no I/O except through the ports on `ctx`.
 4. Every LLM call goes through `LLMGateway.generate_structured` and has a Pydantic response schema. Never parse free text with regex.
 5. Agents communicate only through `RCAState`. Each agent writes one output field, plus the shared `budget`, `activated_agents` and `errors`.
@@ -24,8 +24,8 @@ Non-negotiable rules for anyone changing this code, human or AI assistant. If a 
 
 ## Budgets and limits
 
-15. Per run: ≤ 5 LLM calls (2 reserved for solution and verifier), ≤ 18 k tokens, ≤ 2 search attempts, ≤ 1 regeneration, recursion limit 25, 180 s deadline. Per prompt: ≤ 8 k input tokens. Per agent turn: ≤ 3 tool calls.
-16. Don't set Gemini temperature, top_p or top_k. Use `thinking_level`.
+15. Per run: ≤ 5 LLM calls (2 reserved for solution and verifier) and ≤ 18 k tokens, plus one web search and one call of up to 10 k tokens for it when the cause is unknown or undocumented; ≤ 2 search attempts, ≤ 1 regeneration, recursion limit 25, 180 s deadline. Per prompt: ≤ 8 k input tokens. Per agent turn: ≤ 3 tool calls.
+16. Don't set temperature, top_p or top_k, for Gemini or Groq. Use `thinking_level`.
 17. Model IDs come from settings. Never hard-code a model name.
 18. Tunable numbers live in `config/rca.env`, not in code.
 

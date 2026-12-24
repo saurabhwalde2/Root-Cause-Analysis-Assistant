@@ -6,8 +6,10 @@ already finished is simply recorded, so "Approve" works on every report.
 """
 
 import logging
+import math
 import threading
 import time
+from collections.abc import Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from concurrent.futures import wait as wait_for
 from datetime import UTC, datetime, timedelta
@@ -17,25 +19,48 @@ from zoneinfo import ZoneInfo
 import psycopg
 from pydantic import ValidationError
 
-from rca.agents.intake import build_incident
+from rca.agents.intake import analysis_window, build_incident
 from rca.db.pool import DatabaseClaim
-from rca.orchestration.graph import build_graph, resume_with, run_config
+from rca.orchestration.budget import allowance
+from rca.orchestration.graph import build_graph, continue_with, resume_with, run_config
 from rca.orchestration.nodes import NodeFailed
 from rca.privacy.masking import mask_text
-from rca.schemas.api import IncidentCreate, KbDraftCreate, KbDraftDecision, StatusChange
+from rca.schemas.api import (
+    IncidentCreate,
+    KbDocumentCreate,
+    KbDraftCreate,
+    KbDraftDecision,
+    PastedText,
+    StatusChange,
+    WebDecision,
+)
+from rca.schemas.incident import IncidentInput
 from rca.schemas.state import Budget, HumanReview, RCAState, RunMode
+from rca.schemas.tools import KbDocArgs
 from rca.services.dashboard import IST, Bucket, incident_status, summarize, trend
 from rca.services.deps import Deps
+from rca.services.log_files import UnreadableFile
+from rca.services.pasted_logs import MAX_ENTRIES, read_paste
 from rca.services.references import describe
+from rca.services.web_draft import draft_from_web
+from rca.tools.kb_tools import get_kb_doc
 
 log = logging.getLogger(__name__)
 PACIFIC = ZoneInfo("America/Los_Angeles")
 STATUS_WORDS = {"open": "not fixed yet", "in_progress": "being worked on", "resolved": "fixed"}
 MAX_COMMENT = 2000
 MAX_VERIFIED_CHECK = 500
+MAX_WEB_REASON = 500
+PREVIEW_LINES = 200  # pasted lines sent back for checking; the counts cover them all
 # How long a stopping API lets analyses finish; stop_grace_period in docker-compose.yml is longer.
 SHUTDOWN_WAIT_S = 30.0
 FIGURES_MAX_AGE_S = 10.0  # how often an open dashboard asks (REFRESH_SECONDS in ui/dashboard.py)
+
+
+def _quota_day() -> tuple[datetime, datetime]:
+    """When the model's daily allowance was last reset and when it is reset next."""
+    today = datetime.now(PACIFIC).replace(hour=0, minute=0, second=0, microsecond=0)
+    return today, today + timedelta(days=1)  # in local time, so right across a clock change
 
 
 class NotFound(LookupError):
@@ -47,7 +72,12 @@ class Conflict(RuntimeError):
 
 
 class Busy(RuntimeError):
-    """Too many runs are queued or running to accept another (HTTP 429)."""
+    """No further analysis is accepted for now (HTTP 429)."""
+
+    def __init__(self, message: str, retry_after_s: int = 30) -> None:
+        """Keep the wait; a run takes well under its 180 s deadline, so a slot frees soon."""
+        super().__init__(message)
+        self.retry_after_s = retry_after_s
 
 
 class InvalidInput(ValueError):
@@ -76,6 +106,7 @@ class RCAService:
         self.deps = deps
         self.default_run_mode = default_run_mode
         self.graph = build_graph(deps, checkpointer)
+        self._saves_steps = checkpointer is not None
         self._pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="rca-run")
         self._futures: set[Future] = set()  # those runs' workers, for shutdown
         self._live: set[str] = set()  # runs this process has queued or is running
@@ -94,9 +125,13 @@ class RCAService:
         offset: int = 0,
         viewer: str | None = None,
         assigned_to: str | None = None,
+        newest_first: bool = False,
     ) -> list[dict]:
-        """Stored incidents, oldest first: `limit` after skipping `offset` (all if no limit)."""
-        return self.deps.repo.list_incidents(limit, offset, viewer, assigned_to)
+        """Stored incidents: `limit` after skipping `offset` (all if no limit).
+
+        Oldest first unless `newest_first`.
+        """
+        return self.deps.repo.list_incidents(limit, offset, viewer, assigned_to, newest_first)
 
     def count_incidents(self, viewer: str | None = None, assigned_to: str | None = None) -> int:
         """How many incidents are stored."""
@@ -220,6 +255,92 @@ class RCAService:
         """This person opened the incident, so it is no longer a new assignment for them."""
         self.deps.repo.mark_assignment_seen(incident_id, username)
 
+    # ------------------------------------------------------------------ pasted logs
+    def add_logs(self, incident_id: str, body: PastedText, pasted_by: str) -> dict:
+        """Read pasted log text or a log file and return what was found; store it if `body.save`.
+
+        Everything is masked before it is returned or stored. The lines are read by analyses of
+        this incident only. Raises NotFound, InvalidInput (nothing to read, not such a file, too
+        many lines, a column it lacks, or a system this database does not hold) and Conflict
+        (the same text is already there).
+        """
+        incident = self.get_incident(incident_id)
+        secret = self.deps.settings.require("pseudonym_secret").encode()
+        try:
+            paste = read_paste(
+                body.text,
+                incident["reported_at"],
+                body.service,
+                ZoneInfo(body.timezone),
+                secret,
+                body.format,
+                body.columns,
+            )
+        except UnreadableFile as exc:
+            raise InvalidInput(str(exc)) from None
+        if missing := set(paste.columns.values()) - set(paste.names):
+            raise InvalidInput(f"the file has no column called {', '.join(sorted(missing))}")
+        # A file whose message column is unknown is answered with its columns, to choose from.
+        asks_for_columns = bool(paste.names) and "message" not in paste.columns and not body.save
+        if not paste.entries and not asks_for_columns:
+            raise InvalidInput("there is no text to read")
+        # Skipped rows count: the file was read only just past the limit, so later rows are lost.
+        if len(paste.entries) + paste.skipped > MAX_ENTRIES:
+            raise InvalidInput(f"that is more than {MAX_ENTRIES:,} log lines; add fewer")
+        named = {entry.service.value for entry in paste.entries}
+        if unknown := named - self.deps.repo.service_ids():  # the catalog can list more
+            raise InvalidInput(
+                f"this database does not have {', '.join(sorted(unknown))} yet; "
+                "run rca-migrate to add it, or choose another system"
+            )
+        paste_id = None
+        if body.save:
+            rows = [
+                (e.ts, e.service.value, e.level, e.error_code, e.message, e.correlation_id)
+                for e in paste.entries
+            ]
+            paste_id = self.deps.repo.add_pasted_logs(
+                incident_id, pasted_by, paste.text_hash, paste.without_time, rows
+            )
+            if paste_id is None:
+                raise Conflict(f"this text was already added to {incident_id}")
+            log.info("%d pasted log lines added to %s", len(rows), incident_id)
+        window = analysis_window(incident["reported_at"], self.deps.settings)
+        return {
+            "paste_id": paste_id,
+            "lines": len(paste.entries),
+            "without_time": paste.without_time,
+            "outside_window": sum(
+                not window.start <= entry.ts <= window.end for entry in paste.entries
+            ),
+            "window_start": window.start,
+            "window_end": window.end,
+            "masked": paste.masked,
+            "skipped": paste.skipped,
+            "unknown_systems": paste.unknown_systems,
+            "column_names": paste.names,
+            "columns": paste.columns,
+            "preview": [
+                {
+                    "ts": entry.ts,
+                    "service": entry.service.value,
+                    "level": entry.level,
+                    "error_code": entry.error_code,
+                    "message": entry.message,
+                }
+                for entry in paste.entries[:PREVIEW_LINES]
+            ],
+        }
+
+    def remove_logs(self, incident_id: str, paste_id: int, removed_by: str) -> None:
+        """Leave a paste out of later analyses. Its lines stay, as older reports cite them.
+
+        Raises NotFound if the incident has no such paste, or it is removed already.
+        """
+        if not self.deps.repo.remove_pasted_logs(incident_id, paste_id, removed_by):
+            raise NotFound(f"{incident_id} has no pasted logs with number {paste_id}")
+        log.info("pasted logs %d removed from %s", paste_id, incident_id)
+
     # ------------------------------------------------------------------ incident status
     def incident_status(self, incident_id: str) -> dict:
         """The incident's status set by engineers, its version, and every change so far."""
@@ -283,11 +404,18 @@ class RCAService:
         return self.incident_status(incident_id)
 
     # ------------------------------------------------------------------ learned fixes
-    def create_kb_draft(self, incident_id: str, body: KbDraftCreate, created_by: str) -> dict:
+    def create_kb_draft(
+        self,
+        incident_id: str,
+        body: KbDraftCreate,
+        created_by: str,
+        source_urls: Sequence[str] = (),
+    ) -> dict:
         """Store a known-problem draft written from a fixed incident; return it.
 
         Only an incident marked fixed (resolved) can teach anything, and it can have one draft
-        waiting at a time. Free text is masked before it is stored. Raises NotFound, Conflict,
+        waiting at a time. `source_urls` are the web pages the fix came from. Free text is masked
+        before it is stored. Raises NotFound, Conflict,
         or InvalidInput if masking makes a field too long.
         """
         incident = self.deps.repo.get_incident(incident_id)
@@ -297,25 +425,93 @@ class RCAService:
             raise Conflict(f"mark {incident_id} as fixed before saving it as a known problem")
         if self.deps.repo.open_kb_draft(incident_id):
             raise Conflict(f"{incident_id} already has a known-problem draft waiting for review")
-        draft = body.model_dump(mode="json")
-        for field in ("title", "symptoms", "cause", "fix", "verification"):
-            if draft[field]:
-                draft[field] = " ".join(self._mask(draft[field]).split())
-        try:
-            KbDraftCreate.model_validate(draft)
-        except ValidationError:
-            raise InvalidInput(
-                "a field is too long once personal data is masked; shorten it"
-            ) from None
+        draft = self._masked_draft(body)
         try:
             draft_id = self.deps.repo.create_kb_draft(
-                {**draft, "incident_id": incident_id, "created_by": created_by}
+                {
+                    **draft,
+                    "incident_id": incident_id,
+                    "created_by": created_by,
+                    "source_urls": list(source_urls),
+                }
             )
         except psycopg.errors.UniqueViolation:  # stored by another request since the check
             raise Conflict(
                 f"{incident_id} already has a known-problem draft waiting for review"
             ) from None
         log.info("known-problem draft %s written from %s", draft_id, incident_id)
+        return self._kb_draft(draft_id)
+
+    def _masked_draft(self, body: KbDraftCreate) -> dict:
+        """The draft's fields, masked and on one line each; the fix keeps a line per step."""
+        draft = body.model_dump(mode="json")
+        for field in ("title", "symptoms", "cause", "verification"):
+            if draft[field]:
+                draft[field] = " ".join(self._mask(draft[field]).split())
+        lines = (" ".join(line.split()) for line in self._mask(draft["fix"]).splitlines())
+        draft["fix"] = "\n".join(line for line in lines if line)
+        try:
+            type(body).model_validate(draft)
+        except ValidationError:
+            raise InvalidInput(
+                "a field is too long once personal data is masked; shorten it"
+            ) from None
+        return draft
+
+    def draft_web_solution(self, run_id: str, created_by: str) -> dict:
+        """Save the web solution that fixed a run's incident as a known-problem draft; return it.
+
+        Raises NotFound for an unknown run, Conflict if its suggestion was not accepted, and
+        whatever `create_kb_draft` raises.
+        """
+        run = self.get_run(run_id)
+        web = run.get("web_suggestion") or {}
+        if web.get("decision") != "accepted":
+            raise Conflict(f"run {run_id} has no accepted solution from the web")
+        incident_id = run["incident_id"]
+        incident = self.get_incident(incident_id)
+        history = self.deps.repo.status_history(incident_id)
+        body = draft_from_web(incident, run, history)
+        urls = [source["url"] for source in web["sources"]]
+        return self.create_kb_draft(incident_id, body, created_by, urls)
+
+    # ------------------------------------------------------------------ knowledge base
+    def list_kb_documents(self, text: str | None, limit: int, offset: int) -> list[dict]:
+        """A page of the documents search can find, optionally those whose labels hold `text`."""
+        return self.deps.repo.list_kb_documents(text, limit, offset)
+
+    def count_kb_documents(self, text: str | None) -> int:
+        """How many documents there are for the same words."""
+        return self.deps.repo.count_kb_documents(text)
+
+    def kb_document(self, doc_id: str) -> dict:
+        """One document with its text by section; raises NotFound if search cannot find it."""
+        labels = self.deps.repo.get_kb_document(doc_id)
+        if labels is None:
+            raise NotFound(f"document {doc_id} not found")
+        with self.deps.agent_ro() as conn:
+            doc = get_kb_doc(KbDocArgs(doc_id=doc_id), conn)
+        return {**labels, "sections": doc.sections if doc else {}}
+
+    def create_kb_document(self, body: KbDocumentCreate, created_by: str) -> dict:
+        """Store a new document, or a new version of one, as a draft for a lead; return it.
+
+        Raises NotFound if the document to replace is not in use, Conflict if it has no fix steps
+        (the draft's fields cannot hold its text) or another new version is waiting, and
+        InvalidInput if masking makes a field too long.
+        """
+        old_id = body.replaces_doc_id
+        if old_id and "Resolution" not in self.kb_document(old_id)["sections"]:
+            raise Conflict(f"{old_id} has no fix steps, so it cannot be updated here")
+        try:
+            draft_id = self.deps.repo.create_kb_draft(
+                {**self._masked_draft(body), "created_by": created_by}
+            )
+        except psycopg.errors.UniqueViolation:
+            raise Conflict(
+                f"a new version of {old_id} is already waiting on the Learned fixes page"
+            ) from None
+        log.info("knowledge-base draft %s written", draft_id)
         return self._kb_draft(draft_id)
 
     def _kb_draft(self, draft_id: int) -> dict:
@@ -343,11 +539,19 @@ class RCAService:
         return self.deps.repo.count_kb_drafts(status, viewer, incident_id)
 
     def decide_kb_draft(self, draft_id: int, decision: KbDraftDecision, decided_by: str) -> dict:
-        """Approve a waiting draft for publishing, or reject it; return the draft.
+        """Approve, reject or withdraw a draft; return it.
 
-        Raises NotFound for an unknown draft and Conflict if it was already decided.
+        A waiting draft can be approved or rejected, an approved one still rejected, and only a
+        published one withdrawn.
+
+        Raises NotFound for an unknown draft and Conflict if it is not in the right state.
         """
         draft = self._kb_draft(draft_id)
+        if decision.decision == "withdraw":
+            if not self.deps.repo.withdraw_kb_draft(draft_id, decided_by):
+                raise Conflict(f"draft {draft_id} is {draft['status']}, not published")
+            log.info("learned fix %s withdrawn", draft["published_doc_id"])
+            return self._kb_draft(draft_id)
         to_status = "approved" if decision.decision == "approve" else "rejected"
         if not self.deps.repo.decide_kb_draft(draft_id, to_status, decided_by):
             raise Conflict(f"draft {draft_id} is already {draft['status']}")
@@ -359,26 +563,36 @@ class RCAService:
 
     # ------------------------------------------------------------------ runs
     def start_run(
-        self, incident_id: str, run_mode: RunMode | None = None, wait: bool = False
+        self,
+        incident_id: str,
+        run_mode: RunMode | None = None,
+        wait: bool = False,
+        started_by: str | None = None,
     ) -> str:
         """Start an analysis and return its run ID; `wait=True` runs it in this thread.
 
         If this process already has a run queued or running for the incident, that run's ID
         is returned and nothing new starts, so repeated clicks do not spend the quota again.
-        Raises Busy when RUN_QUEUE_MAX runs are already queued or running.
+        Raises Busy when RUN_QUEUE_MAX runs are already queued or running, or, with the model on,
+        `started_by` has started RUNS_PER_USER_PER_DAY today. The evaluation names nobody, so
+        it has no limit.
         """
         run_mode = run_mode or self.default_run_mode
         row = self.deps.repo.get_incident(incident_id)
         if row is None:
             raise NotFound(f"incident {incident_id} not found")
         settings = self.deps.settings
-        incident = build_incident(row, settings)  # before the run is registered: it can raise
+        # Both before the run is registered, because they can raise.
+        incident = build_incident(row, settings)
+        pastes = self.deps.repo.pasted_logs(incident_id)
         # The check and the insert share the lock, so two requests cannot both start a run.
         with self._live_lock:
             live = self._live_by_incident.get(incident_id)
             if live:
                 log.info("run already in progress for %s", incident_id, extra={"run_id": live})
                 return live
+            if started_by and self.deps.gateway is not None:  # without a model, nothing to save
+                self._check_daily_limit(started_by)
             # The executor's queue has no bound of its own; without this, every distinct
             # incident posted would hold a run row and a checkpoint until a worker got to it.
             if len(self._live) >= settings.run_queue_max:
@@ -386,39 +600,78 @@ class RCAService:
                     f"{len(self._live)} analyses are already queued or running; "
                     "try again in a minute"
                 )
-            run_id = self.deps.repo.start_run(incident_id, run_mode, settings.llm_model_default)
+            run_id = self.deps.repo.start_run(
+                incident_id, run_mode, settings.llm_model_default, started_by
+            )
             self._live.add(run_id)
             self._live_by_incident[incident_id] = run_id
         self._figures_changed()
-        initial = RCAState(
+        initial = self._initial_state(run_id, run_mode, incident, pastes)
+        log.info("run started for %s (%s)", incident_id, run_mode, extra={"run_id": run_id})
+        if wait:
+            self._execute(initial)
+        else:
+            self._submit(initial)
+        return run_id
+
+    def _initial_state(
+        self, run_id: str, run_mode: RunMode, incident: IncidentInput, pastes: list[dict]
+    ) -> RCAState:
+        """What a run knows before its first step."""
+        settings = self.deps.settings
+        return RCAState(
             run_id=run_id,
             run_mode=run_mode,
             deadline_at=0.0,  # set by _execute when a worker starts the run
             incident=incident,
+            paste_ids=[paste["paste_id"] for paste in pastes],
+            pasted_without_time=any(paste["without_time"] for paste in pastes),
             budget=Budget(
                 max_llm_calls=settings.llm_max_calls_per_run if self.deps.gateway else 0,
                 max_tokens=settings.llm_max_tokens_per_run,
             ),
         )
-        log.info("run started for %s (%s)", incident_id, run_mode, extra={"run_id": run_id})
-        if wait:
-            self._execute(initial)
-        else:
-            future = self._pool.submit(self._execute, initial)
-            self._futures.add(future)
-            future.add_done_callback(self._futures.discard)
-        return run_id
 
-    def _execute(self, initial: RCAState) -> None:
-        """Run the graph to completion or to the review pause; never raises."""
+    def _submit(self, state: RCAState, time_left_s: float | None = None) -> None:
+        """Hand a run to a worker thread."""
+        future = self._pool.submit(self._execute, state, time_left_s)
+        self._futures.add(future)
+        future.add_done_callback(self._futures.discard)
+
+    def _check_daily_limit(self, username: str) -> None:
+        """Raise Busy if this person has started as many analyses today as one person may."""
+        limit = self.deps.settings.runs_per_user_per_day
+        today, reset = _quota_day()
+        if not limit or self.deps.repo.runs_since(username, today) < limit:
+            return
+        wait_s = max(1, math.ceil((reset - datetime.now(UTC)).total_seconds()))
+        hours = math.ceil(wait_s / 3600)
+        raise Busy(
+            f"you have started {limit} {'analysis' if limit == 1 else 'analyses'} today, the most "
+            f"one person may; try again in {hours} {'hour' if hours == 1 else 'hours'}",
+            wait_s,
+        )
+
+    def _execute(self, initial: RCAState, time_left_s: float | None = None) -> None:
+        """Run the graph to completion or to the review pause; never raises.
+
+        With `time_left_s`, continue a cut-off run after its last saved step; `initial` is then
+        the state it had reached.
+        """
         # The clock starts now, not when the run was queued: a run that waited for a worker
         # would otherwise start with part of its time gone and fall back to the evidence-only
         # report.
-        deadline_at = time.time() + self.deps.settings.run_deadline_s
-        initial = initial.model_copy(update={"deadline_at": deadline_at})
+        start: Any
+        if time_left_s is None:
+            deadline_at = time.time() + self.deps.settings.run_deadline_s
+            start = initial.model_copy(update={"deadline_at": deadline_at})
+        else:
+            start = continue_with(
+                {"deadline_at": time.time() + time_left_s, "budget": initial.budget}
+            )
         incident_id = initial.incident.incident_id
         try:
-            self._run_graph(initial)
+            self._run_graph(initial.run_id, start)
         except Exception:  # nobody reads the worker's result, so this log line is the only sign
             log.exception("the run's result could not be saved", extra={"run_id": initial.run_id})
         finally:
@@ -428,11 +681,12 @@ class RCAService:
                     del self._live_by_incident[incident_id]
             self._figures_changed()
 
-    def _run_graph(self, initial: RCAState) -> None:
-        """Invoke the graph and record how the run ended."""
-        run_id = initial.run_id
+    def _run_graph(self, run_id: str, start: Any) -> None:
+        """Invoke the graph with `start` and record how the run ended."""
         try:
-            result = self.graph.invoke(initial, run_config(run_id))
+            # "sync" saves each step before the next begins. By default it is saved meanwhile, so
+            # after a crash a finished step could run again and spend its model calls twice.
+            result = self.graph.invoke(start, run_config(run_id), durability="sync")
         except NodeFailed as exc:
             self._fail(run_id, str(exc))
             return
@@ -467,6 +721,7 @@ class RCAService:
                 self.deps.settings.llm_model_fallback,
                 deterministic=deterministic,
                 error=error,
+                backup_model=self.deps.settings.llm_model_backup,
             )
 
         try:
@@ -493,6 +748,8 @@ class RCAService:
         run["references"] = (
             {} if run["status"] == "running" else describe(run, self.deps.repo.log_lines)
         )
+        cited = sorted({info["doc_id"] for info in run["references"].values() if "doc_id" in info})
+        run["withdrawn_fixes"] = self.deps.repo.withdrawn_fixes(cited) if cited else []
         if run["status"] == "awaiting_review":
             snapshot = self.graph.get_state(run_config(run_id))
             for pending in snapshot.interrupts:
@@ -578,12 +835,26 @@ class RCAService:
                 raise Conflict(f"run {run_id} is {run['status']}; it cannot be reviewed now")
         return self.get_run(run_id)
 
+    def decide_web_suggestion(self, run_id: str, body: WebDecision, decided_by: str) -> dict:
+        """Record whether the solution from the web is worth trying; return the run.
+
+        A later decision replaces the earlier one. The reason is masked. Raises InvalidInput if
+        that makes it too long, NotFound for an unknown run and Conflict if there is nothing to
+        decide.
+        """
+        reason = self._mask((body.reason or "").strip()) or None
+        if reason and len(reason) > MAX_WEB_REASON:
+            raise InvalidInput("the reason is too long once personal data is masked; shorten it")
+        self.run_incident(run_id)
+        if not self.deps.repo.decide_web_suggestion(run_id, body.decision, reason, decided_by):
+            raise Conflict(f"run {run_id} has no solution from the web to accept or reject")
+        log.info("web suggestion %s", body.decision, extra={"run_id": run_id})
+        return self.get_run(run_id)
+
     def _resume(self, run_id: str, review: HumanReview) -> None:
-        """Continue a paused run with `review`; a failing step marks the run failed."""
+        """Continue a paused run with `review`."""
         try:
             self.graph.invoke(resume_with(review.model_dump(mode="json")), run_config(run_id))
-        except NodeFailed as exc:
-            self._fail(run_id, str(exc))
         finally:
             self._figures_changed()
 
@@ -602,30 +873,81 @@ class RCAService:
                 "the comment or a step note is too long once personal data is masked; shorten it"
             ) from None
 
-    def sweep_orphans(self) -> int:
-        """Fail runs a previous process left running; return how many.
+    def recover_runs(self) -> int:
+        """Continue the runs a crash cut off; fail those that cannot go on and return how many.
 
         For the API's start only, once it holds the database: no other process runs its mode, so
         its leftovers are dead at any age. An evaluation may be running, so its runs must be old.
         """
-        failed = self.deps.repo.sweep_orphans(self.default_run_mode, self._orphan_age_s())
+        going_on = []
+        # Without a checkpointer nothing is saved, so there is nothing to continue from.
+        for run in self.deps.repo.cut_off_runs(self.default_run_mode) if self._saves_steps else []:
+            if run["again"]:  # it may be what brings the process down
+                continue
+            try:
+                going_on.append(self._where_cut_off(run["run_id"], run["incident_id"]))
+            except Exception:  # e.g. saved by an older version; the run is failed below
+                log.exception("the run cannot be continued", extra={"run_id": run["run_id"]})
+        failed = self.deps.repo.sweep_orphans(
+            self.default_run_mode, self._orphan_age_s(), [state.run_id for state, _ in going_on]
+        )
         if failed:
             log.warning("marked %d interrupted run(s) as failed", failed)
+        for state, time_left_s in going_on:
+            with self._live_lock:
+                self._live.add(state.run_id)
+                self._live_by_incident[state.incident.incident_id] = state.run_id
+            log.warning("continuing an interrupted run", extra={"run_id": state.run_id})
+            self._submit(state, time_left_s)
         return failed
 
+    def _where_cut_off(self, run_id: str, incident_id: str) -> tuple[RCAState, float | None]:
+        """The state a cut-off run had reached and its seconds left, None if it never started.
+
+        The time and the model calls used before the crash still count, whether or not the step
+        that used them was saved.
+        """
+        repo, settings = self.deps.repo, self.deps.settings
+        open_steps = repo.close_cut_off_steps(run_id)
+        saved = self.graph.get_state(run_config(run_id))
+        if "incident" not in saved.values:  # nothing saved, or only an empty first checkpoint
+            incident = build_incident(self.get_incident(incident_id), settings)
+            pastes = repo.pasted_logs(incident_id)
+            return self._initial_state(run_id, self.default_run_mode, incident, pastes), None
+        state = RCAState.model_validate(saved.values)
+        calls, tokens = repo.run_spent(run_id)
+        # A request that was on its way when the process died is stored nowhere.
+        calls += any(allowance(agent, state.budget) for agent in open_steps)
+        budget = state.budget.model_copy(
+            update={
+                "llm_calls_used": max(calls, state.budget.llm_calls_used),
+                "tokens_used": max(tokens, state.budget.tokens_used),
+            }
+        )
+        time_left_s = state.deadline_at - datetime.fromisoformat(str(saved.created_at)).timestamp()
+        return state.model_copy(update={"budget": budget}), max(0.0, time_left_s)
+
     def quota(self) -> dict:
-        """Today's free-tier requests per model, and when the quota day resets."""
+        """Today's free-tier requests per model, and when the quota day resets.
+
+        `limit_per_model` is Gemini's; the backup provider's model has its own.
+        """
         settings = self.deps.settings
-        limit = int(settings.llm_rpd * settings.llm_rpd_stop_fraction)
-        models = dict.fromkeys([settings.llm_model_default, settings.llm_model_fallback])
-        used = {model: self.deps.repo.requests_today(model) for model in models}
-        now_pt = datetime.now(PACIFIC)
-        reset = (now_pt + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+        models = dict.fromkeys(
+            [settings.llm_model_default, settings.llm_model_fallback, settings.llm_model_backup]
+        )
+        limits = {
+            model: int(settings.model_limits(model).rpd * settings.llm_rpd_stop_fraction)
+            for model in models
+            if model
+        }
+        used = {model: self.deps.repo.requests_today(model) for model in limits}
+        _, reset = _quota_day()
         return {
             "llm_enabled": self.deps.gateway is not None,
-            "limit_per_model": limit,
+            "limit_per_model": limits[settings.llm_model_default],
             "used": used,
-            "left": {model: max(0, limit - count) for model, count in used.items()},
+            "left": {model: max(0, limits[model] - count) for model, count in used.items()},
             "resets_at": reset.isoformat(),
             "resets_at_ist": reset.astimezone(IST).strftime("%Y-%m-%d %H:%M IST"),
             "checked_at": datetime.now(UTC).isoformat(),

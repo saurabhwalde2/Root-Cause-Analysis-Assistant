@@ -27,6 +27,7 @@ AGENT = "knowledge_search"
 MAX_CODES = 6
 MAX_PLAIN_MESSAGES = 2
 QUERY_LIMIT = 500  # characters
+MAX_RESOLUTION_CHARS = 4_000  # keeps the report prompt well under LLM_MAX_INPUT_TOKENS
 
 
 class SearchQuery(NamedTuple):
@@ -163,7 +164,7 @@ def run(
 
 
 def _resolution(knowledge: KnowledgeResult, ctx: AgentContext) -> KbHit | None:
-    """The best document's Resolution chunk, unless the search already returned it.
+    """The best document's whole Resolution, unless the search already returned all of it.
 
     Search ranks chunks by how well they match the symptoms, so a document's Resolution section
     rarely makes the top five; without it the solution writes fix steps from general knowledge.
@@ -177,9 +178,13 @@ def _resolution(knowledge: KnowledgeResult, ctx: AgentContext) -> KbHit | None:
         return None
     doc: KbDocView | None = outcome.result
     chunk_id = doc.section_chunks.get("Resolution") if doc else None
-    if doc is None or chunk_id is None or chunk_id in {hit.chunk_id for hit in knowledge.hits}:
+    if doc is None or chunk_id is None:
         return None
     content = f"Resolution: {doc.sections['Resolution']}"
+    if any(hit.chunk_id == chunk_id and content in hit.content for hit in knowledge.hits):
+        return None
+    if len(content) > MAX_RESOLUTION_CHARS:
+        content = f"{content[:MAX_RESOLUTION_CHARS]} (cut here: the document has more)"
     return best.model_copy(update={"chunk_id": chunk_id, "content": content})
 
 

@@ -7,6 +7,7 @@ graph (integration/test_graph_e2e.py), the restart sweep (integration/test_error
 """
 
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -182,6 +183,7 @@ class StepDeps:
         allowance: int,
         deadline: float | None,
         tokens_left: int | None = None,
+        paste_ids: Sequence[int] = (),
     ) -> AgentContext:
         """An AgentContext over fake tools, like Deps.context."""
         return AgentContext(

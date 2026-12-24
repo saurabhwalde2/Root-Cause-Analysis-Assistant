@@ -46,6 +46,13 @@ class LogFindings(BaseModel):
     truncated: bool = False  # some error clusters or messages were left out
     started_earlier: bool = False  # errors were under way at the earliest start we may read
 
+    def outside_window(self) -> bool:
+        """Whether errors come from lines added to the incident with a time outside the window."""
+        return any(
+            cluster.first_seen < self.window_start or cluster.last_seen > self.window_end
+            for cluster in self.clusters
+        )
+
 
 class Hypothesis(BaseModel):
     """A candidate root cause with its origin, references and score."""
