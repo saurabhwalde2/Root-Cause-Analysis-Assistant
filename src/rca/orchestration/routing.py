@@ -72,17 +72,19 @@ def _longest_failure_chain(first_errors: dict[ServiceId, datetime], skew_ms: int
     """
     tolerance = timedelta(milliseconds=skew_ms)
 
-    def longest_from(service: ServiceId) -> int:
-        """The longest ordered chain of callers above `service`."""
+    def longest_from(service: ServiceId, below: frozenset[ServiceId]) -> int:
+        """The longest ordered chain of callers above `service`, none of them in `below`."""
+        chain = below | {service}  # services can call each other in a ring
         callers = [
             caller
             for caller in first_errors
-            if service in SERVICES[caller].depends_on
+            if caller not in chain
+            and service in SERVICES[caller].depends_on
             and first_errors[caller] >= first_errors[service] - tolerance
         ]
-        return 1 + max((longest_from(caller) for caller in callers), default=0)
+        return 1 + max((longest_from(caller, chain) for caller in callers), default=0)
 
-    return max((longest_from(service) for service in first_errors), default=0)
+    return max((longest_from(service, frozenset()) for service in first_errors), default=0)
 
 
 def has_recent_change(state: RCAState, skew_ms: int) -> str | None:
@@ -148,16 +150,36 @@ def review_reasons(state: RCAState, threshold: float) -> list[str]:
         reasons.append("root cause unknown")
     if state.verification and state.verification.verdict == "needs_human":
         reasons.append("verifier: needs human")
+    if state.verification and not state.verification.llm_checked and not report.deterministic:
+        reasons.append("fact check did not run")
+    if state.used_backup_provider:
+        reasons.append("backup AI provider worked on this report")
+    reasons += _moved_origin(report, state.correlation)
     if state.incident.severity == Severity.SEV1:
         reasons.append("SEV1 incident")
     if (state.log_findings and state.log_findings.truncated) or (
         state.correlation and state.correlation.truncated
     ):
         reasons.append("busy window: not every log line was read")
+    if state.log_findings and state.log_findings.started_earlier:
+        reasons.append("errors already present at the start of the logs: it may have begun earlier")
+    if state.pasted_without_time:
+        reasons.append("pasted lines without a time: which failure came first is uncertain")
+    if state.log_findings and state.log_findings.outside_window():
+        reasons.append("added lines from outside the analysis window: check they belong here")
     if report.root_cause_category != RootCauseCategory.UNKNOWN:
         reasons += _unclear_origin(state.correlation)
         reasons += competing_evidence(state.log_findings, state.correlation, state.change)
     return reasons
+
+
+def _moved_origin(report: RootCauseReport, correlation: CorrelationReport | None) -> list[str]:
+    """A review reason naming both services when the report moves the origin correlation found."""
+    found = correlation.origin_service if correlation else None
+    if found is None or report.origin_service == found:
+        return []
+    named = report.origin_service or "unknown"
+    return [f"starting service differs: report says {named}, logs point to {found}"]
 
 
 def _unclear_origin(correlation: CorrelationReport | None) -> list[str]:
@@ -222,6 +244,22 @@ def _failed_services(
     return failed
 
 
+def needs_web_search(state: RCAState) -> str | None:
+    """Why the web is worth asking: our own documents do not explain this failure. None if they do.
+
+    Each of these also sends the report to a person (an unknown cause, or a capped confidence).
+    """
+    knowledge = state.knowledge
+    if knowledge is not None and not knowledge.relevant:
+        return "no known problem matches"
+    if knowledge is not None and knowledge.origin_code and not knowledge.origin_code_known:
+        return f"no known problem mentions {knowledge.origin_code}"
+    report = final_report(state)
+    if report is not None and report.root_cause_category == RootCauseCategory.UNKNOWN:
+        return "root cause unknown"
+    return None
+
+
 def route_after_verify(state: RCAState, threshold: float = 0.6) -> str:
     """Regenerate once if asked and affordable; else review or finalize."""
     verification, budget = state.verification, state.budget
@@ -230,3 +268,14 @@ def route_after_verify(state: RCAState, threshold: float = 0.6) -> str:
     if wants_revision and can_regenerate:
         return "regenerate"
     return "review" if review_reasons(state, threshold) else "final"
+
+
+def route_to_review(state: RCAState, threshold: float, web_on: Callable[[], bool]) -> str:
+    """As `route_after_verify`, with the web search on the way to a review that needs it.
+
+    Only for people's own analyses: web results change, so evaluation scores would too.
+    """
+    route = route_after_verify(state, threshold)
+    if route == "review" and state.run_mode == "demo" and web_on() and needs_web_search(state):
+        return "web"
+    return route

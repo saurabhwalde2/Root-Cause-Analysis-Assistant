@@ -1,10 +1,17 @@
-"""Fixed vocabularies shared by every layer: categories, services and error codes.
+"""Vocabularies shared by every layer: categories, services and error codes.
 
+Categories are fixed here. Services and error codes come from a catalog file: the one the
+environment variable RCA_CATALOG names, or the demo's (catalogs/demo.toml).
 This module belongs to the contracts layer, so it imports nothing but the standard library.
 """
 
+import os
+import re
+import tomllib
 from dataclasses import dataclass
 from enum import StrEnum
+from pathlib import Path
+from typing import Any
 
 
 class RootCauseCategory(StrEnum):
@@ -22,22 +29,97 @@ class RootCauseCategory(StrEnum):
     UPSTREAM_RATE_LIMIT = "UPSTREAM_RATE_LIMIT"
     AUTH_KEY_MISMATCH = "AUTH_KEY_MISMATCH"
     DB_MIGRATION_LOCK = "DB_MIGRATION_LOCK"
+    # Internal IT support (the "it" domain); the shop never uses these two.
+    ADDRESS_POOL_EXHAUSTED = "ADDRESS_POOL_EXHAUSTED"
+    CREDENTIAL_ATTACK = "CREDENTIAL_ATTACK"
     UNKNOWN = "UNKNOWN"
 
 
-# The services of the simulated system, external provider included. A comment, not a docstring:
-# the enum's docstring would go into the query_logs tool schema the model is shown.
-class ServiceId(StrEnum):
-    API_GATEWAY = "api-gateway"
-    AUTH_SERVICE = "auth-service"
-    ORDER_SERVICE = "order-service"
-    PAYMENT_SERVICE = "payment-service"
-    INVENTORY_SERVICE = "inventory-service"
-    NOTIFICATION_SERVICE = "notification-service"
-    REDIS_CACHE = "redis-cache"
-    POSTGRES_PAYMENTS = "postgres-payments"
-    KAFKA_BROKER = "kafka-broker"
-    EXT_PAYMENT_PROVIDER = "ext-payment-provider"
+# --------------------------------------------------------------------------- catalog file
+class CatalogError(ValueError):
+    """The catalog file is missing or wrong, or does not match the database."""
+
+
+TIERS = ("edge", "core", "data", "external")
+_SERVICE_FIELDS = {
+    "id": str,
+    "tier": str,
+    "owner_team": str,
+    "depends_on": list,
+    "emits_logs": bool,
+    "domain": str,
+    "one_below": str,
+    "retired": bool,
+}
+_CODE_FIELDS = {"code": str, "service": str, "meaning": str, "points_to": str, "benign": bool}
+
+
+def load_catalog(path: Path) -> dict[str, list[dict[str, Any]]]:
+    """Read and check a catalog file; raise CatalogError naming the first mistake."""
+    try:
+        data = tomllib.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+        raise CatalogError(f"catalog {path}: {exc}") from None
+
+    def fail(message: str) -> None:
+        raise CatalogError(f"catalog {path}: {message}")
+
+    if set(data) - {"services", "error_codes"}:
+        fail("only [[services]] and [[error_codes]] are allowed")
+    services, codes = data.get("services", []), data.get("error_codes", [])
+    if not services:
+        fail("it lists no services")
+    for entries, key, fields, required in (
+        (services, "id", _SERVICE_FIELDS, ("id", "tier", "owner_team")),
+        (codes, "code", _CODE_FIELDS, ("code", "service", "meaning")),
+    ):
+        seen: set[str] = set()
+        for entry in entries:
+            name = entry.get(key)
+            for field, value in entry.items():
+                if field not in fields:
+                    fail(f"{name}: unknown field {field!r}")
+                if not isinstance(value, fields[field]):
+                    fail(f"{name}: {field} must be a {fields[field].__name__}")
+            for field in required:
+                if not entry.get(field):
+                    fail(f"{name}: {field} is missing")
+            if name in seen:
+                fail(f"{name} is listed twice")
+            seen.add(name)
+
+    ids = {service["id"] for service in services}
+    for service in services:
+        name = service["id"]
+        if not re.fullmatch(r"[a-z][a-z0-9-]{1,59}", name):
+            fail(f"{name!r}: use lower-case letters, digits and hyphens")
+        if service["tier"] not in TIERS:
+            fail(f"{name}: tier must be one of {', '.join(TIERS)}")
+        for other in [*service.get("depends_on", []), service.get("one_below", name)]:
+            if other not in ids:
+                fail(f"{name}: unknown service {other!r}")
+    for code in codes:
+        if not re.fullmatch(r"[A-Z]{2,6}-\d{4}", code["code"]):
+            fail(f"{code['code']!r}: a code is 2 to 6 capitals, a hyphen and 4 digits")
+        for other in (code["service"], code.get("points_to", code["service"])):
+            if other not in ids:
+                fail(f"{code['code']}: unknown service {other!r}")
+    return {"services": services, "error_codes": codes}
+
+
+USES_DEMO_CATALOG = not os.environ.get("RCA_CATALOG")
+_CATALOG = load_catalog(
+    Path(os.environ.get("RCA_CATALOG") or Path(__file__).with_name("catalogs") / "demo.toml")
+)
+
+# The catalog's services, external providers included, as an enum so every model and tool
+# schema lists them. It has no docstring on purpose: one would go into the query_logs tool
+# schema the model is shown. `module` lets saved checkpoints find the class again.
+ServiceId = StrEnum(
+    "ServiceId",
+    {entry["id"].upper().replace("-", "_"): entry["id"] for entry in _CATALOG["services"]},
+    module=__name__,
+)
 
 
 class Severity(StrEnum):
@@ -87,57 +169,64 @@ class ServiceInfo:
     owner_team: str
     depends_on: tuple[ServiceId, ...]
     emits_logs: bool = True
+    domain: str = ""  # the demo's two simulated systems: "shop" or "it"
+    one_below: ServiceId | None = None  # sits one hop below this one, whatever the calls say
+    retired: bool = False  # old runs still name it; not offered for new work
 
 
-_SERVICE_LIST = (
+_SERVICE_LIST = tuple(
     ServiceInfo(
-        ServiceId.API_GATEWAY,
-        "edge",
-        "team-edge",
-        (ServiceId.AUTH_SERVICE, ServiceId.ORDER_SERVICE),
-    ),
-    ServiceInfo(ServiceId.AUTH_SERVICE, "core", "team-identity", (ServiceId.REDIS_CACHE,)),
-    ServiceInfo(
-        ServiceId.ORDER_SERVICE,
-        "core",
-        "team-orders",
-        (ServiceId.PAYMENT_SERVICE, ServiceId.INVENTORY_SERVICE, ServiceId.KAFKA_BROKER),
-    ),
-    ServiceInfo(
-        ServiceId.PAYMENT_SERVICE,
-        "core",
-        "team-payments",
-        (ServiceId.POSTGRES_PAYMENTS, ServiceId.EXT_PAYMENT_PROVIDER),
-    ),
-    ServiceInfo(ServiceId.INVENTORY_SERVICE, "core", "team-inventory", (ServiceId.REDIS_CACHE,)),
-    ServiceInfo(
-        ServiceId.NOTIFICATION_SERVICE, "core", "team-notifications", (ServiceId.KAFKA_BROKER,)
-    ),
-    ServiceInfo(ServiceId.REDIS_CACHE, "data", "team-platform", ()),
-    ServiceInfo(ServiceId.POSTGRES_PAYMENTS, "data", "team-dba", ()),
-    ServiceInfo(ServiceId.KAFKA_BROKER, "data", "team-platform", ()),
-    ServiceInfo(
-        ServiceId.EXT_PAYMENT_PROVIDER, "external", "vendor-payments", (), emits_logs=False
-    ),
+        service_id=ServiceId(entry["id"]),
+        tier=entry["tier"],
+        owner_team=entry["owner_team"],
+        depends_on=tuple(ServiceId(name) for name in entry.get("depends_on", [])),
+        emits_logs=entry.get("emits_logs", True),
+        domain=entry.get("domain", ""),
+        one_below=ServiceId(entry["one_below"]) if "one_below" in entry else None,
+        retired=entry.get("retired", False),
+    )
+    for entry in _CATALOG["services"]
 )
 
 SERVICES: dict[ServiceId, ServiceInfo] = {info.service_id: info for info in _SERVICE_LIST}
+# Stands for any system the catalog does not have; None if the catalog leaves it out.
+UNLISTED = parse_service("unlisted-system")
+
+
+def services_in(domain: str) -> tuple[ServiceId, ...]:
+    """The services of one simulated system ("shop" or "it"), in catalogue order."""
+    return tuple(info.service_id for info in _SERVICE_LIST if info.domain == domain)
+
+
+def active_services() -> tuple[ServiceId, ...]:
+    """The services offered for new work: all but the retired ones, in catalogue order."""
+    return tuple(info.service_id for info in _SERVICE_LIST if not info.retired)
 
 
 def _compute_depths() -> dict[ServiceId, int]:
-    """Hops below the edge for every service (api-gateway = 0), by breadth-first search."""
-    depths = {ServiceId.API_GATEWAY: 0}
-    frontier = [ServiceId.API_GATEWAY]
-    while frontier:
-        next_frontier = []
-        for parent in frontier:
-            for child in SERVICES[parent].depends_on:
-                if child not in depths:
-                    depths[child] = depths[parent] + 1
-                    next_frontier.append(child)
-        frontier = next_frontier
-    # notification-service consumes from kafka-broker; it is not called through the gateway
-    depths[ServiceId.NOTIFICATION_SERVICE] = depths[ServiceId.KAFKA_BROKER] + 1
+    """Hops below the nearest edge service (edge = 0), by breadth-first search.
+
+    Services no edge leads to are counted from the ones nothing depends on.
+    """
+    called = {name for info in _SERVICE_LIST for name in info.depends_on}
+    edges = [info.service_id for info in _SERVICE_LIST if info.tier == "edge"]
+    uncalled = [info.service_id for info in _SERVICE_LIST if info.service_id not in called]
+    depths: dict[ServiceId, int] = {}
+    for roots in (edges, uncalled):
+        frontier = [service for service in roots if service not in depths]
+        depths.update(dict.fromkeys(frontier, 0))
+        while frontier:
+            next_frontier = []
+            for parent in frontier:
+                for child in SERVICES[parent].depends_on:
+                    if child not in depths:
+                        depths[child] = depths[parent] + 1
+                        next_frontier.append(child)
+            frontier = next_frontier
+    for info in _SERVICE_LIST:
+        depths.setdefault(info.service_id, 0)  # only services that call each other in a ring
+        if info.one_below:
+            depths[info.service_id] = depths.get(info.one_below, 0) + 1
     return depths
 
 
@@ -145,7 +234,7 @@ _DEPTHS = _compute_depths()
 
 
 def dependency_depth(service: ServiceId) -> int:
-    """How many hops `service` sits below the edge (api-gateway = 0)."""
+    """How many hops `service` sits below the nearest edge service (edge = 0)."""
     return _DEPTHS[service]
 
 
@@ -186,69 +275,15 @@ class ErrorCode:
     benign: bool = False  # normal background noise (client errors, slow-query warnings)
 
 
-_ERROR_CODE_LIST = (
-    # api-gateway
+_ERROR_CODE_LIST = tuple(
     ErrorCode(
-        "GW-5020",
-        ServiceId.API_GATEWAY,
-        "a service behind the gateway returned an error (HTTP 502)",
-    ),
-    ErrorCode(
-        "GW-5030", ServiceId.API_GATEWAY, "a service behind the gateway is not available (HTTP 503)"
-    ),
-    ErrorCode(
-        "GW-4011",
-        ServiceId.API_GATEWAY,
-        "request refused because the login was not accepted (HTTP 401)",
-    ),
-    ErrorCode(
-        "GW-4290", ServiceId.API_GATEWAY, "a client sent too many requests (HTTP 429)", benign=True
-    ),
-    # auth-service
-    ErrorCode("AUTH-4010", ServiceId.AUTH_SERVICE, "login token signature could not be verified"),
-    ErrorCode("AUTH-4011", ServiceId.AUTH_SERVICE, "login token is not valid yet"),
-    ErrorCode("AUTH-4012", ServiceId.AUTH_SERVICE, "wrong username or password", benign=True),
-    ErrorCode("NET-5300", ServiceId.AUTH_SERVICE, "DNS lookup of a host name failed"),
-    # order-service
-    ErrorCode(
-        "ORD-5001", ServiceId.ORDER_SERVICE, "order could not be built because a value was empty"
-    ),
-    ErrorCode("ORD-5003", ServiceId.ORDER_SERVICE, "a call to another service timed out"),
-    ErrorCode("ORD-5110", ServiceId.ORDER_SERVICE, "order event could not be published"),
-    ErrorCode("ORD-4040", ServiceId.ORDER_SERVICE, "order not found", benign=True),
-    ErrorCode("CFG-4001", ServiceId.ORDER_SERVICE, "a required configuration key is missing"),
-    # payment-service
-    ErrorCode("PAY-4012", ServiceId.PAYMENT_SERVICE, "no free database connection in time"),
-    ErrorCode(
-        "PAY-4290", ServiceId.PAYMENT_SERVICE, "payment provider refused the request (HTTP 429)"
-    ),
-    ErrorCode(
-        "PAY-5004",
-        ServiceId.PAYMENT_SERVICE,
-        "database query timed out",
-        points_to=ServiceId.POSTGRES_PAYMENTS,
-    ),
-    ErrorCode(
-        "PAY-5041",
-        ServiceId.PAYMENT_SERVICE,
-        "payment provider did not respond in time",
-        points_to=ServiceId.EXT_PAYMENT_PROVIDER,
-    ),
-    ErrorCode("TLS-4950", ServiceId.PAYMENT_SERVICE, "secure (TLS) connection could not be set up"),
-    # inventory, notifications and data services
-    ErrorCode("INV-5031", ServiceId.INVENTORY_SERVICE, "reading from the cache timed out"),
-    ErrorCode(
-        "SYS-1370", ServiceId.INVENTORY_SERVICE, "container killed because it ran out of memory"
-    ),
-    ErrorCode(
-        "NOTIF-4301", ServiceId.NOTIFICATION_SERVICE, "message consumer has fallen too far behind"
-    ),
-    ErrorCode("KAFKA-1001", ServiceId.KAFKA_BROKER, "broker disk is full"),
-    ErrorCode("REDIS-2001", ServiceId.REDIS_CACHE, "cache command was slow (warning)"),
-    ErrorCode("DB-5301", ServiceId.POSTGRES_PAYMENTS, "query gave up waiting for a table lock"),
-    ErrorCode(
-        "DB-2001", ServiceId.POSTGRES_PAYMENTS, "database query was slow (warning)", benign=True
-    ),
+        code=entry["code"],
+        service=ServiceId(entry["service"]),
+        meaning=entry["meaning"],
+        points_to=ServiceId(entry["points_to"]) if "points_to" in entry else None,
+        benign=entry.get("benign", False),
+    )
+    for entry in _CATALOG["error_codes"]
 )
 
 ERROR_CODES: dict[str, ErrorCode] = {entry.code: entry for entry in _ERROR_CODE_LIST}

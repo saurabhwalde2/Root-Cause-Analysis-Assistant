@@ -1,6 +1,7 @@
 """How many LLM calls each node may spend, with calls reserved for the steps still to come.
 
 An optional call runs only if, afterwards, the solution (1) and the verifier (1) can still run.
+The web search has a call of its own on top: by then an unknown cause can have used all the others.
 """
 
 from rca.schemas.state import Budget
@@ -22,6 +23,8 @@ def allowance(node: str, budget: Budget) -> int:
         return min(2, left)
     if node == "verifier":
         return min(1, left)
+    if node == "web_search":
+        return 1
     return 0
 
 

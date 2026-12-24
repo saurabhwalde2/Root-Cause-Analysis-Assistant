@@ -17,9 +17,12 @@ class Answer(BaseModel):
     category: str
 
 
-def context(client: ScriptedClient, allowance: int = 2, tokens: int | None = None) -> AgentContext:
+def context(
+    client: ScriptedClient, allowance: int = 2, tokens: int | None = None, **over: str
+) -> AgentContext:
     """An AgentContext over the real gateway and a scripted client."""
-    settings = make_settings(llm_rpm=60000, llm_rpd=100, llm_output_allowance_tokens=500)
+    limits = {"llm_rpm": 60000, "llm_rpd": 100, "llm_output_allowance_tokens": 500}
+    settings = make_settings(**limits, **over)
     gateway = GeminiGateway(client, settings, MemoryStore(), b"s", sleep=lambda s: None)
     return AgentContext(
         settings=settings,
@@ -36,7 +39,8 @@ def ask(ctx: AgentContext) -> None:
 
 
 def test_a_failed_repair_still_charges_both_calls_and_their_tokens() -> None:
-    ctx = context(ScriptedClient(RawResponse(text="no", tokens_in=300), RawResponse(text="no")))
+    client = ScriptedClient(RawResponse(text="no", tokens_in=300), RawResponse(text="no"))
+    ctx = context(client, llm_model_default="m", llm_model_fallback="m")
     with pytest.raises(LLMBadOutput):
         ask(ctx)
     assert ctx.calls_used == 2 and ctx.tokens_in == 300

@@ -1,5 +1,4 @@
-# Used when the UI runs on the host (uv run streamlit run src/rca/ui/streamlit_app.py).
-# The Docker ui service passes the same options on its command line.
+# Read by the UI on the host and in Docker (the image holds a copy).
 [server]
 headless = true
 
@@ -10,7 +9,6 @@ gatherUsageStats = false
 toolbarMode = "minimal"
 
 # Cool slate paper, deep-blue ink, deep teal for actions (see src/rca/ui/style.py).
-# Keep in step with the theme options on the ui service in docker-compose.yml.
 [theme]
 base = "light"
 primaryColor = "#0F6973"
@@ -22,3 +20,4 @@ font = "sans-serif"
 headingFont = "serif"
 codeFont = "monospace"
 baseRadius = "small"
+headingFontSizes = ["1.875rem", "1.5rem", "1.25rem"]

@@ -1,4 +1,8 @@
-"""The simulated system: hosts, normal latencies, and the call tree of each request type."""
+"""The simulated shop: hosts, normal latencies, and the call tree of each request type.
+
+`Topology` bundles them so the log simulator can run another system the same way (the internal
+IT services live in it_topology.py).
+"""
 
 from dataclasses import dataclass, field
 
@@ -95,6 +99,20 @@ REQUEST_TYPES: dict[str, tuple[float, Call]] = {
     ),
     "login": (0.20, Call(ServiceId.API_GATEWAY, "POST /login", (_token_check,))),
 }
+
+
+@dataclass(frozen=True)
+class Topology:
+    """One simulated system: its hosts, latencies, caller timeouts and request types."""
+
+    hosts: dict[ServiceId, tuple[str, ...]]
+    base_latency_ms: dict[ServiceId, tuple[int, int]]
+    call_timeout_ms: dict[ServiceId, int]
+    request_types: dict[str, tuple[float, Call]]
+    traffic_scale: float = 1.0  # multiplies the shop's request rate (about 5 a minute)
+
+
+SHOP_TOPOLOGY = Topology(HOSTS, BASE_LATENCY_MS, CALL_TIMEOUT_MS, REQUEST_TYPES)
 
 
 def emits_logs(service: ServiceId) -> bool:

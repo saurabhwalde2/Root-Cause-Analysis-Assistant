@@ -42,9 +42,11 @@ class IncidentCheck:
 def main() -> None:
     """Entry point: retrieval and baseline numbers for one split, no model calls."""
     parser = argparse.ArgumentParser()
-    parser.add_argument("--split", choices=("dev", "test"), default="dev")
+    parser.add_argument("--split", choices=("dev", "test", "it"), default="dev")
     split = parser.parse_args().split
-    settings = get_settings()
+    # Documents learned from fixed incidents may come from evaluation incidents and would
+    # hand the answers back, so evaluation searches the curated knowledge base only.
+    settings = get_settings().model_copy(update={"rag_include_learned": False})
 
     with connect(settings, "eval") as conn, conn.cursor(row_factory=dict_row) as cursor:
         labels = {

@@ -1,0 +1,65 @@
+# Example service catalog. Copy it to config/my_catalog.toml and list your own services.
+# Every field is explained in docs/REAL_DATA_DESIGN.md (A1).
+
+[[services]]
+id = "web-shop"
+tier = "edge"                       # edge | core | data | external
+owner_team = "team-web"
+depends_on = ["payment-api"]
+
+[[services]]
+id = "payment-api"
+tier = "core"
+owner_team = "team-payments"
+depends_on = ["payments-db", "card-provider"]
+
+[[services]]
+id = "payments-db"
+tier = "data"
+owner_team = "team-dba"
+
+[[services]]
+id = "card-provider"
+tier = "external"
+owner_team = "vendor-cards"
+emits_logs = false                  # its logs are not in your exports
+
+[[services]]
+id = "night-reports"                # no edge service calls it
+tier = "core"
+owner_team = "team-data"
+depends_on = ["payments-db"]
+
+[[services]]
+id = "old-billing"
+tier = "core"
+owner_team = "team-payments"
+retired = true                      # old runs still open; it is not offered for new work
+
+# Optional: with this ID the pages offer "Not listed / other" for systems missing from this file.
+[[services]]
+id = "unlisted-system"
+tier = "core"
+owner_team = "not known"
+
+[[error_codes]]                     # 2 to 6 capitals, a hyphen, 4 digits
+code = "PAYDB-1001"
+service = "payment-api"
+meaning = "no free database connection in time"
+
+[[error_codes]]
+code = "PAY-5041"
+service = "payment-api"
+meaning = "card provider did not respond in time"
+points_to = "card-provider"         # the dependency this error blames
+
+[[error_codes]]
+code = "WEB-5020"
+service = "web-shop"
+meaning = "a service behind the shop returned an error"
+
+[[error_codes]]
+code = "WEB-4040"
+service = "web-shop"
+meaning = "page not found"
+benign = true                       # normal background noise

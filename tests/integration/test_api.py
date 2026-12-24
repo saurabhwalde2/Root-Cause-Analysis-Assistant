@@ -4,6 +4,7 @@ import time
 
 import pytest
 from fastapi.testclient import TestClient
+from tests.accounts import account
 
 from rca.api.main import create_app
 from rca.db.pool import connect
@@ -27,7 +28,9 @@ def client(settings, db_available):
         svc = RCAService(deps, saver, default_run_mode="test")
         return svc, lambda: (svc.shutdown(), pool.close(), deps.close())
 
-    with TestClient(create_app(factory), base_url="http://localhost") as c:
+    app = create_app(factory)
+    with TestClient(app, base_url="http://localhost") as c, account(settings, "lead") as (_, token):
+        c.headers["Authorization"] = f"Bearer {token}"
         if not c.get("/incidents").json():
             pytest.skip("no dataset loaded")
         yield c
@@ -47,6 +50,10 @@ def wait_for(client: TestClient, run_id: str, timeout: float = 60) -> dict:
 def test_health(client) -> None:
     body = client.get("/health").json()
     assert body["status"] == "ok" and body["db"] is True
+
+
+def test_the_incident_list_carries_the_ticket_text(client) -> None:
+    assert all(item["symptom"] for item in client.get("/incidents").json())
 
 
 def test_analyze_returns_202_and_the_run_ends_awaiting_review(client) -> None:
@@ -114,7 +121,7 @@ def test_unknown_or_malformed_run_is_404(client) -> None:
     assert client.post("/analyze", json={"incident_id": "INC-999998"}).status_code == 404
 
 
-def test_free_text_with_quotes_round_trips(client) -> None:
+def test_free_text_with_quotes_round_trips(client, settings) -> None:
     text = "can't connect; DB says 'too many clients' -- \"retry\" didn't help"
     body = {
         "incident_id": f"INC-{int(time.time()) % 900000 + 100000}",
@@ -124,8 +131,17 @@ def test_free_text_with_quotes_round_trips(client) -> None:
         "reported_at": "2026-11-02T10:48:00Z",
     }
     r = client.post("/incidents", json=body)
-    assert r.status_code == 201 and r.json()["symptom"] == text
-    assert client.post("/incidents", json=body).status_code == 409
+    try:
+        assert r.status_code == 201 and r.json()["symptom"] == text
+        assert client.post("/incidents", json=body).status_code == 409
+    finally:
+        # The database is shared with the demo, where a leftover would count on the dashboard.
+        # Only this test's own incident is deleted: on a 409 the ID belonged to someone else.
+        if r.status_code == 201:
+            with connect(settings, "owner", autocommit=True) as conn:
+                conn.execute(
+                    "DELETE FROM app.incidents WHERE incident_id = %s", (body["incident_id"],)
+                )
 
 
 def test_quota_endpoint(client) -> None:
@@ -171,3 +187,25 @@ def test_reading_an_old_run_this_process_still_holds_leaves_it_running(client, s
         service.deps.repo.finish_run(
             queued, "failed", settings.llm_model_fallback, False, "test cleanup"
         )
+
+
+def test_the_latest_run_is_the_one_the_dashboard_shows(client) -> None:
+    rows = client.get("/dashboard").json()["incidents"]
+    analysed = [row for row in rows if row["run_id"]][:3]
+    never = [row for row in rows if not row["run_id"]][:1]
+    assert analysed and never
+    for row in analysed + never:
+        run = client.get(f"/incidents/{row['incident_id']}/latest-run").json()["run"]
+        assert (run and run["run_id"]) == row["run_id"]
+
+
+def test_dashboard_counts_every_incident_once(client) -> None:
+    body = client.get("/dashboard").json()
+    incidents = client.get("/incidents").json()
+    assert body["run_mode"] == "test"  # this client's runs; demo runs are not counted here
+    assert body["total"] == len(incidents) == len(body["incidents"])
+    assert sum(body["counts"].values()) == body["total"]
+    assert sum(body["resolutions"].values()) == body["total"]
+    assert sum(sum(counts.values()) for counts in body["by_level"].values()) == body["total"]
+    hourly = client.get("/dashboard", params={"bucket": "hour"}).json()
+    assert sum(point["reported"] for point in hourly["trend"]) <= body["total"]

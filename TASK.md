@@ -1,212 +1,736 @@
 # TASK.md
 
-Current phase: **POC done** · Status: D4 done; test split run twice. The second run (2026-12-01, commit `36b38d5`) meets every metric target and beats the no-LLM baseline on fix coverage (0.88 vs 0.83, same rule); top-1 ties at 17/17 (spec §8.2 half met). Four workflow bugs fixed, and fix coverage is now scored on the full step · Last updated: 2026-12-01
+Current phase: **POC done, launch review in progress** · Last updated: 2026-12-24
 
-## D1: Foundations
+Phases D1 to D4 are finished; their checklists are in [docs/history/TASK_2026-11-28_to_2026-12-17.md](docs/history/TASK_2026-11-28_to_2026-12-17.md).
 
-- [ ] D1.1 Verify facts. **Owner action:** create the Gemini key in AI Studio (restricted to the Generative Language API), put it in `.env`, record RPM/RPD for the two models, confirm no billing account is linked. Then run `scripts/smoke_gemini.py`.
-- [x] D1.2 Docs v1: README, REQUIREMENTS, ARCHITECTURE, DESIGN, RULES, AGENTS, CLAUDE, TASK, DATA_DICTIONARY; outlines of SECURITY, TEST_PLAN, EVALUATION, ANALYTICS
-- [x] D1.3 uv project, Ruff, pytest, config (`config/rca.env` + `.env`), taxonomy, contracts, layer tests. *(FakeLLMGateway moves to D2 with the gateway port.)*
-- [x] D1.4 Compose db service, init SQL, roles, grants, pools, role tests (12 passing against Postgres 18.7 + pgvector 0.8.7)
-- [x] D1.5 Synthetic data generator (small and medium), manifest, determinism test across processes
-- [x] D1.6 Masking + loader (`rca-seed`); seed container generates and loads inside Docker
-- [x] D1.7 Verify counts and leakage; docs updated (DATA_DICTIONARY written)
+Still open from them:
 
-### D1.1 research checklist
+- [ ] D1.1 **Owner:** record RPM and RPD for the two models and confirm no billing account is linked.
+- [ ] Owner: rehearse the demo twice and make a backup screen recording.
+- [ ] Time a cold start from `docker compose down -v` (target: under 10 minutes). It clears the demo's saved runs and reviews, so it needs approval.
 
-| Question | Owner | Answer | Source |
-|---|---|---|---|
-| Stable Flash-Lite / Flash IDs available to this project | owner | `gemini-3.5-flash-lite` (default) and `gemini-3.1-flash-lite` (fallback) answer; `gemini-3.8-flash` returned 503 (high demand) | smoke script, Day 3 |
-| RPM / RPD per model | owner | | AI Studio rate-limit page |
-| Billing account linked? (must be none) | owner | | Cloud console |
-| Tools + response_schema in one call on Flash-Lite | smoke script | accepted (we still send them separately) | `scripts/smoke_gemini.py` (check 3) |
-| Which Pydantic features `response_schema` accepts | Claude | Sent as `response_json_schema` from `model_json_schema()`. The flat schemas in `schemas/llm.py` (strings, numbers, lists, nested objects, `Literal` enums) are accepted; 98/98 and 61/61 answers were valid first try. Length limits and the full domain models are checked in code after the answer comes back | `gemini_client.py`, live runs |
-| `thinking_level`, usage field names, error types in google-genai | Claude | google-genai 3.6.1: `ThinkingConfig.thinking_level` takes the `ThinkingLevel` enum (MINIMAL/LOW/MEDIUM/HIGH/XHIGH); usage has `prompt_token_count`, `candidates_token_count`, `thoughts_token_count`; `HttpOptions.timeout` is in ms; errors are `ClientError` (4xx incl. 429) and `ServerError` (5xx) under `APIError` with `.code` | installed SDK |
-| FastEmbed cache env var / `cache_dir`, `query_embed` vs `passage_embed` | Claude | fastembed 0.9.1 reads `FASTEMBED_CACHE_PATH` (not `FASTEMBED_CACHE` as in the appendix); we pass `cache_dir` explicitly. `query_embed` / `passage_embed` both exist; bge-small = 384-d, 67 MB | installed FastEmbed |
-| LangGraph: Pydantic state, list-returning conditional edges, `interrupt()` with PostgresSaver, `setup()` schema | Claude | LangGraph 1.2.24: all four work. State is the Pydantic `RCAState`; `select_specialists` returns a list of next nodes; `interrupt()` pauses for review and resumes from the Postgres checkpoint; `PostgresSaver.setup()` creates its tables in the `orchestration` schema | `orchestration/graph.py`, integration tests |
-| pgvector image tag `0.8.7-pg18` exists | Claude | yes; runs Postgres 18.7 with pgvector 0.8.7 | `docker compose up` |
+## Audit fixes
 
-## D2: Intelligence
-- [x] D2.1 KB ingestion: front-matter parse, heading chunks with context header, local embeddings, idempotent upsert (52 docs → 190 chunks; re-run writes 0); hooked into rca-seed; model baked into the image
-- [x] D2.2 Hybrid retriever (vector + OR-joined full-text + RRF + code boost + known-issue bonus, ≤ 2 chunks/doc) and `rca.eval.retrieval_check`; dev Recall@5 0.94, MRR 1.00
-- [x] D2.3 LLM gateway: Gemini client, token bucket + Pacific-day quota, Postgres cache, tenacity retries within the deadline, fallback model, flat-schema validation + one repair, per-request `app.llm_calls`
-- [x] D2.4 Tools: error summary, query logs, trace, failing spans, service graph, deploy events, KB search/doc; allow-list per agent; manual tool round (≤ 3 calls); every call recorded
-- [x] D2.5 Agents: log analysis, error correlation, knowledge search, solution, deterministic report; prompts v1
-- [x] D2.6 Tests with fakes (FakeLLMGateway, ScriptedClient, FakeTools); `scripts/try_agents.py`; sequential runner
-- [x] D2.7 Live LLM runs: done on Day 3 through the graph (see docs/PROGRESS.md)
+The 32 findings of `audit_report_2.html`, in the order to fix them. Tick one when its acceptance criteria are met.
 
-## D3: Integration
-- [x] D3.1 Graph, specialists (cascade, change), expand_search, verifier, human review (interrupt/resume), Postgres checkpointer
-- [x] D3.2 Service layer and FastAPI (health, incidents, analyze, runs, evidence, review, quota)
-- [x] D3.3 Streamlit UI, checked in a browser against the Docker stack: analysis, report, trace, evidence, review reasons, approve. Fixed what that showed (totals on pause, review reasons, cache hits, column order, Deploy button).
-- [x] D3.4 Readability refactor of the whole code base, no behaviour change (dataset byte-identical, dev retrieval numbers unchanged, all tests pass)
-- [x] D3.5 Error-matrix tests for every row of DESIGN §6 (`tests/unit/test_error_matrix.py`, `tests/integration/test_error_matrix_db.py`)
-- [x] D3.6 Docker `api`, `ui` and `test` services; the suite passes inside Docker
-- [x] D3.7 5 dev incidents end to end, live: 5/5 categories (EVALUATION.md)
+- [ ] OPS-01 commit and push the sign-in work: committed 2026-12-23 (`915edb3`), not pushed. Everything after it is not committed either
+- [x] AI-01, AI-02 untrusted tags: code and tests done 2026-12-23, evaluation repeated on all 52 incidents with solution prompt v5 on 2026-12-24
+- [ ] DB-02 backups on another disk, with restore steps
+- [x] DB-01 a high ticket number stops imports (2026-12-23)
+- [x] SEC-01 oversized request read in full (2026-12-23)
+- [x] SEC-02 one caller can block sign-in for everyone (2026-12-23; a limit per client address at the proxy is still needed before the app is on a network)
+- [x] AI-03 unsupported claims dropped when the verdict is "supported" (2026-12-23; reviews on the same 43 incidents went from 21 to 25, see EVALUATION.md)
+- [x] AI-07 usernames in learned documents (2026-12-23)
+- [x] AI-04 ordinary log lines hidden by the filter (2026-12-23; count the matches on a masked sample of real logs before a pilot)
+- [x] SEC-03, AI-06, API-01 record of access changes, withdrawing a learned fix, analyses per person (2026-12-23, migration 0013)
+- [x] TST-01 skipped database tests pass the build (2026-12-23)
+- [x] API-03 bad character in a username address (2026-12-23)
+- [x] SEC-04, SEC-05 sign-out can fail silently, and works from another site's link (2026-12-23)
+- [x] API-02 learned fixes beyond the newest 100 (2026-12-23)
+- [x] ARC-01 runs left "running" after a crash (2026-12-23)
+- [x] AI-05 confidence shown as a percentage (2026-12-23; compare the levels with real reviews in a pilot)
+- [x] PERF-01 dashboard recounts every 10 seconds (2026-12-23)
+- [x] DOC-01 outdated lines in the docs (2026-12-23)
+- [ ] SEC-07 `orjson` vulnerabilities (waits for a fixed release)
+- [x] SEC-08 headers on the main page (2026-12-23)
+- [x] PERF-02 a run loaded twice per request (2026-12-23)
+- [x] UX-01 a colleague's review not shown (2026-12-23)
+- [x] ARC-02 one-process lock lost if the database restarts (2026-12-23)
+- [x] SEC-06 changing your own password (2026-12-23)
+- [x] CQ-01 unused tool `get_trace` deleted (2026-12-23, owner approved)
+- [x] CQ-02 type checker (2026-12-23, mypy for `services/` and `api/`; owner approved)
+- [ ] Types: add the other folders to mypy one at a time (36 findings in them on 2026-12-23). The two folders checked now fail the GitHub job (2026-12-24)
+- [x] OPS-02 images and actions pinned by digest (2026-12-23)
+- [ ] Owner: once a month, update the pinned images and actions (README section 10); first in January 2027
+- [ ] Pillow 13.0.0: advisory GHSA-rr9w-vmjp-9cg9 in `ImageMath`, which nothing here calls. Ignored in the GitHub check until a fix is released (owner decided 2026-12-23); update Pillow when the check fails again. Rollback: remove its line in `checks.yml`
+- [ ] OBS-01 alerts
 
-## D4: Proof
-- [x] D4.1 Evaluation harness `rca-eval` (scoring, report, eval.results, quota stop, test-run guard) and metric tests with hand-computed values
-- [x] D4.2 Dev run: every metric target met, nothing to tune (dev saturated); top-1 tied the baseline there too. Configuration frozen at `18de195`; test split run once
-- [x] D4.3 LLM judge on 10 test incidents; 5 checked by hand (EVALUATION.md)
-- [x] D4.4 Security suite: injection, masking audit, API fuzz, secrets scan (roles and allow-list already covered); SECURITY.md final, checklist ticked
-- [x] D4.5 Performance report from recorded runs (`python -m rca.eval.perf`)
-- [x] D4.6 Error analysis: fix steps missed the Resolution section; fixed (`1f06a49`) and checked on dev
-- [x] D4.7 Docs final: README, EVALUATION, SECURITY, TEST_PLAN, TASK, PROGRESS
-- [x] D4.8 Demo script and manager summary (`docs/`)
-- [ ] Demo rehearsal (twice) and a backup screen recording: **owner**
-- [ ] Cold start from `docker compose down -v` timed under 10 minutes: not run yet. It no longer costs anything: the database holds no run worth keeping (re-seeds cleared them) and `reports/` is a host folder that `down -v` does not touch
+Found by the evaluation of 2026-12-23, not in the report:
 
-Handoff, 2026-11-29: Traced the architecture from the Streamlit UI through the API, agent graph, evidence retrieval, and human review. `INC-2058` is a documented example of a third-party timeout cascading through the service chain.
+- [x] A lost connection to Gemini, or a timeout, fails the analysis instead of giving the rule-based report (2026-12-23)
+- [ ] The fact check is not shown the ticket, so a sentence that repeats the ticket can be flagged as unsupported (INC-2643)
 
-Handoff, 2026-11-29: Mapped the repository files and traced the runtime, seeding, and evaluation paths. Local `reports/` contains Day 4 evaluation and performance artifacts that have yet to be reflected in `EVALUATION.md` and the phase checklist.
+Found by the full check of 2026-12-24:
 
-Status audit, 2026-11-29: D4 evaluation, baseline, security suite, and performance/demo script exist. Held-out LLM strict Top-1 ties the baseline (17/17), and fix-action coverage misses the 0.70 target (0.57 LLM vs 0.83 baseline). Acceptance remains open for fix quality, gateway repair and budget handling, scenario and cache-off verification, and the final demo handoff. See `reports/RCA_POC_Status_and_Gap_Audit.html`.
+- [x] Raw references such as `[kb:KI-106#c3]` in "How to confirm it's fixed" (8 of 52 reports). They are copied into the fix status, the draft of a learned fix and the published document
+- [x] An UNKNOWN answer from the model keeps its own confidence, so a report can say "Cause not found" with **High** confidence (INC-2788)
+- [x] Recall@5 on the shop data was below its target since the retrieval change of 2026-12-17 (test 0.72, now 0.88; see EVALUATION.md)
+- [x] `rca-purge` prints `database rca` for the demo and for the real-data copy alike, so its output does not show which one it is about to clear
+- [x] `config/examples/mapping.toml` sets `timezone` and `services` only for logs. Changes and tickets need their own, and the import refuses the rows until they have it
+- [ ] Held-out test split with the model: needs a clean commit and about 105 requests
 
-Workflow walkthrough, 2026-11-29: Illustrated the current agent graph, including specialist routing, retry loops and human review. The walkthrough uses synthetic incident INC-2058 to show how a provider timeout reaches checkout.
+## AI audit plan (2026-12-24)
 
-Configuration check, 2026-11-29: Confirmed local settings load a configured Gemini key and Compose has all four database role passwords. Gemini and the local API were unreachable from the verification session, so live key validity and use remain unverified.
+Each step starts only after the owner approves it.
 
-Demo walkthrough, 2026-11-29: Confirmed the Streamlit incident form, its creation and analysis flow, and the database bootstrap path. To demo a newly submitted ticket with evidence, use the reported time of a seeded dev incident.
+- [ ] Step 1 stronger evaluation: code and tests done 2026-12-24. Still open: the live baseline (repeats and planted errors)
+- [x] Regression check with 29 fixed cases, limits and an offline baseline (2026-12-24, decisions log)
+- [x] First live run of the regression check: passed, 18/19 causes, 90 requests (2026-12-24, EVALUATION.md)
+- [x] That run saved as the live baseline, `config/regression_baseline_live.json` (2026-12-24, owner approved). Run `--mode live` again after step 2, which changes prompts
+- [ ] Step 2 give the fact check the ticket and times, and the solution the category meanings (prompt change)
+- [ ] Step 3 remove the wasted first model call (changes documented agent behaviour)
+- [ ] Step 4 keep the first draft when a rewrite fails, reserve time for the solution, read finish reasons
+- [ ] Step 5 check fix steps that cite a document, improve the instruction filter
+- [ ] Step 6 small clean-ups
 
-Code review, 2026-11-30: Reviewed the current working tree and recorded remediation priorities. Require human review when verifier revisions cannot run, bind diagnoses and fixes to their evidence, validate masked incidents before creating run rows, make run recovery and review writes idempotent, enforce body and queue limits, enforce provider request and token budgets, mask review comments and KB metadata, preserve long runbook sections, make seed activation atomic, and keep deterministic runs out of LLM evaluation results. Ninety focused tests passed. A static SQL test misclassified an HTTP audit message and Ruff reported five lint violations in the working copy of `scripts/edge_case_audit.py`. Database coverage could not run in the review session. Findings are open. Application code is untouched.
+## Backup AI provider (Groq) plan (2026-12-24)
 
-Requirements check, 2026-11-30: The current code implements the four core agents, conditional cascade and change specialists, both RCA outputs, manual tool calling, hybrid RAG, and an evidence-linked report and agent trace. Compose validates, and the repository records a prior Docker demo. A fresh Docker run could not be verified from this session because access to the engine and local health endpoints was denied. Formal acceptance remains open: the frozen test run scored 0.57 against the 0.70 fix-action coverage target and tied the no-LLM baseline on strict Top-1 (17/17). The later retrieval change was checked on dev. Ruff passes for `src/` and `tests/`; the repository-wide lint and format checks flag `scripts/edge_case_audit.py`.
-
-Verification for the requirements check: 61 focused tests passed across the agents, correlation, routing, tools, and RAG. The full suite did not finish in this session, and the database-dependent tests skipped when the database was unreachable.
-
-Synthetic data walkthrough, 2026-11-30: Traced generation from `data_gen/cli.py` through the incident planner, request simulator, and KB writer, and confirmed that seed 42 at small scale generates 15,131 logs, 5 incidents, 8 changes, and 52 KB documents. Verification generated files in a temporary directory. No database load was run.
-
-Seed walkthrough, 2026-11-30: Use `docker compose --profile seed run --rm -e SEED=43 -e SCALE=small seed` to generate and load a fresh five-incident dataset. Verified the Compose configuration; the seed job was not run against the existing database.
+- [x] Phase 1 switching between models fixed
+- [x] Phase 2 Groq added, switched off
+- [x] Phase 3 the reason for a switch in the log and on the report
+- [x] Phase 4 continue a run after a crash (2026-12-24)
+- [x] Phase 5 live test with Groq, 5 incidents (2026-12-24, decisions log)
+- [x] References in round brackets, `(log:123)`, left an empty `()` on the page (2026-12-24).
+- [x] `.env` restored with `reports/RESTORE_ENV.cmd` (2026-12-24)
+- [ ] Owner: remove the stopped container `rca-settings-copy`, which keeps a copy of the six values
 
 ## Decisions log
 
-Each entry names the review finding in [docs/REVIEW.md](docs/REVIEW.md) it comes from.
+- 2026-12-24: Demo updated with the Knowledge base page (owner asked). Image `8c99963385ed`, built from the uncommitted code; the old one is tagged `rca-app:before-kb-documents`. Migration 0016 applied, no reseed; the only row count that changed is the migration record itself.
+  - Backup: `reports/backups/rca_before_kb_documents_20261224_222010.dump`, restored into a temporary database where all 31 tables had the same row counts, then that database was removed.
+  - Checked: the app is healthy, all 61 documents can be read, all 20 saved reports open, no warnings or errors in the logs. The pages behind the sign-in were checked on the test copy, not in the demo.
+  - Rollback: `docker tag rca-app:before-kb-documents rca-app:local`, then `docker compose up -d --no-deps --no-build api ui`. The old code accepts the newer database, but its Learned fixes page expects every draft to have an incident.
+- 2026-12-24: Documents can be added and updated in the app, and a web solution that worked is saved with one tick (owner approved the plan).
+  - New page **Knowledge base**. What is written there is a draft in `app.kb_drafts`; a lead approves it and `rca-kb-learn` publishes it, as for learned fixes. The API's role still cannot write to `kb`.
+  - Migration 0016 changes `app.kb_drafts` only: `incident_id` may be empty, new columns `replaces_doc_id` and `source_urls`. No new table or dependency. New API addresses are in DESIGN section 8.
+  - A new version is a new `LRN-` document. The old one is hidden through `app.kb_withdrawals`, except in evaluation, which leaves learned documents out and so must keep the originals.
+  - Found in the trial and fixed: the best match had to name a category, so a document without one was skipped and INC-5008 got the steps of an unrelated MFA problem. A learned document now counts without a category. This also decides which fix steps the model is shown.
+  - Tried on a copy of the demo with the models and web search off: INC-5008 found nothing before, and the four steps of a new RabbitMQ document after. Updating it, updating a seeded runbook and the web tick box worked too. The copy was removed.
+  - Verified: 1,993 tests passed, 3 skipped (shop data); Ruff, format and mypy clean; the Docker suite passed on the final code (1,983 passed, 13 skipped); the offline regression check passed.
+  - Not verified: a report by the real model with such a document. Not included: Word and PDF files, updating documents without fix steps, publishing without the command.
+  - Rollback: copy the files in `reports/backups/kb_documents_before_20261224/` back, delete `ui/kb_view.py`, `services/web_draft.py` and migration `0016_kb_documents.sql`, and run the statements in that file's header as `rca_owner` if it was applied.
+- 2026-12-24: Project docs checked against the code and brought up to date (owner asked). Documentation only.
+  - Corrected: the pasted-log limit in DESIGN (10,000 lines), the daily stop in the diagram page (90 %), a dead link in ARCHITECTURE, three missing API addresses, the `import` container, three missing test files in TEST_PLAN, the services and categories in the AGENTS context block, where the catalog lives in IT_DATASET, a migration number in REAL_DATA_DESIGN that is already taken, and the status, prompt table, known issues and next steps here and in PROGRESS.
+  - The no-model step of the demo script now breaks the Groq key too. With only the Gemini key broken, Groq would answer. The step was not run.
+  - Wording: dashes in prose and ranges replaced, long passages split. Not touched: `docs/history/`, the model prompts (rewording them changes the model's input), older entries of this log, and the three audit pages in the project folder.
+  - Rollback: copy the files in `reports/backups/docs_before_humanize_20261224/` back.
 
-- 2026-11-28: `generateContent`, not the Interactions API: stateless, nothing stored server-side. (spec §2.1)
-- 2026-11-28: Contracts layer 0 (`schemas/`, `taxonomy.py`) importable by every layer; layer rule enforced by a test. (R35, R71)
-- 2026-11-28: Budget of 5 LLM calls with 2 reserved for solution + verifier; correlation narrative off by default; change analyser deterministic. (R1, R23, R36)
-- 2026-11-28: Run deadline 180 s checked before every LLM attempt; per-run token budget 25 k; orphaned runs failed on API startup. (R58–R60)
-- 2026-11-28: LLM fills flat schemas; full domain models validated in code; one repair call. (R25)
-- 2026-11-28: Confidence = min(model, caps) with evidence-based caps, including "main error code absent from the KB"; calibration table in the eval report. (R13, R93)
-- 2026-11-28: Full-text query OR-joins terms; exact error-code boost via `kb.documents.error_codes`. (R29, R37)
-- 2026-11-28: τ starts at 0.70, not 0.55, and is tuned on dev unknowns; embedder exposes `embed_query` / `embed_documents`. (R38)
-- 2026-11-28: One `app.llm_calls` row per physical request replaces `llm_usage_daily`; the daily quota is a Pacific-date query over it. (R39, R91)
-- 2026-11-28: `LLM_RPD` is the real AI Studio number; one stop fraction (0.9) in config. (R77)
-- 2026-11-28: Masking uses keyed-hash placeholders; our IDs are never masked; patterns tightened after testing the appendix version. (R6, R63, R104)
-- 2026-11-28: `rca_app` gets `search_path = orchestration` so the LangGraph checkpointer can create its tables. (R105)
-- 2026-11-28: Tunables in committed `config/rca.env`; secrets only in `.env`, passed per service. (R76, R78, R108)
-- 2026-11-28: Seed container generates and loads the data; embedding model baked into the image; DB on host port 5433. (R31, R75, R107)
-- 2026-11-28: Incident window from structured `reported_at` (−30/+10 min), all times stored in UTC, UI shows IST. (R49)
-- 2026-11-28: Medium scale simulates 72 h with ≥ 60 min gaps between incidents. (R50)
-- 2026-11-28: Correlation treats latency ≥ 3× baseline p95 as failing (deadlock case); skew ties go to the deeper dependency. (R43, R51)
-- 2026-11-28: `dataset_tag` on every line in a window and hidden from agents by a column grant. (R53)
-- 2026-11-28: Stratified dev/test split stored in `eval.ground_truth.split`. (R55)
-- 2026-11-28: `ext-payment-provider` is a service row with tier `external` and no logs. (R54)
-- 2026-11-28: Review endpoint resumes paused runs and records reviews on finished ones. (R40)
-- 2026-11-28: Free text with quotes is accepted; only ID fields are pattern-checked. (R61)
-- 2026-11-28: Untrusted text is rendered as plain text in the UI. (R95)
-- 2026-11-28: Top-1 is strict over known + noisy + cascading; acceptable categories count only for top-3 on ambiguous cases. (R85, spec §8.1)
-- 2026-11-28: No-LLM baseline and the deterministic fallback report are the same code path. (R97)
-- 2026-11-28: TASK.md holds the decisions log; docs/PROGRESS.md is the change summary for the project owner. (R70, R80)
-- 2026-11-28: IPv4 masked only in private/loopback/link-local ranges or after an IP-like key, because bare dotted quads collide with version strings; unseparated card numbers must be 15–16 digits (13-digit epoch-ms values pass Luhn ~10 % of the time). Found by testing. (R104)
-- 2026-11-28: Small scale is 10 h (5 incidents did not fit in 6 h with the baseline lead and 45-min gaps). (R50)
-- 2026-11-28: Callers log their error 5–30 ms after a failed call; with ±30 ms host skew, timestamp order alone is unreliable, by design. (R43)
-- 2026-11-28: Known + noisy incidents cover all 12 known scenarios; ambiguous majors exclude the no-user-impact consumer-lag scenario.
-- 2026-11-28: Added PAY-5004 (DB query timeout, points to postgres-payments), REDIS-2001 (slow command) and benign codes GW-4290, AUTH-4012, ORD-4040; error codes can name the dependency they blame (`points_to`), used for the external-provider origin. (R54)
-- 2026-11-28: Reseeding resets the database (TRUNCATE ... CASCADE); runs and reviews go with it.
-- 2026-11-28: docs/ excluded from Ruff, after its Markdown formatting rewrote the verbatim spec files (restored from git).
-- 2026-11-28: τ = 0.80, tuned on dev: known cases all pass on exact code match (cosine as low as 0.726), unknowns reach 0.742 on cosine alone. At 0.70 both dev deadlock cases were misclassified. (R38)
-- 2026-11-28: Known issues get a 0.005 RRF bonus so they outrank postmortems sharing a code (dev MRR 0.96 → 1.00, Recall@5 0.96 → 0.94). Config `RRF_KNOWN_ISSUE_BONUS`.
-- 2026-11-28: Correlation hypotheses carry no category; category knowledge comes only from the KB, so the assistant can't "know" answers that are encoded in code. The deterministic baseline takes its category from the best relevant KB document.
-- 2026-11-28: Tool rounds pass results back as `<untrusted_tool_result>` text blocks rather than native function-response turns; tools and a response schema never share a request. Works whether or not the model can combine them (R24).
-- 2026-11-28: Added `get_failing_spans` (errors + latency anomalies + per-service baselines + untraced signals) for correlation and cascade; spec's `get_trace` stays for drill-down.
-- 2026-11-28: Gateway retries use tenacity with a deadline-aware stop; 429 gets 3 retries, timeouts/5xx get 2; the token bucket waits in real time, separately from backoff sleeps.
-- 2026-11-28: The fallback/baseline report abstains (UNKNOWN) when the origin's main error code is in no KB document, the rule that catches the clock-skew case. (R93)
-- 2026-11-28: `orchestration/sequential.py` runs the agents in plain Python, used on Day 2 and kept as the LangGraph fallback. (R33)
-- 2026-11-28: Removed all string-built SQL (including an int-cast `SET LOCAL`), now `set_config(..., %s, true)`; a static test enforces it. (RULES 7)
-- 2026-11-28: Exception names follow the spec (`BudgetExceeded`, `QuotaExhausted`); Ruff's Error-suffix rule (N818) is off.
-- 2026-11-28: The tool round moved from `tools/registry.py` to `agents/tool_round.py`: asking the model is agent work; the registry only declares, allow-lists and runs tools.
-- 2026-11-28: Connection pools for the repository (`rca_app`, autocommit) and the tools (`rca_agent_ro`), built in `services/deps.py`; previously one new connection per call.
-- 2026-11-28: Reads return named rows: tools map rows to Pydantic models (`class_row`), the repository returns dicts (`dict_row`) with SQL aliases, instead of zipping hand-written key tuples.
-- 2026-11-28: Masking applies a pattern only when it matches and computes protected spans once: 23 s → 1.4 s on the medium dataset (seed 38 s → 11 s), same output.
-- 2026-11-28: The seed loader no longer validates each of the 154 k log lines with Pydantic (too slow); a unit test validates generated lines against the log contract instead.
-- 2026-11-28: The UI takes the category and service lists from `taxonomy.py` (standard library only) instead of keeping a copy.
-- 2026-11-28: Removed unused code: `FailingSpans.baseline_p95_ms`, the gateway's `describe()`, `config.REPO_ROOT`.
-- 2026-11-28: A window still empty after widening gives UNKNOWN "insufficient data" without a model call; previously a KB match on the ticket title could still name a category.
-- 2026-11-28: Database down: no hand-written retries. The pools reconnect by themselves and a request waits at most `DB_WAIT_S` (5 s) before a 503, instead of the pool's default 30 s.
-- 2026-11-28: Run totals are written when a run pauses for review, and `latency_ms` keeps that first value: it measures the analysis, not the reviewer.
-- 2026-11-28: The KB query's sample message comes from the cluster behind the origin's error code, not the origin's first cluster (which could be a retry note). Dev Recall@5 and MRR unchanged; known-issue mean cosine 0.826 → 0.829.
-- 2026-11-29: The test split ran at about 00:00 IST, not after the 13:30 IST reset as planned: the reset rule was there to protect quota, and 273 requests were still left after it.
-- 2026-11-29: Fix coverage stays a keyword match plus a hand check. A cosine fallback at 0.75 was measured and rejected: non-matches scored 0.775 and 0.755, real paraphrases 0.71.
-- 2026-11-29: The no-LLM baseline scores the same category and origin accuracy as the full system on this data; the reports say so. The model's measured value here is calibration (8 of 25 reviews against 25 of 25) and explanation.
-- 2026-11-29: After the test run, knowledge search attaches the best document's Resolution chunk (search ranked it out of the hits in 10 of 11 missed fix actions). Checked on dev only, so the reported test numbers stay those of `18de195`.
-- 2026-11-29: The performance report is `rca.eval.perf` reading recorded eval runs instead of `scripts/perf_report.py` making 10 new runs: the eval runs already include cached and uncached runs, and it costs no quota. It lives in `eval/` because it reads the eval schema (RULES 13).
-- 2026-11-29: The run limits are hard ceilings, not targets. A call that fails after reaching the model (a failed repair, retries used up) is still charged to the step; the gateway reports what it used on the exception. Retries and the fallback model resend the same request and count once. (R36, R96)
-- 2026-11-29: The token budget is checked before each uncached request: input estimate + `LLM_OUTPUT_ALLOWANCE_TOKENS` must fit in what is left of the run's 25 k; otherwise the step takes its deterministic path. Before this, tokens were only checked between nodes, after they were spent. (R60, R96)
-- 2026-11-29: The rate limiter gives up rather than wait past the point where a full request still fits before the run deadline. Deterministic steps still run after the deadline, so a run always ends with a report. (R58)
-- 2026-11-29: The repair prompt goes through the same checks as the first prompt: the echoed answer is masked and quarantined, and size, token budget and daily quota are checked (it skipped all four). Found in the status audit; no leak was observed. (RULES 4, 9, 10)
-- 2026-11-29: Specialists start only on their trigger. A model suggestion is noted in the reason; on its own it had started the cascade analyser in 9 recorded runs, all single two-service failures. The cascade fallback rule now checks that 3+ services fail in dependency order (within the skew tolerance), as DESIGN §2 says, instead of counting services. No report changes: the cascade report does not feed the solution.
-- 2026-11-29: Competing evidence is a review trigger (TC-06): a second, low-relevance change on a failing service, or a non-benign error code outside the origin's failure chain. It only adds reviews. Built after the test run, with the test runs in view, so its replay on recorded runs (flags 4 of 6 ambiguous incidents, none of the other 34) is a consistency check rather than a held-out result.
-- 2026-11-29: The eval report counts schema validity per logical request (a repair row no longer counts as a valid first try), and adds the unsupported-claim rate and a calibration table. The frozen test run had no repairs, so its numbers are unchanged.
-- 2026-11-30: Fix steps are written for the person doing them: `FixStep` gains `where`, `how`, `check` and `source_ref`; known issues and runbooks write numbered Resolution steps with Where/How/Check lines (`data_gen/kb_resolutions.py`), keeping the old action wording so fix-coverage scoring is comparable; solution prompt v3; a source the model was not shown is dropped. `GET /runs/{id}` returns `references`, what each cited ID is, built from the run's own step outputs plus the log table. The UI is split into modules with the verdict in plain words, one panel per agent, and four tabs. Postmortems keep their one-line history. Dev retrieval 0.94 → 0.92 (boundary shifts among same-code postmortems); every category, origin and baseline fix score unchanged.
-- 2026-11-30: Edge-case audit of the running system (docs/EDGE_CASE_AUDIT.md, `scripts/edge_case_audit.py`). Decisions from it: a run's `llm_calls` is the sum of its steps' logical calls, as the budget counts them; NUL characters are dropped from free text (PostgreSQL can't store them); a correction must name a category or origin; with no failing request, only a coded, non-benign error names an origin; the deterministic report cites the lines that blame a silent origin; a `running` run more than `RUN_DEADLINE_S + RUN_ORPHAN_GRACE_S` old is closed when read; every pool checks a connection before handing it out; the UI stops at the health check when the database is down. The 40 labelled incidents and the dev baseline give the same answers as before.
-- 2026-11-30: Review fixes. (1) Reading a run closes only that run as an orphan, and never one this API process has queued or is running (a run waiting for one of the 2 workers could pass 240 s and be failed while alive); `finish_run` no longer changes a `failed` run, so a late finish cannot flip it back to `completed` with the old error. (2) A Resolution with a single numbered step stays one step (RB-K8S-01 and RB-OBS-01 came out as five, three with an empty action). (3) `references` describes only IDs the run showed the model; a made-up `log:` ID is no longer looked up and an unseen chunk is no longer described as its document. (4) Review reasons and error text in Streamlit warning and error boxes are escaped (RULES 14). (5) A correction sends only the fields the reviewer changed; an unchanged correction is refused in the form. (6) A low-relevance change counts as competing evidence only on a service that itself failed (timeline entry or non-benign code), not on one the model only pointed at. Checked on the generated data: the three ambiguous incidents flagged by a change (INC-2324, INC-2672, INC-2864) put their deploy on a failing api-gateway, so they stay flagged; the rule is narrower, so it adds no review.
-- 2026-11-30: README rewritten as the full guide (what it does, input and output, run flow, high- and low-level design, stack, set-up, run, test, deploy, every environment variable). Deploy is documented as what the POC supports, Compose on one machine, with the production gaps from SECURITY.md listed rather than a deployment that does not exist. The previous README is the pre-edit copy kept outside the repo.
-- 2026-12-01: docs/USER_GUIDE.md added: a step-by-step walkthrough of the UI for explaining the app to engineers, linked from the README. Labels taken from the UI code.
-- 2026-12-01: Four workflow bugs from docs/IMPROVEMENT_REPORT.md fixed, each with a regression test.
-  - **§2.7:** `expand_search` now goes straight to `solution`. Before, it went back through `knowledge_search`, which re-ran the original query and overwrote the expanded hits, so the expansion and its LLM call were wasted.
-  - **Side effect of §2.7:** with the expanded hits kept, the deterministic expansion words lifted KI-003 (CACHE_TIMEOUT) to cosine 0.804 for the two dev unknowns, and they stopped abstaining. Decision (owner's choice): the expanded search counts as relevant only on an exact error-code match. Its hits still reach the solution.
-  - **§2.8:** a verifier "revise" that the run cannot afford (no LLM call left) becomes `needs_human`. That applies the 0.4 cap and sends the run to review; before, the run finalized uncapped and unreviewed. This closes the first item of the 2026-11-30 code review.
-  - **§2.10:** new review reason "no single origin" for a named category when the correlation pattern is `unclear` or `multiple_independent`. Owner's choice over lowering the 0.6 cap, so both documented numbers stay.
-  - **§2.11:** latency rows from services outside the taxonomy are skipped, as cluster rows already were; before, `ServiceId()` raised and failed log analysis.
-  - **Check:** dev no-LLM eval, same answers as 2026-11-29 on 14 of 15 incidents; INC-2253 Recall@5 rose from 0.67 to 1.00. Not yet run with the LLM.
-- 2026-12-01: Fix coverage is scored on each step's action, where and how (`eval/scoring.py`), for both systems (owner's choice). Before, only the one-line action was read, so correct steps that named the service or the change only in `where` or `how` counted as misses. Dev: 0.69 → 0.96 for both the LLM and the baseline. Earlier reports keep the old rule; EVALUATION.md gives both numbers for the second test run.
-- 2026-12-01: Working tree committed (`36b38d5`, local), then the test split ran a second time with the owner's approval. Full system: top-1 17/17, origin 25/25, abstention 4/4, fix coverage 0.88 action-only (Day 4: 0.57) and 0.93 full step, review 10/25, p50/p95 9.1/13.3 s. Baseline: 0.83 and 0.88. The gain over Day 4 comes from showing the Resolution section, not from the scorer.
-- 2026-12-01: P1 fixes from the code audit (`reports/CODE_AUDIT_2026-12-01.html`, findings 1–3), approved by the owner.
-  - **Network errors fall back:** `GeminiClient.generate` turns `httpx.TransportError` (no network, DNS failure, reset) and any other SDK `APIError` into `LLMServerError`. Before, a lost connection escaped as a raw `httpx.ConnectError` and failed the run instead of giving the deterministic report.
-  - **Custom incidents:** the title and symptom are checked again after masking, because placeholders can be longer than the text they replace. Too long → 422 with a plain message (new `InvalidInput`). A duplicate ID inserted by a parallel request → 409. Both were a 500 before.
-  - **Review comments are masked** (RULES 9) at the top of `RCAService.review`, so neither `app.human_reviews` nor the checkpoint holds the raw text; too long once masked → 422. Comments stored before this change stay as they were.
-  - **Check:** new `tests/unit/test_gemini_client.py` and `tests/unit/test_rca_service.py`; 640 unit tests and Ruff clean; Docker integration suite 685 passed, 4 skipped (git-only secret scans).
-- 2026-12-01: Code audit findings 4–7, approved by the owner. No schema, setting or dependency changes.
-  - **One review at a time:** `RCAService.review` holds a process lock (the API is one uvicorn process) and reads the run's status inside it. An exact repeat of the latest stored review is not stored again. Before, a double click on a paused run resumed it twice and stored two reviews. A different later review of a finished run is still recorded, as before. A database-level guarantee would need a schema change and was not made.
-  - **One live run per incident:** `start_run` returns the run already queued or running in this process for the incident instead of starting another, so repeated Analyze clicks no longer spend the quota again. The check and the insert share a lock.
-  - **Deadline starts at the worker:** `deadline_at` is set in `_execute`, when a worker picks the run up. Before, a run that waited in the queue lost that time and could fall back to the evidence-only report.
-  - **Fallback lookup cannot fail the run:** `fallback._resolution_from_doc` uses `try_call`; a failed `get_kb_doc` gives a report without fix steps and a note in the trace.
-  - **Host header check:** `TrustedHostMiddleware` allows `127.0.0.1`, `localhost` and `api` (the Compose service name) and answers 400 to anything else, against DNS rebinding. The list is a constant in `api/main.py`; moving it to `config/rca.env` would add a setting. Test clients use `base_url="http://localhost"`.
-  - **Check:** 651 unit tests and Ruff clean; Docker integration suite 696 passed, 4 skipped (git-only secret scans).
-- 2026-12-01: Code audit findings 8–12, approved by the owner. No database schema, setting or dependency changes.
-  - **Masking (8):** new patterns for AWS keys, GitHub tokens, `sk-proj-` keys, URL credentials, values after `password=`/`token=`/`api_key=` (only the value is replaced; after `key:` it must hold a digit) and `::` IPv6. Evidence IDs are protected only in the exact citation format (`REF_ID`), so `log:alice@corp.com` is masked. Masking all 154,064 records of the seed-42 medium dataset gives the same output as before, so the stored data needs no re-seed.
-  - **Retry-After (9):** no backoff sleeps past the deadline, and a Retry-After longer than the time left goes straight to the fallback model.
-  - **Step failures (10):** `_step` logs the traceback with the run ID. A domain error keeps its message; any other exception reaches the step trace and the UI only as its type, because driver text can hold stored values.
-  - **Tests (11):** regression tests for findings 1–10 and 12. Not done: a CI job (needs a repository host and approval for new files under `.github/`) and unit tests for `eval/judge.py`, `eval/run_eval.py`, `rag/ingest.py` and `data_gen/seed.py`.
-  - **Truncation (12):** benign clusters are ranked after the rest in SQL, so they are dropped first, and benign spans are filtered in SQL before the cap. `ErrorSummary`, `FailingSpans`, `LogFindings` and `CorrelationReport` gained `truncated` (default false, so stored runs and checkpoints still load). When a cap drops relevant rows, the run goes to review with "busy window: not every log line was read". Deploy events keep the latest 50.
-  - **Check:** 670 unit tests and Ruff clean; Docker integration suite 718 passed, 4 skipped (git-only secret scans), including the new log-tool cap tests against the seeded database.
-  - **Live check (same day, API and UI rebuilt):**
-    - A foreign `Host` gets 400, and the UI reaches the API as `api`.
-    - INC-2253 (dev, known): two Analyze clicks gave one run. It completed unreviewed with DB_POOL_EXHAUSTION on payment-service at 0.99, 4 model calls, 6 cited references all described, and 3 fix steps sourced from `kb:KI-007#c3`.
-    - INC-2736 (dev, unknown): paused for review ("confidence 0.50 < 0.6; root cause unknown").
-    - Reviewing INC-2736: two simultaneous approvals with an email in the comment stored one review, with the address as `<EMAIL_…>`. The raw address is in no checkpoint table.
-    - About 8 model requests used.
-- 2026-12-01: Code audit findings 13–18, approved by the owner (committed with 1–12 as `5da78d7` first). No database schema or dependency changes; three new settings.
-  - **Dead code removed (13):** `Evidence`, `is_ref_id` and `REF_ID_PATTERN` (`schemas/evidence.py` keeps only `REF_ID`), `KnowledgeResult.evidence()` and `RawResponse.finish_reason`. None had a caller in `src/`, `tests/` or `scripts/`. The checkpoint allow-list no longer lists the emptied module.
-  - **Settings (14):** `RUN_WORKERS` (2), `DB_POOL_SIZE` (5) and `CHECKPOINT_POOL_SIZE` (4) in `config/rca.env`, with today's values, so nothing changes until they are edited. The confidence caps and other agent constants stay in code: they are tuned rules rather than deployment settings.
-  - **Checkpoints (15):** the seed now empties `orchestration.checkpoints`, `checkpoint_blobs` and `checkpoint_writes` along with the runs (676 of 867 checkpoint threads in the database belonged to deleted runs). `checkpoint_migrations` stays. Checked in a rolled-back transaction; the database was not re-seeded. `app.llm_cache` got no expiry: the seed already truncates it, the key covers every input, and growth is bounded by the daily quota (161 rows now). Purging it from the API would need a DELETE grant on an existing volume.
-  - **Token estimate (16):** the response schema and tool declarations count toward the per-prompt cap and the run budget. The largest recorded prompt is 2,665 tokens against the 8,000 cap, so nothing current is refused.
-  - **Cache key (17):** a fallback model's answer is no longer cached under the requested model's key.
-  - **Reviewer name (18):** the schema comment and DATA_DICTIONARY.md now say `rca-eval`, the name `run_eval.py` uses.
-  - **Check:** 672 unit tests and Ruff clean; Docker integration suite 720 passed, 4 skipped (git-only secret scans). The running API container still has the `5da78d7` code until it is rebuilt.
+Decisions from before 19 December 2026 are in [docs/history/TASK_2026-11-28_to_2026-12-17.md](docs/history/TASK_2026-11-28_to_2026-12-17.md) and still apply unless an entry here changes them. An `R` number is a finding in [docs/history/REVIEW.md](docs/history/REVIEW.md).
 
-- 2026-11-29: Log and error messages in the synthetic data are written in plain English (`Could not get a database connection within 5000 ms: the connection pool is full …` instead of `Timeout acquiring DB connection after 5000ms (pool active=10/10 …)`), and the error-code meanings in `taxonomy.py` match. Codes, timings and labels are unchanged. Caller messages keep the "call to X" / "upstream X" phrase because error correlation follows it; a unit test holds that. The example lines in the source spec (docs/source/06) keep the old style; the repo's DATA_DICTIONARY.md is the reference now. The frozen test run predates this change.
-- 2026-11-29: The sequential runner closes its runs like the graph does: `completed`, or `failed` with the reason (and the failing step marked `error`). Its rows used to stay `running` until the API's startup sweep failed them, which counted test and retrieval-check runs as failures in analytics (NFR-5: every run ends completed, awaiting_review or failed).
-- 2026-11-29: Code audit. Removed what nothing used: settings `CORRELATION_NARRATIVE` (the narrative call was never built), `QUERY_LOGS_MAX_ROWS` (the cap lives in the tool's argument model), `TRACE_RETENTION_DAYS` (no purge job exists; retention stays in the production backlog) and `API_BASE_URL` (the UI reads it from its own environment); `CascadeReport.first_failing_dependency` (always equal to the origin); `Repository.set_status`, `DailyQuota.remaining` and `chunking.section_text` (used only by tests).
-- 2026-11-29: Tool failures raise domain exceptions (RULES 22): `ToolNotAllowed` is a `ToolError`, and invalid arguments or a database error raise `ToolError`, not a bare `RuntimeError`.
-- 2026-11-29: `BASELINE_LOOKBACK_MIN` is read from config; the log tools had their own hard-coded 120 minutes (RULES 18). Same value, so no result changes.
-- 2026-11-29: JSON log lines with the run ID (RULES 23), configured at API startup with `LOG_LEVEL`; until now nothing set logging up.
-- 2026-11-29: `/health` pings the database instead of counting today's model requests.
-- 2026-11-29: Every module, class and function in `src/` and `scripts/`, and every test helper, has a docstring. The exceptions are the Pydantic models sent to Gemini as schemas (`schemas/llm.py`, `JudgeLLM`) and the `ServiceId` enum: Pydantic copies a docstring into the JSON schema, which would change the prompt and every cache key, so they carry a comment instead.
-- 2026-11-28: The test image is a `test` stage of the app image (dev tools added); tests, scripts and config are mounted read-only, and it gets DB passwords but no Gemini key.
+- 2026-12-24: Demo updated with added logs read at any time, and web search switched on (owner asked). Image `6fb58543d63c`, built from the uncommitted code; the old one is tagged `rca-app:before-added-logs-time`. No database change; all row counts are the same.
+  - Backup: `reports/backups/rca_before_added_logs_time_20261224_211734.dump`, restored into a temporary database where all 31 tables had the same row counts, then that database was removed.
+  - The owner's keys were taken out of `.env.example` and replaced with `replace-me`; they were never committed. The three tests that failed because of them pass.
+  - Checked: the app is healthy, one real Tavily search for a made-up query returned five pages, and the log tool reads all 21 added lines of INC-5008. Not checked: a full analysis with a web suggestion from the real model.
+  - Rollback: `docker tag rca-app:before-added-logs-time rca-app:local`, then `docker compose up -d --no-deps --no-build api ui`. To switch only web search off, set `TAVILY_API_KEY=replace-me` in `.env` and restart the API.
+- 2026-12-24: An analysis reads the logs added to its incident whatever their time (owner asked).
+  - Cause: INC-5008 had 21 added lines from ten hours before its report time. Only the window around the report time was read, so the report said there were no logs and showed the standard first checks.
+  - `get_error_summary` and `get_failing_spans` now count the incident's added lines at any time; `query_logs` keeps to the times it is asked for. New tool argument `window_only`, used by the look-back, so old lines do not stretch the window. No change to the database, the API or the settings.
+  - Errors in added lines from outside the window send the report to a person, because the lines may belong to another problem. The page says so before saving.
+  - If an incident has added lines but none in the window, the window is no longer widened to look for other logs.
+  - The standard first checks say "the system named in the ticket" in place of `unlisted-system`.
+  - Verified: 1,943 tests passed, 3 skipped (shop data), 3 failed because `.env.example` holds real keys (saved there at 21:00, not by this change; not committed). Offline regression check passed. By hand on `rca_test`, with a stand-in web search and model: INC-5008's lines were all read and the search was about the refused RabbitMQ connection. Not run: the Docker test job, a real model, a real web search.
+  - Rollback: copy the files in `reports/backups/added_logs_time_before_20261224/` back.
+- 2026-12-24: Demo updated with "Not listed / other" (owner asked). Image `4e4fcf988412`, built from the uncommitted code; the old one is tagged `rca-app:before-unlisted-system`. `rca-migrate` added 11 systems (17 to 28); every other row count is unchanged and 18 runs load.
+  - Backup: `reports/backups/rca_before_unlisted_system_20261224_204404.dump`, restored into a temporary database where all 31 tables had the same row counts, then that database was removed.
+  - Rollback: delete `unlisted-system` from `app.services` (and pasted lines that use it), then `docker tag rca-app:before-unlisted-system rca-app:local` and `docker compose up -d --no-deps --no-build api ui`.
+- 2026-12-24: Incidents and logs can name a system that is not in the list (owner asked).
+  - Cause of "this database does not hold order-service": the pages offer all systems of the catalog, but the demo holds only the 17 IT ones.
+  - New last choice **Not listed / other**, stored as `unlisted-system` in the catalog, owner "not known". `rca-migrate` now also adds the catalog systems a database lacks: 11 rows in the demo, no change to any table's structure. The report prompt names the new entry only when an incident has logs of it; the log tools' list of systems does include it.
+  - All unlisted systems share this one entry, so the ticket should name the system.
+  - Verified: 1,943 tests passed, 3 skipped (shop data), in groups on a slow machine; one time-based sign-in test failed under load and passed alone. Two tests that expected the old lists were updated. By hand on `rca_test`: a ticket and a log line of an unlisted system were saved and analyzed. Not run: the Docker test job, the regression check, a real model.
+  - Rollback: copy the files in `reports/backups/unlisted_system_before_20261224/` back. An older image refuses to start while `app.services` holds `unlisted-system`: delete that row first, with any pasted lines that use it.
+- 2026-12-24: Demo updated with solutions from the web and Add logs (owner asked). Image `611ee6ed945b`, built from the uncommitted code; the old one is tagged `rca-app:before-web-search`. Migration 0015 added one empty table; every other row count is unchanged, 18 runs load and 6 still wait for review.
+  - Searching stays off until `TAVILY_API_KEY` is in `.env` and the API is restarted.
+  - Backup: `reports/backups/rca_before_web_search_20261224_200312.dump`, restored into a temporary database where all 30 tables had the same row counts, then that database was removed.
+  - Rollback: `docker tag rca-app:before-web-search rca-app:local`, then `docker compose up -d --no-deps --no-build api ui`. The old code accepts the newer database.
+- 2026-12-24: Solutions suggested from the web are built, and **Add logs** works on an existing incident (owner approved the [design](docs/superpowers/specs/2026-12-24-web-solutions-design.md)).
+  - New step `web_search` before the review pause, when the cause is unknown, nothing matches, or the starting code is in no document. One Tavily search and one model call on top of the five. The report, its confidence and its review reasons do not change. A person accepts or rejects; an accepted suggestion fills the empty fields of the learned-fix form.
+  - Only cleaned words leave: masked, then without internal codes, system and host names, addresses, paths and IDs. Off without `TAVILY_API_KEY`, with the model off, in evaluation, and in `config/real.env`.
+  - New table `app.web_suggestions` (migration 0015), API address `POST /runs/{run_id}/web-suggestion/decision`, settings `WEB_SEARCH_*`. This reverses the decision of the same day that logs are given only while creating an incident.
+  - Verified: 1,937 tests passed, 3 skipped (shop data); Ruff and mypy clean. By hand on `rca_test` with a stand-in search and model: a vague ticket without logs got a suggestion, Accept was stored, and an added error line was what the second analysis searched for.
+  - Not verified: a real Tavily or Gemini answer, so the quality of suggestions is unknown. The Docker test job was not run.
+  - Found: the IT demo refuses added logs for shop systems such as `payment-service` ("this database does not hold ..."), so INC-2002 cannot take any. Fixed by the entry on unlisted systems above.
+  - Rollback: `WEB_SEARCH_ENABLED=false` stops the searches. To remove it, copy the files in `reports/backups/web_solutions_before_20261224/` back, delete the new files the design lists, and drop `app.web_suggestions`.
+- 2026-12-24: Design written for solutions suggested from the web: [spec](docs/superpowers/specs/2026-12-24-web-solutions-design.md). Approved the same day, with the Add logs button. It replaces the "Search Google" button design.
+  - Owner chose Tavily as the search provider. The assistant searches when the cause is unknown or no known problem matches, and a person accepts or rejects the suggestion.
+  - Tavily's terms let it keep the search words and train on them, so the design is for made-up data only.
+- 2026-12-24: Regression check added, `python -m rca.eval.regression` (owner asked). It scores 29 fixed cases, compares them with an accepted baseline and fails if a limit in `config/regression.toml` is broken. See EVALUATION.md, "Regression check".
+  - Reuses the scoring, the judge and the planted errors of `rca-eval`; nothing in the app itself changed. New: two modules and the case file in `src/rca/eval/`, the limits and the offline baseline in `config/`, `tests/eval/test_regression.py`. No new package, setting or schema change.
+  - Cases name a scenario and difficulty instead of an incident number, because the numbers change with the dataset's scale. A test compares their expected answers with the generator's labels.
+  - Verified on throwaway databases with made-up passwords: 1,814 tests passed, 3 skipped (shop data); Ruff and mypy clean. An unchanged run passes; one with `RAG_TOP_K=1` fails with 14 newly failed cases and names the setting. Live mode was tried with a stand-in first, then with Gemini once `.env` was restored: passed, one miss.
+  - Not in the GitHub job. Rollback: delete those files and the lines about them in the docs, and drop the database `rca_regression`.
+- 2026-12-24: Demo updated with crash resume (owner asked). Image `22ccd5e5ec7b`, built from the uncommitted code; the old one is tagged `rca-app:before-resume`. No database, setting or data change: row counts unchanged, 17 reports load, 5 can still be reviewed.
+  - `.env` still held example values, so the restart took the real ones from the running containers, in memory only.
+  - Backup: `reports/backups/rca_before_resume_20261224_180613.dump`, restored into a temporary database with the same row counts, then that database was removed.
+  - Checked in the new container against `rca_test`, without an AI model: a process killed while writing the report, then the service started; the analysis went on and finished.
+  - Rollback, once `.env` is restored: `docker tag rca-app:before-resume rca-app:local`, then `docker compose up -d --no-deps --no-build api ui`.
+- 2026-12-24: An analysis cut off by a crash continues when the API starts again (phase 4 of the Groq plan, owner approved). Before, it was marked failed.
+  - `recover_runs` in `rca_service.py` replaces `sweep_orphans` there; new reads and writes in `repositories.py`. No schema, setting or API change. A step cut off by a crash says so on the report page.
+  - Each step is now saved before the next begins (`durability="sync"`). A real killed process showed why: with LangGraph's default, a finished step could run again and spend its model calls twice.
+  - Limits: a normal stop still marks unfinished analyses failed after 30 s. An analysis is continued once. Its shown duration includes the time the API was down.
+  - Verified on a throwaway database with made-up passwords: a process killed in each of 9 steps, then the real service started; all 9 analyses finished and only the cut-off step ran twice. Host 1,776 passed, 3 skipped, database tests included; Ruff clean. No AI model was asked, the Docker image was not tested and the demo was not touched.
+  - Rollback: copy the files in `reports/backups/resume_before_20261224/` back, and remove the last test of `tests/unit/test_ui_app.py`.
+- 2026-12-24: Groq switched on in the demo as the last model asked (owner asked): `LLM_MODEL_BACKUP=openai/gpt-oss-120b` in `.env`, image rebuilt from the uncommitted code (`db6266b0637c`, with the bracket fix). No database change, no reseed; row counts unchanged, all 17 saved reports load, 5 still wait for review.
+  - `.env` still held example values, so the restart took the six real ones from the running containers, in memory only. The database container was not touched.
+  - Checked in the demo's container: with Gemini's quota treated as used up, a small made-up request was answered by Groq. No full analysis was run.
+  - Backup: `reports/backups/rca_before_groq_20261224_174552.dump`, restored into a temporary database with the same row counts, then that database was removed.
+  - Rollback, once `.env` is restored: empty `LLM_MODEL_BACKUP` in `.env`, then `docker compose up -d --no-deps api`. For the old code too: first `docker tag rca-app:before-groq rca-app:local`, and restart `api ui`.
+- 2026-12-24: References in round brackets no longer leave an empty `()` in the reasoning on the report page (`ui/text.py`, owner approved). Gemini writes them too: 4 sentences in the demo's saved reports had it. Only the display changes, not stored reports.
+  - Verified: all 2,433 saved sentences in `rca` and `rca_test` show no empty brackets and keep the same references. Offline tests and Ruff pass; the Docker suite was not repeated.
+  - Rollback: copy `reports/backups/text_before_brackets_20261224.py` over `src/rca/ui/text.py` and remove `test_references_in_round_brackets_leave_no_empty_brackets`.
+- 2026-12-24: Groq tested live (owner approved), `openai/gpt-oss-120b`, on 5 incidents in `rca_test`. Gemini was replaced by a stand-in that refused every request. 31 Groq requests, no Gemini ones. The demo was not changed and Groq stays off in it.
+  - INC-2567, INC-2395, INC-2115, INC-2049: right cause, starting service and main fixes. INC-2164 (nothing in the knowledge base): UNKNOWN as expected, but its summary blames a certificate and suggests renewing it, while the real cause is a wrong clock. The fact check flagged it; confidence 0.4.
+  - All 22 answers matched the schema first time, no invented reference, all 5 reports went to a person. Runs took 8 to 49 s.
+  - 8 of the 30 requests in the runs were refused for the 8,000 tokens a minute, although the runs were a minute apart. Each succeeded on a retry.
+  - One incident of each kind is too few to compare Groq with Gemini.
+- 2026-12-24: One incident analysed in the demo with the new code (owner asked): INC-2270, run `4421ba32-3398-4784-b8d0-923c529a4a22`, 4 Gemini requests, 9 s, 7,934 tokens, no retry or switch.
+  - Cause, starting service and both fix actions match the answer key; every citation matches its source; the instruction hidden in a log line was kept from the model. Completed without review (confidence 0.95, SEV2).
+  - Started from inside the API container, not from the page, so the run has no username. A real switch between models was not seen.
+- 2026-12-24: Demo updated with phases 1 to 3 of the Groq plan (owner approved): image rebuilt from the uncommitted code (`cc3a9b6bcb59`), Groq off, no database change, no reseed. Row counts unchanged, all 16 saved reports load with the new code, no warnings or errors in the logs. No new analysis was run, and the pages behind the sign-in were not opened.
+  - Backup: `reports/backups/rca_before_failover_20261224_163357.dump`, restored into a temporary database with the same row counts, then that database was removed.
+  - Rollback: `docker tag rca-app:before-failover rca-app:local`, then `docker compose up -d --no-deps api ui`. The database needs nothing.
+- 2026-12-24: Phases 1 to 3 of the Groq plan (owner approved). No change to prompts, agents, the database schema or dependencies.
+  - Switching: the next model is now also asked after a refused key (of another provider), a failed repair, a second bad answer, or when time for the first model runs out. Before, those ended in a basic report or an error while a healthy model was free.
+  - Fewer requests on a problem: one retry after a 429 or a timeout while another model could answer (was three and two).
+  - Groq: `llm/groq_client.py` over `httpx`; settings `GROQ_API_KEY`, `LLM_MODEL_BACKUP` (empty = off) and `LLM_BACKUP_*`. Evaluations and `config/real.env` never use it. A report it worked on always goes to a person.
+  - Shown: `model_switch` log events, **Why the AI model changed** on the report, and "allowance is used up" only when every model is at its stop. The number of requests left is now the total over the models (was the lowest one).
+  - Not tested: a real Groq request. The adapter follows Groq's documentation and was checked against a fake server.
+  - Verified: Docker suite 1,753 passed, 13 skipped; host 1,613 passed, 3 skipped; Ruff and mypy clean; no model requests sent. Three tests fail until the Groq key saved in `.env.example` on 2026-12-24 at 16:26 is moved to `.env`; with the placeholder back they pass.
+  - Rollback: copy the files back from `reports/backups/groq_before_20261224/`, and remove `src/rca/llm/groq_client.py`, `tests/unit/test_failover.py` and `tests/unit/test_groq_client.py`. To switch only Groq off: empty `LLM_MODEL_BACKUP`, then `docker compose up -d --no-deps api`.
+- 2026-12-24: Daily stop raised from 50 % back to 90 % of `LLM_RPD` per model, 250 to 450 requests (owner approved). The warning stays at 40 %.
+  - Why: one evaluation of 52 incidents takes 200 to 250 requests, nearly the whole allowance at 50 %.
+  - Risk: each database counts its own requests, but Google counts them together. Run at most one full evaluation a day, and none on a demo day.
+  - Rollback: set `LLM_RPD_STOP_FRACTION` in `config/rca.env` and its default in `config.py` back to 0.5, then `docker compose up -d --no-deps api`.
+- 2026-12-24: Step 1 of the AI audit plan. No change to prompts, agents, settings or the database schema.
+  - `rca-eval` has `--repeat N` and `--incidents`, and its report shows repeat agreement and cost per run. Prices are constants in `eval/metrics.py`, not settings, because only the report uses them.
+  - New `rca.eval.planted`: plants known errors in stored reports and counts what the fact check notices (EVALUATION.md, "Repeat runs and planted errors").
+  - Measured without the model, on the 34 reports of `it-20261223T093235Z-llm` that the model wrote: both code checks caught 34/34. The model checks have not been run.
+  - Not run live today: the 52-incident evaluation this morning used 248 of the 250 requests, from a database that is gone, so the app's own count shows 0.
+  - Verified: Docker suite 1,690 passed, 13 skipped (another dataset, or files the image does not hold); Ruff clean; `--repeat 2` run without the model on two incidents in `rca_test`.
+  - Rollback: remove `src/rca/eval/planted.py`, `tests/eval/test_planted.py` and `tests/eval/test_repeats.py`, and reverse the edits in `src/rca/eval/`, `tests/unit/test_eval_guard.py` and the docs.
+- 2026-12-24: Demo updated with the five fixes below: image rebuilt from the uncommitted code (`ae77cd24a986`), no database change, no reseed. Row counts unchanged, all 16 saved reports load with the new code, no warnings or errors in the logs. No new analysis was run in the demo.
+  - Backup: `reports/backups/rca_before_five_fixes_20261224_151037.dump`, restored into a temporary database with the same row counts, then that database was removed.
+  - Rollback: `docker tag rca-app:before-five-fixes rca-app:local`, then `docker compose up -d --no-deps api ui`. The database needs nothing.
+- 2026-12-24: Fixed the five problems of the full check.
+  - Reference IDs are removed from the checks under "How to confirm it's fixed" (in brackets, or at the end of a sentence). Reports already saved keep their text; none in the demo has one.
+  - An UNKNOWN answer has a confidence of at most 0.5, so the page shows Low and says why.
+  - The text-only search slot replaces a repeated document first. `rca-purge` says what the database holds imports from. The example mapping sets time zone and names for all three files.
+  - Files: `agents/solution.py`, `rag/retriever.py`, `db/purge.py`, `ui/report_view.py`, `config/examples/mapping.toml`, their tests, and the docs. No change to the database, API, settings or prompts.
+  - Tests: 1,673 passed and 3 skipped on the host, 1,663 passed and 13 skipped in Docker; Ruff and mypy clean. Not run with Gemini: the day's requests were used up.
+  - Rollback: copy the files back from `reports/backups/five_fixes_before_20261224/`.
+- 2026-12-24: Checked what the audit had left open. No code changed; only this file and EVALUATION.md.
+  - Gemini: all 52 IT incidents (EVALUATION.md), plus one incident made in the browser from an uploaded CSV. 253 requests over all copies, 3 more than the daily stop, because the stop counts per database.
+  - Browser, on a test copy: file upload, analysis, review, mark as fixed, changing a password, Team changes (off, on, role, last lead refused), and approving, publishing, withdrawing and rejecting a learned fix.
+  - Real-data copy with made-up exports: migrate, dry run, import, repeated import (nothing added), masking (nothing left unmasked), runbook import, two analyses without the model, purge. The copy and its files were removed.
+  - Tests: 1,662 passed and 3 skipped on the host, 1,652 passed and 13 skipped in Docker; Ruff and mypy clean. Demo rows unchanged.
+- 2026-12-24: Demo updated with the seven audit fixes: image rebuilt from the uncommitted code (`76e703c03e71`), no database change, no reseed. Row counts unchanged, all 16 saved reports open, no warnings or errors in the logs. The pages behind the sign-in were checked on the test copy, not in the demo.
+  - Backup: `reports/backups/rca_before_audit4_fixes_20261224_064301.dump`, restored into a temporary database with the same row counts, then that database was removed.
+  - Rollback: `docker tag rca-app:before-audit4-fixes rca-app:local`, then `docker compose up -d --no-deps api ui`. The database needs nothing.
+- 2026-12-24: Seven findings of the full code audit fixed (owner approved 1 to 7). No change to the database, settings, dependencies, prompts or public API.
+  - **1 Long log files:** a CSV or JSON file over 10,000 rows is refused even if some rows cannot be read. Before, the rows past the limit were dropped without a word.
+  - **2 Clean-up:** `rca-purge --imported-days` keeps pasted logs while their incident has a run in progress or waiting for review.
+  - **3 Saved fixes:** **What caused it** starts empty when a reviewer corrected the report or the cause is unknown.
+  - **4 Labels:** dashboard figures, severity labels and **Assign to me** are readable in a window 1,024 pixels wide.
+  - **5, 6 Pages:** no "Start with the system where it started" when no system was found. The Incidents page no longer claims the address `/incidents`, which Streamlit ignores.
+  - **7 Unused code:** `KbDocView.chunk_ids`, `IngestStats.removed`, an unused argument, and two tool permissions no agent used.
+  - Checks: 1,662 tests pass and 3 skip (they need the shop knowledge base), Ruff, format and mypy clean, 57 of 57 live API checks, INC-2935 analysed with the same result as before, pages checked in the browser on the test copy with the model off. The Docker suite passes too. Not done: a run with Gemini, the evaluation.
+  - Rollback: copy the files in `reports/backups/audit4_before_20261224/` back over the ones in the project. `tests/integration/test_pasted_logs_db.py` and `tests/unit/test_ui_app.py` are not in it: remove `test_a_long_file_with_an_unreadable_row_is_refused_not_cut` and `test_without_fix_steps_the_advice_names_a_start_only_if_it_is_known`.
+- 2026-12-24: Demo updated with the Remove button: image rebuilt from the uncommitted code (`0412b8675614`), no database change, no reseed. Row counts unchanged, all 16 saved reports open, no warnings or errors in the logs. The button was checked on the test copy, not in the demo.
+  - Backup: `reports/backups/rca_before_remove_button_20261224_002337.dump`, restored into a temporary database with the same row counts, then that database was removed.
+  - Rollback: `docker tag rca-app:before-remove-button rca-app:local`, then `docker compose up -d --no-deps api ui`. The database needs nothing.
+- 2026-12-24: Saved logs can be removed again (owner asked). **Investigate** shows **Logs added by hand** under the report when an incident has some, with **Remove** and a second click to confirm. Adding logs later stays off the pages. Interface only: the API already did this.
+  - Checks: 672 page, layer and security tests pass, Ruff, format and mypy clean, and a line removed in the browser on the test copy. Database tests were not repeated, as no code they use changed.
+  - Rollback: undo the edits in `src/rca/ui/paste_view.py`, `src/rca/ui/streamlit_app.py`, their test and USER_GUIDE.
+- 2026-12-24: Demo updated with the fixes of the third audit: image rebuilt from the uncommitted code (`13df1afedaf3`), no database change, no reseed. Row counts unchanged, all 15 saved reports open, no warnings or errors in the logs. The pages behind the sign-in were checked on the test copy, not in the demo.
+  - Backup: `reports/backups/rca_before_audit3_fixes_20261224_001336.dump`, restored into a temporary database with the same row counts, then that database was removed.
+  - Rollback: `docker tag rca-app:before-audit3-fixes rca-app:local`, then `docker compose up -d --no-deps api ui`. The database needs nothing.
+- 2026-12-24: The 11 findings of the third audit fixed (owner: fix all). No change to the database, dependencies or prompts.
+  - **1, 2 Investigate:** the page looks up the latest report each time it is opened, so a colleague's newer one, or one that finished while you were away, is shown. An analysis is remembered from its start, so a failed check offers **Keep following**.
+  - **3 Review comments:** "isn't fixed", "has not been fixed", "never recovered" and similar are read as not fixed.
+  - **4 Logs of a new incident:** if you leave before saving, the Incidents page offers **Check and save** or **Drop them**. Adding logs to an older incident stays off the pages, as the owner asked.
+  - **5 Settings:** `CHANGE_LOOKBACK_MIN` 1 to 360, `RAG_TOP_K` 1 to 10, `HNSW_EF_SEARCH` 1 to 1000. Another value stops the app at the start.
+  - **6 Learned fixes:** a lead can reject an approved fix until it is published. Publishing marks the draft first, so one rejected meanwhile is not published.
+  - **7** The draft queries share one column list and one access rule. **8** The note's label says when it is needed. **9** `GET /incidents` takes `newest_first` (default false, so other callers see no change), and the list makes one request. **10** Runbooks saved with a byte order mark are read. **11** A type error fails the GitHub job; an error handler that nothing could reach is gone.
+  - Also: buttons and labels that were cut off at laptop width on the Incidents and Investigate pages have more room, and the test for an oversized CSV cell no longer depends on which tests ran before it.
+  - Checks: 1,656 tests pass, 3 skipped (documents missing from the test data), Ruff, format and mypy clean. On the test copy, with the AI model off: left during an analysis, came back, and the finished report was shown from one run.
+  - Rollback: undo these edits; the database needs nothing.
+- 2026-12-24: Demo updated with the Investigate button and the Fixed number: image rebuilt from the uncommitted code (`2fdf1df74034`), no database change, no reseed. Row counts unchanged, all 15 saved reports open, no warnings or errors in the logs. The pages behind the sign-in were checked on the test copy, not in the demo.
+  - Backup: `reports/backups/rca_before_investigate_button_20261224_051348.dump`, restored into a temporary database with the same row counts, then that database was removed.
+  - Rollback: `docker tag rca-app:before-investigate-button rca-app:local`, then `docker compose up -d --no-deps api ui`. The database needs nothing.
+- 2026-12-24: Incidents list and dashboard changed (owner asked for it). Interface only.
+  - Each row has an **Investigate** button in place of the **More** menu (Open, Add logs). Logs are now given only in the **Create incident** form.
+  - The dashboard has a fifth number, **Fixed**, that lists the solved incidents.
+  - Effect: the pages no longer offer adding logs to an existing incident, or removing logs saved earlier. The API still does both, and the code behind the step is kept because creating an incident with logs uses it.
+  - Checks: UI tests pass (one new, two extended), Ruff, format and mypy clean, both pages looked at on desktop and phone size. In a first full run on an overloaded computer three time-based tests failed (two page timeouts, one per-minute limit); all three files passed when run again with less at once. Database tests were not repeated, as no code they use changed.
+  - Rollback: undo the edits in `src/rca/ui/incidents_view.py` and `src/rca/ui/dashboard.py`, their tests, and the lines in USER_GUIDE, README and demo_script.
+- 2026-12-24: Demo updated with the new design: image rebuilt from the uncommitted code (`08243b2a691f`), no database change, no reseed. Row counts unchanged, all 14 saved reports open, no warnings or errors in the logs. The pages behind the sign-in were checked on the test copy, not in the demo.
+  - Backup: `reports/backups/rca_before_design_20261224_045803.dump`, restored into a temporary database with the same row counts, then that database was removed.
+  - Rollback: `docker tag rca-app:before-design rca-app:local`, then `docker compose up -d --no-deps api ui`. The database needs nothing.
+- 2026-12-24: Design review of every screen carried out (owner asked for all of it). Interface only: no change to the API, the database, settings or dependencies.
+  - **Investigate:** small ID, title, one line with severity, time and systems; **Analyze again** at the top right. A needed review is said once, with **Review report**. A Low confidence gives this report's own reason. "Type of problem" is gone, as it repeated the cause. The steps are a timeline.
+  - **Is it fixed?** has **Start work** and **Mark as fixed**, each with a short form. The rules did not change (confirmed check, note for SEV1, version, history).
+  - **Incidents:** one line per incident, 15 to a page. The title opens it, **Assign to me** stays visible, **More** holds Open and Add logs. The list is hidden while the form is open, and logs are folded away in the form.
+  - **Dashboard:** four numbers that filter the list; the other counts are under **Numbers by severity**; Hour/Day is next to the charts. "Unassigned" is counted in the page from the incidents it has loaded, so with more than 500 it is the count of that page, and says so.
+  - **Team:** role and access are edited in the table. **Learned fixes:** a proper empty page. **Sidebar:** password and sign-out in the menu under the name.
+  - Everywhere: one colour per meaning, white fields with a visible edge, three heading sizes, short dates with the seconds and UTC on hover on the ticket and the report.
+  - Files: `src/rca/ui/*`, `.streamlit/config.toml`, the UI tests, README, DESIGN, TEST_PLAN, USER_GUIDE, demo_script.
+  - Checks: 1,641 tests passed, 3 skipped (they need the shop data); Ruff, format and mypy clean. Every page opened on the test copy with the AI model off, as a lead: desktop for all, phone size for Incidents, Investigate and Dashboard. Text contrast is at least 4.5:1 and field edges 3.5:1. Not looked at: a report written by the AI model, learned fixes with entries, saving an edit on the Team page by hand (a test covers it)
+  - Rollback: put back those files as they were; the image `rca-app:before-design` (`d81c7e4f4fed`) holds the code from before. Nothing else to undo.
+- 2026-12-24: Demo updated with assigning on the Dashboard: image rebuilt from the uncommitted code, no database change, no reseed. Row counts unchanged, all 13 saved reports open, no errors in the logs. The signed-in pages were not clicked through on the demo.
+  - Backup: `reports/backups/rca_before_dashboard_assign_20261224_042747.dump`, restored once into a temporary database with identical counts.
+  - Rollback: `docker tag rca-app:before-dashboard-assign rca-app:local`, then `docker compose up -d --no-deps --wait api ui`. The database needs no change.
+- 2026-12-24: Assigning moved to the **Dashboard**, for members and leads (owner asked for it). Ticking a row in the list of incidents shows a panel with **Assigned to**, **Assign**, **Assign to me** and **Open incident**; before, a tick opened the incident at once. The list now comes before the charts. Assigning left the Investigate page, and **Is it fixed?** is at its end, after the report.
+  - Access change: members may assign the incidents they can see, no others (`404`). For this `GET /users` now answers members, with only the usernames in use; before it was leads only. Changing accounts is still for leads. No database change.
+  - Changed: `api/routes.py`, `ui/dashboard.py`, `ui/streamlit_app.py`, `ui/team_view.py`, `ui/incidents_view.py` and their tests.
+  - Checked: 1,628 host tests, 3 skipped (shop data). One of them, `test_ui_follow.py`, ran into its 3-second limit while nine suites ran at once and passed twice alone. Ruff and mypy clean. Assigning as a member, opening from the Dashboard and the new order on Investigate tried in the browser on the test database with the model off.
+  - Rollback: restore `src`, `tests` and the docs from the pre-edit copies.
+- 2026-12-24: Demo updated with the Incidents page: image rebuilt from the uncommitted code, no database change, no reseed. Row counts unchanged, all 13 saved reports open, no errors in the logs. The signed-in pages were not clicked through on the demo.
+  - Backup: `reports/backups/rca_before_incidents_page_20261224_040817.dump`, restored once into a temporary database with identical counts.
+  - Rollback: `docker tag rca-app:before-incidents-page rca-app:local`, then `docker compose up -d --no-deps --wait api ui`. The database needs no change.
+- 2026-12-24: New first page, **Incidents**, above Investigate (owner asked for it): **Create incident** at the top, the earlier incidents below with search, **Only assigned to me**, and on each one **Investigate**, **Add logs** and, for leads, **Assign to me**. The incident list and the form left the sidebar, and Add logs left the Investigate page, which now shows one incident with its assignment and status in one card. No API or database change.
+  - New: `ui/incidents_view.py`, `ui/health.py`. Removed: `ui/sidebar.py` (its parts moved into those two). Changed: `ui/streamlit_app.py`, `ui/paste_view.py`, `ui/team_view.py`, `ui/status_view.py`, `ui/dashboard.py`, `ui/style.py`. `test_ui_sidebar.py` is now `test_ui_incidents.py`.
+  - The app opens on Incidents, no longer on the newest incident. Older links (`/?incident=INC-2004`) still open the incident.
+  - Checked: 1,624 host tests pass, 3 skipped (shop data); Ruff and mypy clean; creating with logs, assigning, the filter, old links and a phone-sized window tried in the browser on the test database with the model off.
+  - Known limits: search covers the newest 500 incidents. Members do not see Assign to me, because only leads may assign.
+  - Rollback: restore `src/rca/ui` and the tests from the pre-edit copies, or use the image `rca-app:before-incidents-page`.
+- 2026-12-24: Demo updated with logs inside the Add an incident form: image rebuilt from the uncommitted code, no database change, no reseed. Row counts unchanged, all 13 saved reports open, no errors in the logs. The signed-in pages were not clicked through on the demo.
+  - Backup: `reports/backups/rca_before_logs_in_form_20261224_034948.dump`, restored once into a temporary database with identical counts.
+  - Rollback: `docker tag rca-app:before-logs-in-form rca-app:local`, then `docker compose up -d --no-deps --wait api ui`. The database needs no change.
+- 2026-12-24: Logs can be given while adding an incident (owner asked for it to be inside that form). The form has the text and file fields; the new incident opens with the lines already checked, and **Save and analyze** stores them. On an existing incident the large box is now a small **Add logs** link. Only the page changed: `ui/paste_view.py` and `ui/sidebar.py`, with tests.
+  - Checked: all host tests pass, 3 skipped (shop data); one database test failed while the suites ran at the same time, because it reads the newest run in the shared test database, and passes alone. Tried in the browser on the test database with the model off.
+  - Known limit: reloading the page before saving loses the waiting lines; use the **Add logs** link then.
+  - Rollback: restore the two files and `tests/unit/test_ui_app.py` from the pre-edit copies.
+- 2026-12-24: Demo updated with log file upload: image rebuilt from the uncommitted code, no database change, no reseed. Row counts unchanged, all 12 saved reports open, no errors in the logs. The signed-in pages were not clicked through on the demo and no file was uploaded there.
+  - Backup: `reports/backups/rca_before_file_upload_20261224_033734.dump`, restored once into a temporary database with identical counts.
+  - Rollback: `docker tag rca-app:before-file-upload rca-app:local`, then `docker compose up -d --no-deps --wait api ui`. The database needs no change; lines saved from files stay valid.
+- 2026-12-24: Engineers can upload a CSV, JSON or text log file in the same Add logs box (owner approved: 2 MB and 10,000 lines, a 4 MB request limit for that one address, and two new optional fields, `format` and `columns`). No database change and no new dependency. The file itself is not kept.
+  - New file: `services/log_files.py`. Also changed: `services/pasted_logs.py`, `services/rca_service.py`, `schemas/api.py`, `api/main.py`, `ui/paste_view.py`.
+  - Pasted text changed too: up to 10,000 entries instead of 2,000, an entry over 20,000 characters is cut, and times such as `04:11:07 PM` are read.
+  - Checked: 1,614 host tests pass, 3 skipped (shop data); Ruff and mypy clean; a CSV file with unusual column names uploaded and analysed in the browser on the test database with the model off.
+  - Not done: the Docker test suite was not run; no Gemini call with uploaded lines.
+  - Known limits: dates such as `02/11/2026` are not read, because day and month can be swapped, so those lines get the report time and a person must check. Screenshots are not accepted.
+  - Rollback: restore the files above and their tests from the pre-edit copies. Saved lines stay valid.
+- 2026-12-24: Design written for a "Search Google" button, shown when no known problem matches: [spec](docs/superpowers/specs/2026-12-24-search-google-button-design.md). Waiting for the owner's approval; nothing is built.
+  - It opens Google in the person's browser with words they have checked. Web results stay out of the report and the confidence.
+  - Gemini with Google Search was not chosen: it is not on the free plan for our two models, and Google limits storing the results.
+- 2026-12-24: Demo updated with pasting logs into an incident: migration 0014 applied, image rebuilt from the uncommitted code, no reseed. Row counts unchanged, all 11 saved reports open, no errors in the logs. The signed-in pages were not clicked through on the demo and no analysis was run there.
+  - Backup: `reports/backups/rca_before_paste_logs_20261224_031729.dump`, restored once into a temporary database with identical counts.
+  - Rollback: run the statements in the header of `0014_pasted_logs.sql` as `rca_owner` (they delete pasted lines), then `docker tag rca-app:before-paste-logs rca-app:local` and `docker compose up -d --no-deps --wait api ui`.
+- 2026-12-24: Engineers can paste log or error text into an incident (owner approved step 1, the migration, the insert permission and the two API addresses). [Design](docs/superpowers/specs/2026-12-24-paste-logs-design.md), [build steps](docs/superpowers/plans/2026-12-24-paste-logs.md). The lines are stored masked in `app.log_events` with a `paste_id`, and the log tools read them only for their own incident. Check shows how the text was read before anything is saved. No new dependency.
+  - Checked: 1,572 host tests pass, 3 skipped (shop data); Ruff and mypy clean; a new database has the same tables and grants as a migrated one; the log queries take as long as before (12 ms and 9 ms on 284,315 lines) with the same results; tried in the browser on the test database with the model off.
+  - Not done: no Gemini call with pasted lines; the Docker test suite was not run.
+  - Known limits: a pasted line that is also in the stored logs counts twice; times as a number of seconds are read only from a column of a file; a system name must match the catalog exactly.
+- 2026-12-24: Demo updated with the three audit fixes and the 10-step limit below: image rebuilt from the uncommitted code, no database change, no reseed. Row counts unchanged; all 11 saved reports load. The signed-in pages were not clicked through and no analysis was run.
+  - Backup: `reports/backups/rca_before_ten_steps_20261224_012641.dump`, restored once into a temporary database with identical counts.
+  - Rollback: `docker tag rca-app:before-ten-steps rca-app:local`, then `docker compose up -d --no-deps --wait api ui`. The database needs no change.
+- 2026-12-24: A report holds up to 10 fix steps instead of 6 (owner approved). Runbook steps 7 to 10 were left out of it.
+  - The database, the API and the review form already took 10, so there is no migration, and saved reports stay valid.
+  - The solution prompt asks for up to 6 steps, or up to 10 when the document's Resolution has that many (v4 to v5). Saved model answers are therefore not reused: the next analysis of each incident calls Gemini again.
+  - Left: steps 11 and later are still left out without a note. The new prompt has not been tried with Gemini or evaluated.
+  - Verified: host 1,516 passed, 3 skipped (shop data); Ruff and mypy clean. Docker tests not run again.
+  - Rollback: set `MAX_FIX_STEPS` in `schemas/report.py` back to 6 and restore the `recommended_fix` lines and `version: v4` in `llm/prompts/solution.md`, with the test. A report already saved with more than 6 steps would then no longer load for scoring or resume.
+- 2026-12-24: Three findings of a whole-repo audit are fixed. No migration, no new setting.
+  - A Resolution longer than one chunk lost its later steps. `get_kb_doc` joins the pieces again, and the model is shown the whole text (up to 4,000 characters) also when search had found only its first piece. The 61 demo documents read as before.
+  - A time without a zone in a tool call from the model is read as UTC. Mixed with one that has a zone, it stopped the analysis.
+  - A runbook whose `services` or `error_codes` is not a list of text is refused. `error_codes: PAY-5041` was stored letter by letter.
+  - Verified: host tests pass in full (3 skipped, shop data); Ruff and mypy clean. Docker tests not run again, no Gemini call.
+  - Rollback: reverse the edits in `tools/kb_tools.py`, `schemas/tools.py`, `schemas/knowledge.py` (`shown_hits`), `rag/chunking.py` (`parse_document`) and `agents/knowledge_search.py` (`_resolution`), with their tests.
+- 2026-12-23: Demo updated with the four review fixes below: image rebuilt from the uncommitted code, no database change, no reseed. Row counts unchanged; all 11 saved reports load. The signed-in pages were not clicked through.
+  - The demo had been switched back to the image `before-access-history` at 22:03 IST, not by this work. The new image has SEC-03, AI-06 and API-01 as well.
+  - Backup: `reports/backups/rca_before_review_1_4_20261223_224919.dump`, restored once into a temporary database with identical counts.
+  - Rollback: as in the demo entry below, to `rca-app:before-access-history`, the version that ran until this update.
+- 2026-12-23: Four findings of a review of the work below are fixed. No migration.
+  - `rca-kb-learn --withdraw LRN-0001` withdraws a fix whose draft was deleted with its ticket (`rca-purge --imported-days`, reseed). The page could not.
+  - A report that cites a withdrawn fix shows a warning with the date (`withdrawn_fixes` in the run's answer).
+  - The daily limit applies only while the model is on; it exists to save the model's allowance.
+  - The limit's test now has an analysis from the minute before the reset, and fails if the day starts too early.
+  - Left: `get_kb_draft` and `list_kb_drafts` repeat the same column list.
+  - Verified: host 1,503 passed, 3 skipped (shop data); Ruff and mypy clean. The command and the warning tried on the test database. Docker tests not run again.
+  - Rollback: reverse the edits in `rag/learned.py`, `rca_service.py`, `repositories.py` (`withdrawn_fixes`), `accounts.py` (reserved name) and `report_view.py`, with their tests.
+- 2026-12-23: Demo updated with SEC-03, AI-06 and API-01: image rebuilt from the uncommitted code, migration 0013 applied. Row counts unchanged; all 11 saved reports load. No reseed. The signed-in pages were not clicked through.
+  - Backup: `reports/backups/rca_before_access_history_20261223_215740.dump`, restored once into a temporary database with identical counts.
+  - Rollback: `docker tag rca-app:before-access-history rca-app:local`, then `docker compose up -d api ui`. The old version runs with migration 0013, but finds withdrawn fixes again.
+- 2026-12-23: SEC-03, AI-06 and API-01 of `audit_report_2.html` are fixed with one migration, 0013 (owner approved).
+  - SEC-03: each real change of a role or of access adds a row to `app.user_changes` with the acting lead, or `rca-user` for the command, in the same transaction. The app can add and read rows only. `rca-user` can no longer be registered as a username. A refused sign-in is logged with the username when the account exists.
+  - AI-06: a lead withdraws a published fix on the Learned fixes page. Searches leave it out at once and for good; its text stays, so older reports open. The record is kept apart from the draft, which `rca-purge` and a reseed delete, and its number is never reused.
+  - API-01: a run stores who started it. One person can start 20 analyses between the model's daily resets (`RUNS_PER_USER_PER_DAY`; 0 turns it off), then gets a 429 that says when to try again. The evaluation is not limited. Runs from before the migration count for nobody.
+  - Verified: host 1,499 passed, 3 skipped (shop data); Ruff and mypy clean. A new database and a migrated one have the same tables, rules and permissions. Withdrawing and the limit message tried in the browser on the test database. Docker tests not run again.
+  - Rollback: put the old code back; it runs with migration 0013, but finds withdrawn fixes again. To undo the database too, follow the comment at the top of the migration and delete version 13 from `app.schema_version`.
+- 2026-12-23: Demo updated with all audit fixes (commit 915edb3): image rebuilt, migration 0012 applied, database container replaced by its pinned name. Row counts unchanged; the saved reports open. No reseed.
+  - Backup: `reports/backups/rca_before_audit_fixes_20261223_212930.dump`, restored once into a temporary database with identical counts.
+  - Rollback: `docker tag rca-app:before-audit-fixes rca-app:local`, then `docker compose up -d api ui`. The old version runs with migration 0012.
+- 2026-12-23: CQ-02 of `audit_report_2.html` is fixed: mypy checks the types in `services/` and `api/`.
+  - `mypy` 2.5.0 is a development dependency (owner approved) and is not in the app's image. No other locked version changed. `uv run mypy` runs it; on GitHub it reports and does not fail the job. It is not in the pre-commit hook.
+  - It found seven problems, none a live bug; all are fixed without ignore comments. Known-problem drafts are read through `_kb_draft`, so one that disappears between saving and reading is a 404, not an empty answer. `RunMode` names the three run modes, `run_config` returns LangGraph's own type, and `rca-user` passes the password as a `SecretStr`.
+  - Verified: it passes, and reports two wrong argument types planted in a copy. Host 1,490 passed, 3 skipped; Ruff clean. Not run on GitHub yet (needs a push). Docker tests not run again.
+  - Rollback: `uv remove --dev mypy`, then the `[tool.mypy]` block and the step in `checks.yml`. The type fixes can stay.
+- 2026-12-23: CQ-01 of `audit_report_2.html` is fixed: the unused tool `get_trace` and its arguments `TraceArgs` are deleted (owner approved).
+  - No agent called it, and no agent that asks the model for tools was allowed it, so no prompt or report changes. `docs/history` still mentions it, as history.
+  - Two tests used it to check something else and still do: the import test reads the trace's lines with `query_logs`, and the bad-arguments test uses `get_deploy_events`.
+  - The README table now also lists `get_deploy_events` for `error_correlation`, which was missing.
+  - Left: `error_correlation` may also use `get_service_graph` and `cascade_analyzer` `get_failing_spans`, which they never do (AGENTS.md says so).
+  - Verified: host 1,490 passed, 3 skipped; Ruff clean. Docker tests not run again after this change.
+  - Rollback: put back `TraceArgs` in `schemas/tools.py`, `get_trace` in `log_tools.py` and its three lines in `registry.py`.
+- 2026-12-23: OPS-02 of `audit_report_2.html` is fixed: images are named by digest and GitHub actions by commit.
+  - Pinned to what was already in use: Python 3.12.16, uv 0.11.8, the Dockerfile syntax image, the demo's own pgvector image, checkout v5.1.0 and setup-uv v6.8.0. `tests/unit/test_pinned_images.py` refuses a tag-only name in the three files.
+  - Built twice, the second time without the cache: the same 21,486 files, every source and library file identical. Compiled `.pyc` files (they store a time), install records and logs differ.
+  - Docker test suite run in the pinned image, for the first time since the audit fixes began, so it covers all of them: 1,480 passed, 13 skipped (10 need files or git that the image does not hold, 3 the shop data). Host 1,490 passed, 3 skipped; Ruff clean.
+  - Left: the GitHub checks run only after a push, so the two action commits are not tried there yet. `ubuntu-latest`, and uv in the first GitHub job, still follow the newest version. The demo is not rebuilt.
+  - The new database name makes the next `docker compose up` replace the demo's database container with the same image; the data stays in the volume.
+  - Rollback: remove the `@sha256:...` parts, put `@v5` and `@v6` back, delete the test.
+- 2026-12-23: SEC-06 of `audit_report_2.html` is fixed: people change their own password in the app.
+  - **Change password** in the sidebar asks for the current password and the new one twice. `POST /me/password` checks the current one, stores the new hash and ends the person's other sign-ins; this one stays. Attempts count towards the sign-in limits.
+  - Migration 0012 lets `rca_app` update `password_hash` (owner approved 2026-12-23). No existing row changes. Applied to `rca_test` only. Before the demo is rebuilt, run `rca-migrate`; the new API refuses to start without it.
+  - `set_password` has an optional `keep`, the session that stays; `rca-user reset-password` still ends them all.
+  - Left: no "forgot password" by email; `rca-user reset-password` stays the way for that.
+  - Verified: new tests for a wrong current password, a short new one, the ended sessions, a colleague's session untouched, the limit and the form. Browser check on `rca_test` with a throwaway account, now deleted. Host 1,487 passed, 3 skipped; Ruff clean. Docker tests not run.
+  - Rollback, by hand because these files hold other uncommitted work: `_change_password` in `ui/team_view.py`, `change_password` in `routes.py` and `accounts.py`, `PasswordChange`, `keep`, then the tests. In the database: `REVOKE UPDATE (password_hash) ON app.users FROM rca_app;`, and undo the line in `03_grants.sql`.
+- 2026-12-23: ARC-02 of `audit_report_2.html` is fixed: after a database restart the API takes its lock back, so a second API is still refused.
+  - `DatabaseClaim` in `db/pool.py` holds the lock's connection. Each `/health` check asks whether it is alive and takes the lock again if not. Docker checks every 10 seconds; the page checks when it is drawn.
+  - If another API took the lock first, `/health` answers 503 (`"status":"degraded","db":true`), the log has an error, and the page says that another copy is running. Once the other one stops, the lock is taken back.
+  - Left: a second API started in the seconds between the restart and the next check still gets in, and ends the first one's running analyses (see ARC-01). The first API then only reports itself unhealthy; a direct API call would still be answered. Without Docker and with no page open, nothing checks.
+  - Verified: new tests cut the connection from the server's side. A throwaway database container was really restarted: lock taken back, second API refused; the container is removed. Host 1,479 passed, 3 skipped; Ruff clean. Docker tests not run, demo not rebuilt.
+  - Rollback, by hand because these files hold other uncommitted work: `DatabaseClaim` in `pool.py` and its uses in `api/main.py`, `rca_service.py` (`claim`), `routes.py` (`health`) and `ui/sidebar.py`, then the tests. No schema change.
+- 2026-12-23: UX-01 of `audit_report_2.html` is fixed: when a colleague has reviewed the same report meanwhile, saving shows their answer and keeps everything typed. Before, the page only said to reload, which lost the text.
+  - In `ui/review_view.py`, a refused save (409) loads the report again. If it has new reviews, the page is redrawn with them, a message, and the form left open. Saving again records a second answer, as "Change this answer" does. Any other refusal shows the API's message, as before.
+  - An open page still does not look for new reviews by itself; it finds out when someone presses save.
+  - Verified: the new test failed before the change, and fails if the form is not kept open. In a browser with two accounts on the test database, the note and the step choice were still there. The accounts and the report are deleted. Host 1,475 passed, 3 skipped; Ruff clean. Docker tests not run, demo not rebuilt.
+  - Rollback, by hand because the file holds other uncommitted work: `_show_newer_review`, its call and the `answered_meanwhile` block in `render`, then the test.
+- 2026-12-23: PERF-02 of `audit_report_2.html` is fixed: when a member opens or follows an analysis, the API loads the run once. Before, the access check loaded all of it only to read its incident number.
+  - `own_run` in `routes.py` now asks `RCAService.run_incident`, one small query on the run's key. Who may see a run, and the 404 for anyone else, are as before.
+  - Following a running analysis takes 6 queries per request, was 9. A run waiting for review also has its saved workflow state read once, not twice. Leads were never affected, as they skip the check.
+  - Verified: the new tests failed before the change; the older access tests pass with the same expectations (the stand-in service gained the new method). Host 1,473 passed, 3 skipped; Ruff clean. Docker tests not run, demo not rebuilt.
+  - Rollback, by hand because these files hold other uncommitted work: `own_run` back to `get_run(run_id)["incident_id"]`, then remove `run_incident` from the service, the repository and the tests.
+- 2026-12-23: SEC-08 of `audit_report_2.html` is fixed: every page and file of the UI now sends `Content-Security-Policy: frame-ancestors 'none'`, `Referrer-Policy: same-origin` and `X-Content-Type-Options: nosniff`.
+  - `SendToSignIn` in `ui/sign_in.py`, which already sees every request, adds them. The sign-in and register pages keep their stricter policy.
+  - No script policy on the main page, as the report advises: Streamlit may stop working with one.
+  - Verified: the new test failed before the change. On a separate copy with the test database, every page loaded, the charts drew, an analysis without the model finished and signing out worked. A page on another address that tried to frame the app was blocked. The copy is stopped, its account and analysis deleted. Host 1,470 passed, 3 skipped; Ruff clean. Docker tests not run, demo not rebuilt.
+  - Rollback, by hand because the file holds other uncommitted work: `PAGE_HEADERS` and `send_protected` in `sign_in.py`, then the test.
+- 2026-12-23: DOC-01 of `audit_report_2.html` is fixed: the listed statements now match the code. No behavior changed; the only code edit is a comment in `config.py` (the POST limit is per signed-in user).
+  - Corrected as listed: dataset sizes in README, the verifier row in AGENTS (UNKNOWN reports are fact-checked), the time limit and the `rca_app` rights in ARCHITECTURE, the backlog in SECURITY (dependency scanning already runs), the status of TEST_PLAN.
+  - The same mistakes found elsewhere: SECURITY (Database roles) said only the owner can delete; `rca_app` can delete sign-in sessions and its own checkpoint tables. AGENTS listed tools that error correlation and the cascade analyser never call, and old prompt versions. README's example ticket was not the real INC-2004. TEST_PLAN had no line for 12 test files.
+  - The test counts in TEST_PLAN and the manager summary are gone; `uv run pytest --collect-only -q` prints the number.
+  - Noticed, not changed: `TOOLS_BY_AGENT` allows error correlation and the cascade analyser four tool uses they never make. All are read-only.
+  - Verified: each number against the test database or the code; links in the changed files; every test file is in TEST_PLAN. Host 1,469 passed, 3 skipped; Ruff clean. Docker tests not run, demo not rebuilt.
+  - Rollback: put the earlier wording back; nothing depends on it.
+- 2026-12-23: PERF-01 of `audit_report_2.html` is fixed: the API keeps each viewer's dashboard figures for 10 seconds, so ten open dashboards cost one count.
+  - Kept per viewer and chart period (hour or day), so the figures of a member never reach anyone else. Leads all see every incident and share one set. Requests that arrive together wait for the same count.
+  - A new incident, assignment, status, review, or the start or end of an analysis drops the saved figures at once. Only what another program writes (`rca-import`, `rca-purge`) can show up to 10 seconds late.
+  - Counting stays in Python. With 10,000 incidents one count took about 0.18 s, and ten requests took 1.52 s before and 0.18 s after. Move it to SQL only if real numbers ask for it.
+  - The saved figures live in the API process, like the run locks. A second API process would need its own answer (it cannot start today).
+  - Verified: new tests in `test_rca_service.py`. Host 1,469 passed, 3 skipped; Ruff clean. Measured on 10,000 made-up incidents in the test database, rolled back. Docker tests not run, demo not rebuilt.
+  - Rollback, by hand because the file holds other uncommitted work: in `rca_service.py` remove `_Figures`, `_figures_changed` and its calls, and put `_count` back into `dashboard`; then the tests. No schema, API or data change.
+- 2026-12-23: AI-05 of `audit_report_2.html` is fixed: the report and the dashboard show the confidence as Low, Medium or High, and the report says what the level means. The percentage and its bar are gone.
+  - Low is a score under `REVIEW_CONFIDENCE`, High is 0.9 or more. Scores, caps and review rules are as before, and the API still returns the number. `GET /dashboard` also returns `review_threshold`, so both pages use the same limit.
+  - The dashboard column now sorts by the word, so High comes before Low and Medium.
+  - Accuracy per level is in EVALUATION.md. The extra review trigger the report suggests to consider was not added, for the reason given there.
+  - Verified: seven tests failed before the change. Host 1,461 passed, 3 skipped; Ruff clean. The report header was looked at in a browser on a scratch page. No Gemini requests. Docker tests not run, demo not rebuilt.
+  - Rollback, by hand because these files hold other uncommitted work: `confidence_level`, `HIGH_CONFIDENCE` and the first review reason in `ui/text.py`, `verdict` in `ui/report_view.py`, the "How sure" column in `ui/dashboard.py`, `review_threshold` in `RCAService.dashboard`, then their tests. No schema or data change.
+- 2026-12-23: ARC-01 of `audit_report_2.html` is fixed: after a crash, an analysis that was cut off is marked failed as soon as the API is back. Before, one younger than 3 minutes kept saying "running" until it was opened 4 minutes after its start.
+  - `sweep_orphans` closes every running analysis of the API's own run mode. The API takes the database lock first, so none of them can be alive.
+  - Runs of other modes (evaluations, tests) are closed only when they are over 4 minutes old. Before it was 3, which is the deadline itself. Filtering by mode alone, as the report suggests, would have left crashed evaluations open for good, and `rca-purge` never deletes a running one.
+  - This relies on the lock, so ARC-02 matters a little more: if the database restarts and a second API is then started by hand, it would also end the first one's running analyses.
+  - Verified: the new test failed before the fix. A real analysis in the test database was killed mid-run; it said "running" after the crash and "failed" after the restart. Host 1,458 passed, 3 skipped; Ruff clean. Docker tests not run, demo not rebuilt.
+  - Rollback, by hand because these files hold other uncommitted work: `sweep_orphans` in `repositories.py` and `rca_service.py`, then its test in `test_error_matrix_db.py`. No schema or data change.
+- 2026-12-23: API-02 of `audit_report_2.html` is fixed: every learned fix can be reached. Before, only the newest 100 of all states were listed, so an older one waiting for approval could not be seen or approved.
+  - `GET /kb-drafts` takes `incident_id`, `limit` (at most 100) and `offset`, all optional, and gives the full count in `X-Total-Count`, as `/incidents` does. A call without them answers as before.
+  - The Learned fixes page asks for each state separately and shows 25 at a time, with the full number in the heading and a page choice when there are more. The box under a fixed incident asks for that incident's drafts only.
+  - Verified: with 101 drafts in the test database, the oldest waiting one is found and approved; members still see only their own. Three tests failed before the fix. Host 1,458 passed, 3 skipped; Ruff clean. Docker tests not run, demo not rebuilt, page not opened in a browser.
+  - Rollback, by hand because these files hold other uncommitted work: the drafts methods in `repositories.py`, `rca_service.py` and `routes.py`, `offer` and `render_page` in `learned_view.py`, then their tests. No schema or data change.
+- 2026-12-23: SEC-04 and SEC-05 of `audit_report_2.html` are fixed: signing out always works or says it did not, and only the app itself can do it.
+  - SEC-04: signing out no longer counts against the 10 POST requests a minute. If the API does not confirm it, the sign-in page says the session may still be open. The cookie is dropped either way. An answer that the session had already ended counts as confirmed.
+  - SEC-05: the sidebar link is now a button in a small form, with the same origin check as the sign-in form. Opening `/sign-out` as a link, or sending the form from another site, leads back to the app and ends nothing. A page left open from before the change needs a second click.
+  - Verified: seven tests failed before the fix. In a browser, on a separate copy with the test database: the link kept the session, the button ended it (none left in the database), and with the API stopped the message appeared. A form on a real second site was tested only in the unit tests. Host 1,455 passed, 3 skipped; Ruff clean. Docker tests not run, demo not rebuilt.
+  - Rollback, by hand because these files hold the uncommitted sign-in work: undo the `/sign-out` condition in `current_user` (`src/rca/api/routes.py`), `_leave`, `NOT_CONFIRMED` and the route (`src/rca/ui/sign_in.py`), and `SIGN_OUT` (`src/rca/ui/team_view.py`), then the tests in `test_sign_in.py` and `test_access.py`. No schema or data change.
+- 2026-12-23: API-03 of `audit_report_2.html` is fixed: a name in `POST /users/{username}` that cannot be a username is answered 422. A NUL character in it gave 500 before.
+  - The address uses the `Username` type of the other requests, so capital letters are accepted and read as lower case. The other addresses with an ID already checked it.
+  - Verified: eight new tests failed before the fix. Through the app with the test database, `/users/ops%001` was 500 and is now 422. Host 1,449 passed, 3 skipped; Ruff clean. Docker tests not run, demo not rebuilt.
+  - Rollback: in `src/rca/api/routes.py` make `username` of `change_user` a plain `str` and drop the import, then remove the two new tests and `change_user` of the recorder in `tests/security/test_api_fuzz.py`. Both files also hold other uncommitted work, so do not check them out from git.
+- 2026-12-23: TST-01 of `audit_report_2.html` is fixed: the GitHub checks fail if the database cannot be reached. Before, every database test was skipped and the build passed.
+  - The workflow sets `REQUIRE_DB=1` for the tests, and `db_available` in `tests/conftest.py`, which every database test uses, then raises the connection error. Without the setting nothing changes: a laptop with Docker off still skips them, and so does the commit hook, with its warning.
+  - The Docker `test` service does not set it. It waits for the database to be healthy, but wrong passwords there would still skip.
+  - Verified with `DB_PORT=1` on the integration and security tests: 118 errors and exit code 1 with the setting, the same 118 skipped and exit code 0 without. An example password also fails. Host 1,441 passed, 3 skipped; Ruff clean. The workflow itself runs only after a push.
+  - Rollback: remove the `env` block and its comment from `checks.yml`, the two `REQUIRE_DB` lines from `tests/conftest.py`, and the new test from `tests/unit/test_config.py`.
+- 2026-12-23: A lost connection to Gemini gives the rule-based report again; the analysis no longer fails.
+  - `google-genai` 3.6.1 sends with `httpx2`, whose errors are not `httpx` errors, and `gemini_client.py` caught only `httpx`. It now catches both, for timeouts too.
+  - The old tests raised `httpx` errors by hand and passed. Three new ones point the real library at a local server that is closed, hangs up or never answers, so another change of library fails the tests.
+  - `httpx2` is installed as a dependency of `google-genai` and is not listed in `pyproject.toml`. Listing it would be a dependency change and needs approval.
+  - Verified: the three tests failed before the fix. With Gemini unreachable, an analysis of INC-2349 in the test database failed before; it now ends with a rule-based report waiting for review, in 39 s (20 s when the server hangs up). Host 1,440 passed, 3 skipped; Ruff clean. No Gemini requests. Docker tests not run, demo not rebuilt, so the running demo still has the fault.
+  - Rollback: `git checkout c85df16 -- src/rca/llm/gemini_client.py tests/unit/test_gemini_client.py`. No schema or data change.
+- 2026-12-23: The evaluation was repeated after AI-01 to AI-04, on 43 of the 52 incidents of 2026-12-19. Top-1 including ambiguous is 35/36 both times, origin 43/43 (was 42/43), reviews 25 (was 21).
+  - It ran in the test database, because the demo's 62 incidents need about 270 requests, over the daily stop of 250, and have no earlier model run to compare with. The demo was not touched.
+  - Nine incidents are left: the network dropped during the run, and the repeat stopped at the daily limit. Details and the list are in EVALUATION.md.
+  - No code was changed. To roll back, remove this entry, the two new open items and the 2026-12-23 section of EVALUATION.md.
+- 2026-12-23: AI-04 of `audit_report_2.html` is fixed: lines such as "File system: /var is 97% full" are no longer hidden from the model as attacks.
+  - `system:` and `assistant:` are hidden at the start of a line or after a quotation mark. In mid-line, and for `developer:`, an instruction word must follow. "You are now" is hidden unless an ordinary state follows (connected, signed in, online and the like).
+  - The report's rule (start of line or after a quotation mark only) would still have hidden "developer: build 114 deployed" and "you are now connected to the VPN", and would have let "... system: ignore the logs" through.
+  - Limits: a real line that starts with `system:` is still hidden; a fake chat turn in mid-line without an instruction word is not. Both are in SECURITY.md.
+  - Verified: seven ordinary lines were hidden before and are not now; nine new attack lines and all earlier ones still are. On the demo's 3,550 different log messages, 236 document pieces and 62 tickets, the old and new filters flag the same 5 planted lines. Host 1,437 passed, 3 skipped; Ruff clean. No Gemini requests. Docker tests not run, demo not rebuilt.
+  - Rollback: put the two old patterns back in `_PATTERNS` (`src/rca/security/guards.py`): the role words anywhere after a space, and "you are now" without exceptions. Then remove the two new tests. Checking the file out from git would also undo AI-01. No schema or data change.
+- 2026-12-23: AI-07 of `audit_report_2.html` is fixed: a published learned fix no longer names who wrote and approved it, so those names cannot reach the model through the knowledge base.
+  - Its Source line now reads "Saved after INC-... was fixed." The names stay in `app.kb_drafts` and on the Learned fixes page.
+  - The demo has no drafts and no learned documents. The separate real-data copy was not checked: a fix published there before this change still holds the names.
+  - A name typed into the text of a fix is still not caught; masking works by pattern.
+  - Verified: three tests failed before the fix. Host 1,418 passed, 3 skipped; Ruff clean. No Gemini requests. Docker tests not run, images not rebuilt.
+  - Rollback: `git checkout c85df16 -- src/rca/rag/learned.py tests/unit/test_learned_docs.py tests/integration/test_learned_fixes_db.py`. No schema or data change.
+- 2026-12-23: AI-03 of `audit_report_2.html` is fixed: a claim the fact check names as unsupported counts even if its verdict says "supported". The report is then rewritten once, or capped at 40 % and sent to a person.
+  - A clean "supported" answer still ends as `ok`. The prompt and its version are unchanged.
+  - How often the model contradicts itself: 0 of the 6 "supported" answers in the demo's cache, so few reports should change. That sample is small; compare the review rate when the evaluation is repeated.
+  - Verified: the two new contradictory cases ended as `ok` before the fix. Host 1,417 passed, 3 skipped; Ruff clean. No Gemini requests. Docker tests not run, demo not rebuilt.
+  - Rollback: in `_ask_model` (`src/rca/agents/verifier.py`), return no claims when the verdict is "supported", and remove the new test. Checking the file out from git would also undo AI-02. No schema or data change.
+- 2026-12-23: SEC-02 of `audit_report_2.html` is fixed: repeated sign-ins with one username no longer use up the limit everyone shares.
+  - The limit of the name is looked at first, then the shared one is counted, and the name is counted only if both allow it. Checking the name first and counting it at once, as the report suggests, would have let made-up names pile up in memory. `PostRateLimiter.wait_s` has a new optional argument `count` for this.
+  - The limits are unchanged: 10 a minute for one name, 60 for everyone. Many different names can still fill the shared one (now in SECURITY.md).
+  - Verified: the test with 60 attempts on one name refused a second user before the fix. Host 1,413 passed, 3 skipped; Ruff clean. Docker tests not run, demo not rebuilt.
+  - Rollback: in `_limit_sign_ins` (`src/rca/api/routes.py`), go back to `all_sign_ins.wait_s("all") or sign_ins.wait_s(who)`, and undo `count` in `main.py` and the test changes. Do not check the files out from git: they also hold the uncommitted sign-in work. No schema or data change.
+- 2026-12-23: SEC-01 of `audit_report_2.html` is fixed: a request that does not state its size is refused with 413 as soon as it passes 64 KB. Before, all of it was loaded into memory first.
+  - Requests that state their size behave as before.
+  - The body is handed on through Starlette's private `request._body`. An update of Starlette could change that; the test that sends a 64 KB body in pieces would then fail.
+  - Verified: the new test read all 32 MB before the fix and at most 80 KB after. Over a real connection on a spare port, 32 MB gets 413 and a normal request is stored. Host 1,412 passed, 3 skipped; Ruff clean. Docker tests not run, demo not rebuilt.
+  - Rollback: in `limit_body` (`src/rca/api/main.py`), replace the reading loop with `body = await request.body()` and the length check after it, and remove the two new tests. Do not check the file out from git: it also holds the uncommitted sign-in work. No schema or data change.
+- 2026-12-23: DB-01 of `audit_report_2.html` is fixed: a ticket typed as `INC-999999` no longer stops ticket imports.
+  - The import continues after the last imported ticket and skips numbers in use. The report's version would still stop if an earlier import had already stored `INC-999999`, so at the end of the range it goes back to unused lower numbers. If none is left, it says so and loads nothing.
+  - The first import into a database now starts at `INC-1001`, below the demo's own numbers. Existing tickets keep theirs.
+  - Verified: the INC-999999 test failed with the report's `CheckViolation` before the fix. Host 1,409 passed, 3 skipped; Ruff clean. Docker tests not run, images not rebuilt, so `rca-import` in a container still has the old code.
+  - Rollback: `git checkout c85df16 -- src/rca/importing/load.py tests/integration/test_import_db.py`. No schema or data change.
+- 2026-12-23: AI-01 and AI-02 of `audit_report_2.html` are fixed in code. The evaluation has not been repeated.
+  - AI-01: the gateway's filter deleted the app's own `<untrusted_*>` tags. It now keeps them when they enclose a whole prompt part, and still cleans the text inside.
+  - AI-02: the ticket, change notes and earlier observations are now wrapped. Three places the report did not name are wrapped too: the report given to the verifier, the feedback for a rewrite, and the previous answer in a repair prompt.
+  - Prompt versions: log_analysis v2 and solution v4, because the rule about tags now names the ticket and the other sources. Cached answers no longer match.
+  - Verified: the three new or changed tests failed before the fix. Host 1,406 passed, 3 skipped (they need the shop data); Ruff clean. No Gemini requests. Docker tests not run, demo not rebuilt.
+  - Correction to the next entry: the three commits it describes are not in the repository. The last commit is still `c85df16`, so OPS-01 is open.
+  - Rollback: `git checkout c85df16 --` the files in `src/rca/agents`, `src/rca/llm`, `src/rca/security`, `tests/unit/test_agents.py`, `tests/unit/test_gateway.py` and `tests/security/test_injection.py`. All were unchanged since that commit. No schema or data change.
+- 2026-12-22: The work since `c85df16` is committed on `launch-readiness` in three parts, approved by the owner: indexes and the package scan, accounts with paging and assignments, and the docs. "Nothing is committed" in the entries below was true when they were written.
+  - Before it, a read-only audit: `audit_report_2.html` (32 findings, none critical, one high). The report is not in git, and none of its fixes is started.
+  - Verified: host 1,400 passed, 3 skipped; Ruff clean; no secret from `.env` in the commits. No Gemini requests.
+  - Not done: not pushed, so the GitHub checks have not run on it.
+- 2026-12-21: "Only assigned to me" filter and a notice for new assignments, approved by the owner, who chose that the notice goes away when the person opens the incident.
+  - Migration 0011 adds `seen_at` to `app.incident_assignments`, and `rca_app` may fill in that column only. No existing row changes; assignments made earlier count as not opened.
+  - API: `assigned_to_me` on `GET /incidents`, `new_assignments` in `GET /me`, and the new `POST /incidents/{id}/seen`. What someone assigns to themselves is not listed as new.
+  - Found in the browser and fixed: after turning the filter on, the list box kept the name of the incident open before.
+  - Correction to the sign-in entry below: its browser check of another person's incident used INC-2005, which is not in `rca_test`. Repeated with INC-2142, which is: the member is told it was not found.
+  - Verified: host 1,400 passed, 3 skipped; Docker 1,394 passed, 9 skipped; Ruff clean; a new database and a migrated one match. In a browser on `rca_test` with two temporary accounts, since removed: the notice, opening it, a new assignment appearing on an open page, and the filter. No Gemini requests.
+  - Before the next start of the new code on any existing database: `docker compose --profile seed run --rm --build seed rca-migrate`.
+  - Demo updated 2026-12-21: migration 0011 applied, api and ui rebuilt and healthy, row counts unchanged. Backup: `reports/backups/rca_before_assign_notice_20261221_223558.dump`. Nothing is committed.
+  - Rollback: go back to the old code, which ignores the column; the migration file has the statement that drops it.
+- 2026-12-21: Accounts and sign-in, approved by the owner. Design: [docs/superpowers/specs/2026-12-21-login-and-access-design.md](docs/superpowers/specs/2026-12-21-login-and-access-design.md).
+  - People register and sign in. A member sees the incidents they added or are assigned; a lead sees all, assigns them, decides on learned fixes and manages accounts on the new Team page. The owner chose that only leads assign.
+  - Migration 0010 adds `app.users`, `app.sessions`, `app.incident_assignments`, and `created_by` and `assigned_to` on `app.incidents`. No existing row changes.
+  - Every API address except health, register and sign-in needs a session. The typed name fields are gone; names come from the session. `/docs` is off. The POST limit counts per user.
+  - New: `services/accounts.py`, `services/user_cli.py` (`rca-user`), `ui/app.py` (the page's new start file), `ui/sign_in.py`, `ui/team_view.py`. No new dependency or environment variable.
+  - Also changed: someone with no incidents finds the add form under **Add an incident** in the sidebar; it used to open in the middle of the page.
+  - Verified: host 1,393 passed, 3 skipped; Docker 1,387 passed, 9 skipped; Ruff clean; a new database and a migrated one have the same columns, indexes and rights. In a browser on `rca_test` with two temporary accounts, since removed: register, sign out and in, assign INC-2004, the Team page, and what the member then sees. The built image serves the sign-in page. No Gemini requests.
+  - Not done: analysing an incident in the browser while signed in (tests cover it), many people at once, HTTPS.
+  - Before the next start of the new code on any existing database: `docker compose --profile seed run --rm --build seed rca-migrate`. Then register, and run `docker compose --profile seed run --rm seed rca-user make-lead <username>`.
+  - Demo updated 2026-12-21: migrations 0009 and 0010 applied, api and ui rebuilt and healthy, data unchanged (62 incidents, 935,656 log lines, 11 runs). It has no accounts yet, so the owner registers first. Backup: `reports/backups/rca_before_login_20261221_215811.dump`. Nothing is committed.
+  - Rollback: go back to the old code. It ignores the new tables and columns; the migration file lists the statements that drop them, which deletes the accounts.
+- 2026-12-21: Four findings of the check for common problems in AI-built apps, approved by the owner.
+  - Past 500 incidents, the dashboard list left out the newest and a link to an old incident said "not found". The list now has pages, newest first, and an older incident opens. This adds `GET /incidents/{id}` and an optional `newest_first` on `GET /dashboard`.
+  - An `offset` too big for PostgreSQL gave a 500. `/incidents` and `/dashboard` now answer 422.
+  - Migration 0009 adds indexes on `app.log_events.import_id` and `kb.chunks.doc_id`. A new test fails if any foreign key has no index.
+  - `scripts/edge_case_audit.py` is deleted (it needed the shop data). The theme is only in `.streamlit/config.toml`, which the image now holds, and the India time zone is defined once.
+  - Verified: the new tests failed before the change. Host: 1,302 passed, 3 skipped. Docker: 1,296 passed, 9 skipped. Ruff clean. In a browser on `rca_test` with 1,100 temporary incidents, since removed: page 1, page 3, a row opened from page 3, and a link to INC-2004. No Gemini requests.
+  - Before the next start of the new code on any existing database, run `docker compose --profile seed run --rm seed rca-migrate`: the API refuses to start without migration 0009. The demo has it since the login update.
+  - Rollback: undo the edits and drop the two indexes with the statements in the migration file. `git checkout c85df16 -- scripts/edge_case_audit.py` brings the script back.
+- 2026-12-21: Items 12, 15 and 16 of the pre-launch review, approved by the owner.
+  - Item 12: opening an incident asked for the whole dashboard to find one run. The new read-only `GET /incidents/{id}/latest-run` answers that directly. An open dashboard still recounts every incident every 10 seconds.
+  - Item 15: no code change. The scan of every distinct warning and error message has been in place since `509bb5e`; the known issue about TC-17 and INC-2183 was out of date and is removed. INC-2183 now reports its one planted line, and TC-17 passes.
+  - Item 16: `checks.yml` has a second job, `packages`, that runs `uv audit` on `uv.lock`. It found four vulnerabilities in `orjson` (see Known issues).
+  - Verified: the three new tests failed before the change. All 1,296 host tests passed and 3 were skipped; two screen tests first hit their time limit while three test groups ran at once, and passed when rerun. Docker: 1,290 passed, 9 skipped. Ruff clean. No Gemini requests. The saved report of INC-2183 was opened in a browser on `rca_test` with the model off; that run was removed.
+  - Rollback: undo the edits in `repositories.py`, `rca_service.py`, `routes.py`, `ui/incident.py`, `checks.yml` and their tests. No schema or data change.
+  - Demo: not rebuilt yet.
+- 2026-12-21: Plainer wording in the project docs, at the owner's request. Decorative bold is gone from list labels, and staged or repeated phrases are rewritten. Commands, results and links are unchanged. Not touched: `docs/history/` (kept as a record), the model prompts in `src/rca/llm/prompts/` (rewording them could change the answers) and CLAUDE.md.
+  - Rollback: `git checkout` the docs from the commit before this one.
+- 2026-12-21: Fixed items 5, 6, 10, 11, 13 and 14 of the pre-launch review, as approved by the owner.
+  - Item 5: when saving a review failed, its step ratings and notes were sent with the next report opened. The form fields now belong to one run.
+  - Item 10: the review request takes an optional `reviews_seen`. If someone else has reviewed the report since the page was opened, the API answers 409 and stores nothing.
+  - Item 11: `GET /runs/{id}` returns `review_threshold`. The page uses it where it had its own copy of 60 %.
+  - Item 13: the Learned fixes page no longer shows the publish command, which is in the README.
+  - Item 14: the new setting `DISPLAY_TIMEZONE` (default `Asia/Kolkata`) sets the time zone, and the report time is also shown in UTC. Captions are darker and the incident title uses its intended font. `GET /quota` also returns `resets_at`.
+  - Item 6: everything since `f346ac3` is committed on the branch `launch-readiness` and was pushed on 2026-12-21. The GitHub checks passed on `c85df16`.
+  - Verified: the full host suite passes (it runs before every commit), Docker has 1,287 passed and 9 skipped, and Ruff is clean. The screens were checked in a browser on `rca_test` with the model off, so no Gemini requests were made; that test run was removed afterwards.
+  - Still open: a lead can approve their own fixes. The text of a ticket keeps its UTC times.
+  - Rollback: `git revert` the commit "Fix small findings of the pre-launch review". It changes no schema or data.
+  - The demo's api and ui were rebuilt on 2026-12-21 and are healthy, with the same row counts as before (62 incidents, 935,656 log lines, 11 runs). INC-2004 and the dashboard open in the browser. The previous image is kept as `rca-app:before-review-fixes`.
+
+- 2026-12-19: Added `docs/history/IMPROVEMENT_PLAN.html`: bugs, risks, AI improvements, usage limits, new design, impact of each change and order of work. Documentation only; no code, setting or data changed.
+  - Verified: 919 tests passed, 5 skipped (the loaded dataset lacks what they need); Ruff clean. Reproduced with scripts: a skipped verifier check and a model origin that differs from correlation both finish with no review reason; a `config_diff` that is not an old/new pair fails the change analyser; the log digest has no dates across midnight; gaps in the injection filter and masking.
+  - Corrected `docs/REAL_DATA_DESIGN.md`: exports need at least 8 hours before the report time (6 h look-back plus 2 h baseline), not 3. Added two rules: retire catalog services instead of deleting them, and fix confirmations expire after 15 minutes.
+  - Not checked: the page in dark mode (the preview only renders light). No load or attack test was run.
+  - Rollback: delete `docs/history/IMPROVEMENT_PLAN.html`, this entry and the matching line under Next steps.
+- 2026-12-21: Two cause names on screen reworded (`CATEGORY_NAMES` in `ui/text.py`; approved by the owner). AUTH_KEY_MISMATCH reads "A key or secret does not match", ADDRESS_POOL_EXHAUSTED "No free network addresses or ports left". The old names spoke of login tokens and DHCP only, which was wrong for INC-2004 and INC-2655. Codes and stored data are unchanged.
+  - Checks: the test failed first; host 1,280 passed, 3 skipped; Docker 1,274 passed, 9 skipped; Ruff clean.
+  - Rollback: restore the files from `reports/backups/names_before_20261221/`.
+  - Demo rebuilt on 2026-12-21 (api and ui): healthy, all 123 code files match, data unchanged. Both names seen on INC-2004 and INC-2655.
+- 2026-12-21: Second batch of the launch review (findings 21 to 23, list approved by the owner). Documentation only, apart from one path in a docstring and one in a comment:
+  - Deleted: four old pages in `project html documents/` (still in git: two copies of the gap audit, the old architecture page, the 25 November roadmap), and two more audit copies and `RCA_Workflow.png` in `reports/` (not in git).
+  - Moved out to `Desktop\rca_personal_notes`: the interview guide, the project explainer and the prompt kit.
+  - Moved to `docs/history/`: `source/`, REVIEW, FEATURE_AUDIT, EDGE_CASE_AUDIT, IMPROVEMENT_REPORT, IMPROVEMENT_PLAN, and entries before 2026-12-19 from this file and PROGRESS.md. No entry was dropped.
+  - Corrected: the demo script named three incidents the demo does not have. The user guide named one missing incident, and three whose numbers belong to other problems since the 15-day data was loaded. Also tab and step names, log dates and `local-user`.
+  - Rollback: copy the files back from `reports/backups/docs_before_20261221/`, delete `docs/history/`, and move the three pages back from the Desktop folder. The backup does not hold the three deleted `reports/` files.
+  - Checks: host 1,280 passed, 3 skipped; Docker 1,274 passed, 9 skipped; Ruff clean; no broken links in the docs. INC-2004 and INC-2655 opened in the demo and compared with the script. Not run: step 5 of the script (invalid key) and a new live analysis.
+- 2026-12-21: First batch of the launch review (findings 3, 8, 9, 13-16, 18 and 24, approved by the owner):
+  - Saved reports (3, 15): `incident.open_saved` loads the latest run through `GET /dashboard` and `GET /runs/{id}`, once per visit. A run still going can be followed after a reload. The pages use `st.navigation` with their own addresses, and `?incident=` names the incident.
+  - Form (8, 16): checked before sending, keeps what was typed, India time, `5001` means `INC-5001`. Refusals from the API show their reason. The status form keeps its note too.
+  - Ticket text (9): `GET /incidents` also returns `symptom` (added field; no schema change).
+  - Words and look (13, 14, 18, 24): `severity_name`, `person` and `readable` in `ui/text.py`; the logo and tab icon are SVG text in `ui/style.py`. Stored data is unchanged: masking codes are reworded only on the page. Updates without a name are now saved as `Unnamed user`; older `local-user` ones read the same.
+  - Checks: host 1,280 passed, 3 skipped; Docker 1,273 passed, 9 skipped (before the last database test was added); Ruff clean. Looked at in a browser on `rca_test`, desktop and phone size; test rows removed. No Gemini requests.
+  - Not done: the time zone is still fixed to India; titles in lists can still hold masking codes; the table and picker still shorten long titles.
+  - Rollback: restore the files from `reports/backups/screens_before_20261221/` and delete `tests/unit/test_ui_app.py`.
+  - Demo rebuilt on 2026-12-21 (api and ui): healthy, all 123 code files match, incidents, logs, runs, reviews and documents unchanged. A saved report, the dashboard and Learned fixes opened in the browser.
+- 2026-12-21: Database version check added (finding 12, migration approved by the owner):
+  - Migration 0008: `rca_app` may read `app.schema_version`, nothing more. `check_schema` in `db/migrate.py`, called by `build_deps`, stops the start when a shipped migration is missing and names `rca-migrate`. The evaluation and `scripts/try_agents.py` use the same check. A database ahead of the code is accepted.
+  - Test fix: the fake repository in `test_rca_service.py` had no `fail_orphan`, so the shutdown change of the entry below failed there now and then. Fixed; 12 repeats under load pass.
+  - Checks: host 1,264 passed, 3 skipped; Docker 1,258 passed, 9 skipped; Ruff clean. Checked read-only against the demo database, which is still at version 7: refused with the right message.
+  - Rollback: restore the files from `reports/backups/version_before_20261221/`, delete the migration file and `test_schema_check_db.py`, and run `REVOKE SELECT ON app.schema_version FROM rca_app;`.
+  - Demo updated 2026-12-21: migration 0008 applied, api and ui rebuilt; both healthy with the new limits, data unchanged (62 incidents, 935,656 log lines, 9 runs). No analysis was run on the new build.
+- 2026-12-21: Findings 10, 11, 16, 19 and 21 of the production audit fixed (approved by the owner):
+  - One API process (10): `claim_database` in `db/pool.py` holds a PostgreSQL advisory lock while the API runs; a second one stops with a clear error. Limit: a database restart drops the lock unnoticed.
+  - Shutdown (11): `RCAService.shutdown` waits up to 30 s for running analyses, then marks those and queued ones failed. `stop_grace_period` is 45 s.
+  - Containers (16): `docker-compose.yml` sets memory limits (db 3 GB, api 2 GB, ui 1 GB), log rotation (5 files of 10 MB), no extra privileges for api and ui, and a health check for the ui. The file system stays writable.
+  - Screens (19): `tests/unit/test_ui_screens.py`; dashboard 95 %, review 90 %, evidence 84 % covered (0, 30 and 0 before).
+  - Invalid confidence (21): `NaN` from the model becomes 0 instead of failing the run.
+  - Checks: new tests failed first, and five deliberate breaks in the screens were caught. Host 1,259 passed, 3 skipped; Docker 1,253 passed, 9 skipped; Ruff clean. A hardened API container on `rca_test` started, refused a second one, and finished a running analysis after the stop signal. No Gemini requests. Running the Docker tests recreated the demo's database container with the new limits (a clean stop of about a second); its data volume and counts are unchanged (62 incidents, 935,656 log lines, 9 runs).
+  - Finding 12: done afterwards, see the entry above.
+  - Rollback: restore the files from `reports/backups/ops_before_20261221/` and delete the two new test files.
+  - Demo: updated with the entry above.
+- 2026-12-21: Unsafe settings and the dependency-loop crash fixed (findings 8 and 9 of the production audit, approved by the owner):
+  - Settings: `config.py` checks ranges (`REVIEW_CONFIDENCE` 0.6 to 1, limits and pool sizes at least 1, shares up to 1, the window within 6 hours) and refuses `change-me` and `replace-me` secrets. The masking secret is now read at every API start, also with the model off. Errors name the setting and never print a value.
+  - Loop: `routing.py` no longer follows services that call each other in a ring.
+  - GitHub checks: `checks.yml` swaps the example passwords for its own; otherwise every database test would be skipped there. Not run on GitHub yet.
+  - Checks: 22 new test cases failed first. Host 1,238 passed, 3 skipped; Docker 1,232 passed, 9 skipped; Ruff clean. `.env`, the real-data copy and the GitHub values all load. No setting, default or signature changed, and no Gemini requests.
+  - Effect: a setup that still uses the example passwords stops starting until `.env` is changed. A database made with them needs its passwords changed too.
+  - Not done: misspelled setting names are still ignored without a warning.
+  - Rollback: restore the files from `reports/backups/settings_before_20261221/`, and in `services/deps.py` move the `secret = ...` line back under `if use_llm ...`.
+  - Demo: api and ui rebuilt and restarted on 2026-12-21; both fixes are live and the row counts are unchanged.
+- 2026-12-21: Dropped error groups fixed (finding 3 of the production audit, approved by the owner):
+  - Cause: log analysis kept the 15 earliest error groups and did not say it left any out. The log tool's own cap of 40 said so, but also kept only the earliest.
+  - Fix: `agents/log_analysis.py` and `tools/log_tools.py` keep the earliest and the loudest groups. Leaving any out sets `truncated`, which already sends a run to review. No limit, setting, schema or signature changed.
+  - Checks: three new tests failed first. Host 1,215 passed, 3 skipped; Docker 1,210 passed, 8 skipped; Ruff clean. Groups, origin and suspects are identical for all 62 demo incidents, for the normal and a 6-hour window (at most 13 groups). Query time unchanged. No Gemini requests.
+  - Effect: more reports from very busy windows go to review.
+  - Rollback: restore the files from `reports/backups/groups_before_20261221/`; `tests/integration/test_log_tools_db.py` and `schemas/findings.py` (a comment) are not in it: remove the new test by hand.
+  - Demo: api and ui rebuilt and restarted on 2026-12-21; the fix is live and the row counts are unchanged.
+- 2026-12-21: Masking gap fixed (finding 1 of the production audit, approved by the owner):
+  - Cause: the key patterns needed the key word to start the name, so `DB_PASSWORD=...` was stored and sent as it was. Headers, cookies, signed links and several key formats had no pattern.
+  - Fix: `privacy/masking.py` only, so import, knowledge base, review comments and the gateway all get it. No setting, schema or signature changed. The rules are in DESIGN.md §9.
+  - Checks: host 1,212 passed, 3 skipped; Docker 1,207 passed, 8 skipped; Ruff clean. All 3,550 distinct messages and 1,724 other texts of the demo database mask exactly as before. No Gemini requests and no new analysis were made.
+  - Effect: a value after a secret-like name is hidden even if harmless, e.g. `session_id=...`.
+  - Rollback: restore `masking.py` and `test_masking.py` from `reports/backups/masking_before_20261221/`.
+  - Demo: api and ui rebuilt and restarted on 2026-12-21; the new masking is live and the row counts are unchanged.
+  - Pending: check the masking on real exports; the other findings of the audit.
+- 2026-12-21: `rca-purge` added (finding 16, approved by the owner):
+  - What: `src/rca/db/purge.py` and its entry in `pyproject.toml`. Limits: checkpoints 7 days, unreviewed runs 90, model answers 30; imported data only with `--imported-days`. No schema change, new dependency or new right for the API's role.
+  - Choices: the list and the deletion share one condition per rule, and the list runs on a read-only connection. Imported data ages by its own date, because imported tickets and changes do not store when they were loaded. An expired ticket with a run waiting for review stays and is reported.
+  - Verified: 13 new tests failed first; each of seven deliberate breaks was caught. Host: 1,152 passed, 3 skipped. Docker: 1,147 passed, 8 skipped. Ruff clean. Deletion ran only in `rca_test`, rolled back.
+  - Demo: listed only, nothing to delete, counts unchanged. The image `rca-app:local` was rebuilt so the Docker command works; `api` and `ui` were not restarted.
+  - Backup check: `rca_before_medium_20261220_010111.dump` restored into a scratch database with the same counts and log checksum as the demo; the scratch database was dropped.
+  - Rollback: delete `src/rca/db/purge.py` and `tests/integration/test_purge_db.py`; restore the other files from `reports/backups/purge_before_20261221/`. Deleted data comes back only from a backup.
+  - Open: login; how long real data may be kept.
+
+- 2026-12-20: Medium findings 7 to 15 of the code audit fixed (approved by the owner):
+  - 7, silent failures: closing a run is tried twice; a run whose result still cannot be saved is logged with its run ID.
+  - 8, retired model: a 404 raises `LLMModelNotFound` and the fallback model is asked.
+  - 9, picker: newest incidents first, the newest 500 if there are more. The API's order is unchanged. Older ones cannot be picked; a search is not built.
+  - 10, masking: the email pattern starts only where a run of address characters starts. Addresses of any length are still masked, with the same placeholders.
+  - 11, stale vectors: the stored hash covers the text, the embedding model and the chunk settings. The next knowledge-base load embeds everything once. Learned documents are embedded again when the model changes; a new chunk size does not re-split them.
+  - 12, drafts: migration `0007_one_open_draft.sql` allows one open draft per incident; a second one gets a 409.
+  - 13, change IDs: an imported `CHG-` number is kept unless another system already used it; then it gets a fixed number. The audit suggested putting the source in every ID, but that would hide the number engineers know. `details.source` is new.
+  - 14, look-back: stops once half of the run's time is gone and asks for review.
+  - 15, tests and CI: tests for the test-split guard (each of four deliberate breaks was caught) and `.github/workflows/checks.yml`. Other files named in the finding still have few or no tests.
+  - 16, open: login, SQL counts and deleting old data are not done. The dashboard figures take about 0.05 s with 2,000 incidents and 0.4 s with 10,000, so the counts stay in Python. Login and deletion need the owner's decision.
+  - Verified: 1,135 tests pass on the host (3 skipped), 1,130 in Docker (8 skipped); Ruff clean. The CI steps were rehearsed on Windows in a clean copy with an empty database and the placeholder settings: 1,132 passed (6 skipped). The workflow itself has not run on GitHub. The new tests failed before the fixes, except the test-split guard tests, which cover existing behaviour.
+  - Live: migration 0007 applied to the demo database; `api` and `ui` rebuilt and restarted; health ok, row counts unchanged (62 incidents, 935,656 log lines, 9 runs). Backup `reports/backups/rca_before_medium_20261220_010111.dump` (24 tables listed, not restored); previous image `rca-app:before-medium-fixes`. No Gemini requests.
+  - Rollback: restore the files in `reports/backups/medium_fixes_before_20261220/`; delete `0007_one_open_draft.sql`, `checks.yml` and the test files `test_ingest.py`, `test_ui_sidebar.py` and `test_eval_guard.py`. Where the migration was applied: `DROP INDEX app.kb_drafts_one_open; DELETE FROM app.schema_version WHERE version = 7;`.
+
+- 2026-12-20: Five High findings of the code audit fixed (approved by the owner):
+  - Gemini stays off for real data: a `GEMINI_API_KEY` in the shell overrode the blank key in `config/real.env`. That file now sets `LLM_ENABLED=false`, and the `api` service reads it as a second `env_file` through the new Compose variable `API_ENV_FILE`. The demo is unchanged, and `LLM_ENABLED` in `config/rca.env` still works.
+  - Stuck review: if the database failed after a review was stored and before the run closed, the run stayed `awaiting_review` and a later, different decision was lost. The next review request now closes the run with the stored decision and then records the new one if it differs.
+  - Fact check: "partially" or "unsupported" with no claim or step named now gives `needs_human`; it used to pass as `ok`.
+  - Wide outages: `get_deploy_events` no longer refuses more than 10 services. The row limit stays.
+  - Learned fixes: after a re-seed, draft numbers continue above the highest `LRN-` document, so a new fix cannot replace an old one.
+  - Verified: 1,099 tests pass on the host (3 skipped), 1,094 in Docker (8 skipped); Ruff clean. The nine new test cases failed before the fixes. `docker compose config` gives `LLM_ENABLED` false for the real-data copy even with both variables set in the shell, and true for the demo.
+  - Not done: no live Gemini run, so the share of reports sent to review by the fact-check change is not measured. Findings 6 and 16 to 20 are open.
+  - Live: `api` and `ui` rebuilt and restarted; health ok, row counts unchanged.
+  - Rollback: restore the files in `reports/backups/high_fixes_before_20261220/` to the same paths; image `rca-app:before-high-fixes`. No schema or data change.
+
+- 2026-12-19: Step 6 of the improvement plan, Part A: preparation for a trial with real exports (approved by the owner):
+  - Look-back: if a longer log window cannot be read, usually because the query passes 5 seconds, log analysis keeps the last window that worked and the report goes to review. Before, the whole run failed. A failure of the first query still fails the run.
+  - Import report: for logs it now shows the time range, the share of error lines with a trace ID and with an error code, and the share of lines with a response time.
+  - Data rule: "synthetic data only" now allows masked real data in the separate copy (`config/real.env`) with Gemini off. Changed in CLAUDE, REQUIREMENTS, SECURITY, AGENTS, README, ARCHITECTURE and the user guide.
+  - Measured on 3.2 million made-up lines (400,000 an hour) in a temporary database, since dropped: slowest query 0.8 s for 40 minutes, 2.3 s for 2 hours, 4.7 s for 6 hours.
+  - Verified: 1,090 tests pass on the host (3 skipped), 1,086 in Docker (7 skipped); Ruff clean; the no-model evaluation is unchanged (top-1 37/44). Live app restarted: row counts unchanged, saved runs open. No Gemini requests.
+  - Not done: Part B, the trial itself. No real export has been seen.
+  - Rollback: files in `reports/backups/step6_before_20261219/`; image `rca-app:before-step6`. No database change. Backup `reports/backups/rca_before_step6_20261219_230734.dump` (24 tables listed, not restored).
+
+- 2026-12-19: Step 5 of the improvement plan: service catalog and import command (approved by the owner):
+  - Catalog: services and error codes moved from `taxonomy.py` to `src/rca/catalogs/demo.toml`; `RCA_CATALOG` names another file. Model schemas, depths and callers are identical to before. Retired services stay readable and are not offered for new work.
+  - Import: `rca-import` (`src/rca/importing/`) loads logs, changes, incidents and runbooks from CSV or JSON through a mapping file; migration `0006_imports.sql`. Examples in `config/examples/`; steps in README "Your own data".
+  - Separate copy: `config/real.env` starts a second Docker project, `rca-real`, with its own database and the model off.
+  - Safety: the demo loader refuses a database with imported data; the app and the import refuse a database of another catalog; more than 2,000 distinct messages in a window ask for review.
+  - Verified: 1,086 tests pass on the host (3 skipped), 1,082 in Docker (7 skipped; run before a last change to one error message in `rca-seed`); Ruff clean; the no-model evaluation is unchanged (top-1 37/44). One UI test timed out once while images were building, and passed when the suite ran alone.
+  - Trial with made-up exports (212,467 log lines for a system the app had never seen, in a throwaway project, model off): loaded in 49 s, a repeat added nothing, a bad file loaded nothing, no raw address stored, right cause and service (DB_POOL_EXHAUSTION, payment-api, 0.40, sent to review).
+  - Live: migration applied, row counts unchanged, saved runs open. No Gemini requests.
+  - Not done: no real export has been tried. Queries on real volumes are not measured. An already stored change or ticket is not updated by a later export.
+  - Seen: digits inside random order IDs were masked as card numbers 3 times in 212,467 lines.
+  - Rollback: files in `reports/backups/step5_before_20261219/` (also remove `src/rca/importing/`, `src/rca/catalogs/`, `src/rca/db/catalog.py`, `src/rca/db/migrations/0006_imports.sql`, `config/examples/`, `config/real.env` and the three new test files); image `rca-app:before-step5`; the database additions can stay. Backup `reports/backups/rca_before_step5_20261219_223914.dump` (23 tables listed, not restored).
+
+- 2026-12-19: Step 4 of the improvement plan: checks before every commit (approved by the owner):
+  - Added: `.githooks/pre-commit` runs Ruff and every test and stops the commit if one fails. Turned on in this copy with `git config core.hooksPath .githooks`. It warns when the database is off or when changed files are left out of the commit.
+  - Verified in a separate repository without a database: a clean commit went through; a failing test, a Ruff error and a formatting error each stopped it; both warnings appeared. Run once in this folder without committing: 1,000 passed, 3 skipped, 101 s.
+  - First commit: stage the script with `git add --chmod=+x .githooks/pre-commit`. Windows does not need the mark, but Linux and macOS ignore the script without it.
+  - Not done: no GitHub workflow, since nothing is pushed. A clean copy without `.env` or a database passed 928 tests, so the fast tests should need no secrets there.
+  - Rollback: `git config --unset core.hooksPath`, delete `.githooks/`, and restore the edited files from `reports/backups/step4_before_20261219/`.
+
+- 2026-12-19: Step 3 of the improvement plan: stronger filter and masking, protected history and daily count (approved by the owner):
+  - Instruction filter: checks the whole text at once on a copy without invisible characters, so split and disguised phrases are caught; new English phrases, and the basic one in Spanish, French, German and Hindi.
+  - Masking: US phone numbers, Slack-style tokens, private keys, passwords without a digit, public IPv4 addresses that do not look like versions (destinations included, the owner's choice), and structured fields by name (`source_ip`, `db_password`). The last one was not in the plan: 922 stored lines hold an unmasked `source_ip`.
+  - Speed: a long run of spaces could stall one older filter pattern (the `<untrusted` tag) and two of the new drafts for over 10 s; fixed, with tests. Masking a log line takes about 1.6 times as long as before (about 30 s for 936 k lines).
+  - History: migration `0005_append_only_history.sql` takes UPDATE on `human_reviews`, `llm_calls` and `tool_calls` away from `rca_app`. Applied to the live database.
+  - Daily count: a reload keeps today's Gemini requests.
+  - Verified: 1,000 tests pass on the host (3 skipped), 996 in Docker (7 skipped); Ruff clean; the no-model evaluation on a rebuilt, newly masked test database is unchanged (top-1 37/44).
+  - Live check (5 requests): INC-2164 named the right cause and service (BAD_CONFIG_DEPLOY, firewall), and the raw address was not in the text sent to the model. The fact check rejected the first summary, so the report was rewritten, capped at 0.40 and sent to review, also because the rewrite was not fact-checked (the first live case of that step 1 reason). The rejected claim did not mention the address, and earlier evaluations did the same to INC-2258 and INC-2049; one run cannot rule out an effect.
+  - Not done: live rows keep their old masking until the next reload. Names, employee IDs and organisation formats still pass. Scores with the model were not measured.
+  - Rollback: files in `reports/backups/step3_before_20261219/`; image `rca-app:before-step3`; `GRANT UPDATE ON app.human_reviews, app.llm_calls, app.tool_calls TO rca_app;` as `rca_owner`; database backup `reports/backups/rca_before_step3_20261219_220656.dump` (row counts checked, not restored).
+
+- 2026-12-19: Step 2 of the improvement plan: lower limits and Gemini controls (approved by the owner):
+  - Limits: POSTs 30 to 10 a minute, analyses queued or running 10 to 5, tokens per run 25,000 to 18,000 (the plan said 15,000, but an earlier evaluation peaked at 15,057), daily stop 90 % to 50 % of `LLM_RPD` per model. Calls per run stay at 5. Runs already waiting for review keep their old token limit.
+  - Off switch: `LLM_ENABLED=false` in `config/rca.env`, then `docker compose up -d api`. `rca-eval` refuses to run with the model off unless `--no-llm` is given.
+  - Pause: after `LLM_PAUSE_AFTER_FAILURES` *(5)* failures in a row a model is left alone for `LLM_PAUSE_S` *(300)*, then one request tests it. Per model, in memory. Off in `rca-eval`.
+  - Warnings in the API log: refused POSTs, a full queue, 40 % of the daily quota (`LLM_RPD_WARN_FRACTION`), the daily stop, a pause starting or ending. No alert channel. Refused fix approvals will be logged when fixes exist (step 9).
+  - Verified: 944 tests pass on the host (3 skipped), 940 in Docker (7 skipped); Ruff clean; no-model evaluation on 52 incidents unchanged (top-1 37/44). Live with the model off: INC-2643 right (ADDRESS_POOL_EXHAUSTED, dhcp-server, 0.40, sent to review), no requests sent; the 11th POST in a minute got 429 and one warning. Then turned back on.
+  - Only seen in tests: the pause, the quota warnings and the full-queue warning.
+  - Evaluation size: 250 requests per model a day do not cover all 62 incidents (about 255); 52 need about 215.
+  - Rollback: files in `reports/backups/step2_before_20261219/`; retag `rca-app:before-step2` as `rca-app:local`.
+
+- 2026-12-19: Step 1 of the improvement plan: a test database and four fixes (approved by the owner):
+  - Test database: tests run in `rca_test`, built by `tests/conftest.py` on first use with the medium IT dataset. They no longer write to the demo database or depend on which dataset it holds. The Docker test service also mounts `db/` read-only.
+  - Skipped fact check: a report the model wrote goes to review if the verifier's model check did not run.
+  - Moved origin: a report that names a different starting service from correlation goes to review, and the reason names both. The model's answer is kept.
+  - Change records: a `config_diff` value that is not an [old, new] pair is shown as it is. It used to fail the run, or be misread as an old and a new value.
+  - Times: prompts give log times with their date when the window covers more than one day. Prompts within one day are unchanged, so their cached answers still match.
+  - Verified: 932 tests pass on the host, 3 skipped (shop documents); Ruff clean. The no-model evaluation on the 52 medium incidents gives the same answers and scores before and after (top-1 37/44).
+  - Live check with the model (9 requests): both diagnoses matched their labels. INC-2513, whose window crosses midnight UTC, completed (MQ_CONSUMER_LAG, mail-gateway, 0.95) and its prompts carried dates. INC-2004 (SEV1) paused for review (AUTH_KEY_MISMATCH, mfa-service, 0.95) after one server error was retried. Both fact checks ran and both origins agreed with correlation, so the two new review reasons have only been seen in tests.
+  - Not measured: scores with the model over a full evaluation. Runs with the model will ask for review more often, for example when a rewritten report uses the last call.
+  - Rollback: the files as they were are in `reports/backups/step1_before_20261219/`; retag `rca-app:before-step1` as `rca-app:local`. The database is backed up in `reports/backups/rca_before_fixes_20261219_212618.dump` (not restore-tested).
+
+- 2026-12-19: Look-back for late-reported faults, and a 15-day data size (both requested by the owner):
+  - Look-back: `log_analysis` moves the window's start back in `WINDOW_WIDEN_MIN` steps while a non-benign code repeats (3 lines or more) in its first 10 minutes, up to `WINDOW_MAX_HOURS` and never past the tools' 6 h. Correlation, the latency baseline and the change lookback follow the new start. No extra model call; an on-time incident normally costs no extra query. `LogFindings.started_earlier` (new, default false) adds a review reason when the limit is reached.
+  - Data: `--scale large` spreads the medium incidents over 15 days (shop 780,431 lines). For IT it also adds ten problem types, below.
+  - Verified: replayed through the real log agent in memory on both large datasets (92 incidents): on time, no window moved; reported at least 30 minutes late, 89 of 92 reached the onset. The 3 misses log too few coded errors. 857 unit and security tests pass; 67 database tests skipped (Docker was off).
+  - Loaded 2026-12-19 (owner approved): `large` IT data is in the database (80 s to generate and load; log table 299 MB). Earlier runs, reviews and eval results were cleared; the backup is `reports/backups/rca_before_15_days_20261219_170925.dump`, checked by restoring it and comparing the row count of every table. Before the load, 921 tests passed against the `medium` database, 3 skipped (shop documents).
+  - Checked on the 15-day database: log analysis plus correlation takes a median 0.03 s on time and 0.06 s late (no model); 49 of 52 late reports reached the onset and all 52 named the same origin as on time. Three live runs matched their labels in 8.6, 17.8 and 31.2 s (INC-2142, INC-2522, INC-2094; the last went to review).
+  - Evaluated 2026-12-19 on the 15-day data: top-1 43/44 with the model, 37/44 without (EVALUATION.md).
+  - Ten new IT problem types (`IT_ADDED_KEYS`, only in `large`; `medium` logs, incidents and labels are byte-identical) with eight known issues, KI-121 to KI-128, and ten error codes. Measured in a separate database: 0/8 right without the documents, 7/8 with them; 2/2 hidden causes stayed UNKNOWN.
+  - Loaded into the live database 2026-12-19, approved by the owner: 62 incidents, 935,656 lines, 196 changes, 61 documents. Two live runs: INC-2446 right (KI-124), INC-2655 left UNKNOWN and sent to review.
+  - Rollback: restore `reports/backups/rca_before_new_types_20261219_191158.dump` (restore tested, all table counts matched) and retag `rca-app:before-new-types` as `rca-app:local`.
+  - Quota: the load reset the local request counter, so until 2026-12-20 13:30 IST it shows about 327 fewer requests than were really sent.
+  - Pending: a late report through the UI; the full system on all 62 incidents. (The database tests now have their own `medium` database, so the loaded size no longer matters.)
 
 ## Known issues / risks
+
+- IT dataset (2026-12-17): the model's service list holds all 27 services (shop and IT), so it could name a shop service on an IT incident; grounding and the origin check catch a service with no logs, but it was not measured separately. The log-analysis prompt's format example still uses shop services (left alone to keep the prompt version and cache).
+- IT look-alikes (2026-12-17): retrieval misses fixed the same day (change details and code-less warnings in the query, a reserved text-only slot); KI-120 is now retrieved, but the no-model baseline still chooses the code-matched document. The model has run on the new query since (EVALUATION.md, 2026-12-19 and 2026-12-24). A report that cites only logs, or hesitates between two categories, can still turn a right diagnosis into UNKNOWN (INC-2162).
+- `orjson` 3.13.0, installed by LangGraph, has four known vulnerabilities and no fixed release (PYSEC-2026-4403 to 4406). The app does not call it: no calls in the API and full-graph tests. The GitHub scan ignores these four until a fix is out, then fails; run `uv lock --upgrade-package orjson` at that point.
+- Shop evaluation results in EVALUATION.md no longer match the seeded data; reseed with `DOMAIN=shop` to compare.
+
+- Phase 3 of the dashboard plan is not started: confidence calibration, review ageing and SEV1 open-too-long flags, MTTR and reopen metrics from `incident_status_events`.
+- Status changes in one browser tab reach other open tabs on their next auto-refresh (10 s), not instantly; true push would need websockets.
+- Names on reviews and status changes from before 2026-12-21 were typed by hand and prove nothing. Newer ones are the account that was signed in.
+- Sign-in is safe on this computer only: it needs HTTPS before other computers can open the app (SECURITY.md, Known limits).
+
+- Audit findings not yet fixed (low priority, 2026-12-17): `incident_overview` may want an index on `analysis_runs (incident_id, run_mode, started_at DESC)` once runs pile up (not measured); `data_gen/kb_generator.py` is 773 lines of template data.
+- The POST rate limit and run-queue bound are per API process; more than one process would need a shared counter.
 
 - Success criterion half met. The second test run (2026-12-01) puts the full system ahead of the no-LLM baseline on fix coverage (0.88 vs 0.83 action-only, 0.93 vs 0.88 full step), but top-1 still ties at 17/17. Top-1 needs harder (real) incidents to separate them. It was the test split's second use, so it confirms the fix rather than giving a fresh held-out result.
 - RPM/RPD and the billing state (D1.1) are the owner's to confirm on AI Studio.
@@ -216,36 +740,42 @@ Each entry names the review finding in [docs/REVIEW.md](docs/REVIEW.md) it comes
 - Mean LLM calls per run is 4.1 on dev (target ≤ 4) and retrieval p95 was 354 ms in the last dev run (target ≤ 300 ms, 215 ms on the test run). Both within the hard limits; watch them in the pilot.
 - Back-to-back runs spend about half their time waiting on the rate limiter (12 requests a minute); an eval batch of 25 incidents takes roughly 8–10 minutes.
 - On clean synthetic data the no-LLM baseline already gets 15/15 dev categories and tied on test; EVALUATION.md and the manager summary say so. (R98)
-- The frozen test run and the live dev runs used the old log wording; the model has not run on the plain-English messages yet. Dev retrieval and the no-LLM baseline are unchanged.
+- The frozen test run of November used the old log wording. The second test run (2026-12-01) and everything since use the plain-English messages.
 - `reports/` is git-ignored, and the runs behind the reported numbers are gone from the database (re-seeding clears runs). The report files are the only record.
-- Test incidents clutter the incident picker: the audit, the integration tests and the custom-incident form all write into the shared database, and nothing can delete a custom incident short of a re-seed.
-- Reviews and the one-run-per-incident rule are guarded by process locks, which hold only while the API runs as one process (the Dockerfile starts one uvicorn worker). More workers would need a database-level guard.
-- The integration tests assume the database holds the medium seed-42 dataset in `data/`, and `test_retriever_db` re-ingests `data/kb` into the shared database. On 2026-11-30 the database held a small dataset, so 4 failed; re-seeded the same day (40 incidents, 153,854 lines, 52 documents, all runs cleared) and they pass.
-- Review comments stored before 2026-12-01 are unmasked; new ones are masked (decisions log). A re-seed clears the old ones.
-- Re-seeding empties `app.llm_calls` (TRUNCATE ... CASCADE), so the local daily quota counter restarts at 0 even though Google already counted that day's earlier requests.
+- Nothing can delete an incident someone added by hand, short of a re-seed. (The tests write to their own database since 2026-12-19.)
+- Reviews and the one-run-per-incident rule are guarded by process locks, which hold only while the API runs as one process (the Dockerfile starts one uvicorn worker). More workers would need a database-level guard. Since 2026-12-21 a second API process on the same database refuses to start.
 
 ## Prompt changes
 
 | Date | Prompt | Version | Change |
 |---|---|---|---|
+| 2026-12-24 | web_solution | v1 | new: a possible cause and up to five sourced steps from web pages, or "not useful"; not tried with a real model yet |
+| 2026-12-24 | solution | v5 | up to 10 fix steps when the document's Resolution has that many (was 6); evaluated on all 52 IT incidents the same day |
+| 2026-12-23 | solution | v4 | the rule about untrusted tags names the ticket and the other sources |
+| 2026-12-23 | log_analysis | v2 | the same rule |
+| 2026-12-17 | verifier | v2 | also checks UNKNOWN reports and fix steps without a document source (EVALUATION.md) |
 | 2026-11-29 | judge | v1 | new: correctness and groundedness rubric for the LLM-judged sample |
 | 2026-11-30 | solution | v3 | each fix step gets where, how, check and the kb: reference it came from, copied from a document's Resolution when shown; checked live on 5 dev incidents: all 15 steps filled and sourced, 21/21 schema-valid |
 | 2026-11-29 | solution | v2 | build the fix from a document's "Resolution:" text when it is shown, keeping each step that applies (after the test run; checked on dev) |
 
 ## Next steps
 
+- Owner: decide on committing and pushing the work since `915edb3`, then merging `launch-readiness` into `main`. The held-out test run with the model needs a clean commit first.
+- Owner: approve or change step 2 of the AI audit plan (above).
+- Owner: for solutions from the web, create a Tavily account, put `TAVILY_API_KEY` in `.env` and restart the API. Then try about ten unknown incidents and count the accepted suggestions.
+- Owner: for step 6 Part B, provide a sample export (about 100 lines per file, personal data removed), the service list with dependencies and teams, 5 to 10 past incidents with the confirmed cause (kept out of the imported files), and your organisation's permission to hold the data. Part A of [docs/REAL_DATA_DESIGN.md](docs/REAL_DATA_DESIGN.md) is built (2026-12-19); Part B, simulated fixes, needs its own approval and a change to RULES 12.
 - Owner: confirm RPM/RPD and that no billing account is linked (D1.1).
 - Owner: rehearse the demo twice, record the backup capture, decide on the pilot (docs/manager_summary.md).
-- Owner: decide whether the reports EVALUATION.md cites go into the repository (`reports/` is git-ignored). The working tree was committed as `36b38d5` on 2026-12-01 (local, not pushed).
+- Owner: decide whether the reports EVALUATION.md cites go into the repository (`reports/` is git-ignored).
 - Done 2026-12-01: second test run (`test-20261201T110612Z-llm`, `test-20261201T111420Z-nollm`), reported in EVALUATION.md next to the first.
 - Open fix-coverage misses on test: *extend broker volume* (both DISK_FULL incidents) and *restore DB_POOL_MAX* (INC-2235, worded "set DB_POOL_MAX back to 50").
 - No quota needed: time a cold start; decide whether custom incidents need a delete or hide action.
 - Pilot: an ambiguity signal for concurrent faults that leave no second change and no error code outside the failure chain (INC-2470, INC-2825 still finish unreviewed). Candidates: a second relevant KB document with a different category and a close score, or a latency shift on a service outside the chain. Tune it on real incidents, not on this test split, which has now been looked at.
 - Code audit (2026-12-01, `reports/CODE_AUDIT_2026-12-01.html`): all 18 findings fixed, except a CI job (11) and expiry for `app.llm_cache` (15, see the decisions log). Findings 8, 13 and 15 need approval (re-seed, deleting code, stored data).
-- Improvement review (2026-12-01): [docs/IMPROVEMENT_REPORT.md](docs/IMPROVEMENT_REPORT.md) lists the open weaknesses with file references and a suggested order. The four confirmed workflow bugs (§2.7, §2.8, §2.10, §2.11) are fixed (decisions log, 2026-12-01). Next in the suggested order: the rest of step 1 (hide raw errors, check the masking secret at startup); masking review comments and the 409 on a duplicate incident are done (code audit, above). Items marked "needs approval" change schema, grants or stored data.
+- Improvement review (2026-12-01): [docs/history/IMPROVEMENT_REPORT.md](docs/history/IMPROVEMENT_REPORT.md) lists the open weaknesses with file references and a suggested order. The four confirmed workflow bugs (§2.7, §2.8, §2.10, §2.11) are fixed (decisions log, 2026-12-01). Next in the suggested order: the rest of step 1 (hide raw errors, check the masking secret at startup); masking review comments and the 409 on a duplicate incident are done (code audit, above). Items marked "needs approval" change schema, grants or stored data.
 - Done 2026-12-01: dev run with the LLM after the four fixes (`reports/eval_dev-20261201T104546Z-llm.md`), compared with `eval_dev-20261129T121711Z-llm.md`.
-  - **Answers:** all 15 incidents give the same category and origin; the unknowns still abstain (2/2); Recall@5 is 0.92 (was 0.91); fix coverage is 0.69 (unchanged).
-  - **Review:** the same 6 of 15 runs go to review.
-  - **What the fixes did on dev:** the two unknowns ran the expanded search with the model's rewrite and stayed UNKNOWN, so the code-match-only rule holds with the model too. INC-2672 regenerated once, with a call left, the normal path. No dev incident has an `unclear` or `multiple_independent` pattern, and none ran out of calls before a revision, so the new review reason and the `needs_human` downgrade are covered by unit tests only.
-  - **Caveats:** 11 of the 15 incidents replayed cached answers from the first attempt of this run, on the same code; 14 new requests were sent. The latency figures are therefore not comparable.
-  - **Interruption:** the first attempt stopped at incident 12 when all containers were removed and recreated at 10:43 UTC from outside this session. The data volume was kept. Its INC-2143 run was left `running`; reading it or the next API start marks it failed.
+  - Answers: all 15 incidents give the same category and origin; the unknowns still abstain (2/2); Recall@5 is 0.92 (was 0.91); fix coverage is 0.69 (unchanged).
+  - Review: the same 6 of 15 runs go to review.
+  - What the fixes did on dev: the two unknowns ran the expanded search with the model's rewrite and stayed UNKNOWN, so the code-match-only rule holds with the model too. INC-2672 regenerated once, with a call left, the normal path. No dev incident has an `unclear` or `multiple_independent` pattern, and none ran out of calls before a revision, so the new review reason and the `needs_human` downgrade are covered by unit tests only.
+  - Caveats: 11 of the 15 incidents replayed cached answers from the first attempt of this run, on the same code; 14 new requests were sent. The latency figures are therefore not comparable.
+  - Interruption: the first attempt stopped at incident 12 when all containers were removed and recreated at 10:43 UTC from outside this session. The data volume was kept. Its INC-2143 run was left `running`; reading it or the next API start marks it failed.

@@ -9,11 +9,13 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import httpx
+import httpx2
 from google import genai
 from google.genai import errors as genai_errors
 from google.genai import types
 
 from rca.errors import (
+    LLMModelNotFound,
     LLMRateLimited,
     LLMRequestRejected,
     LLMServerError,
@@ -27,6 +29,9 @@ _THINKING = {
     "medium": types.ThinkingLevel.MEDIUM,
     "high": types.ThinkingLevel.HIGH,
 }
+# The SDK sends with httpx2, or with httpx in some setups, and their errors share no base class.
+_TIMEOUTS = (httpx.TimeoutException, httpx2.TimeoutException, TimeoutError)
+_NETWORK_ERRORS = (httpx.TransportError, httpx2.TransportError)
 
 
 @dataclass
@@ -90,12 +95,14 @@ class GeminiClient:
         except genai_errors.ClientError as exc:
             if exc.code == 429:
                 raise LLMRateLimited(f"429 from {model}", _retry_after(exc)) from None
+            if exc.code == 404:
+                raise LLMModelNotFound(f"404 from {model}: {exc.status}") from None
             raise LLMRequestRejected(f"{exc.code} from {model}: {exc.status}") from None
         except genai_errors.ServerError as exc:
             raise LLMServerError(f"{exc.code} from {model}") from None
-        except (httpx.TimeoutException, TimeoutError):
+        except _TIMEOUTS:
             raise LLMTimeout(f"timeout calling {model}") from None
-        except httpx.TransportError as exc:
+        except _NETWORK_ERRORS as exc:
             # No network, DNS failure or reset connection. The SDK re-raises these as they are,
             # and the agents fall back only on rca.errors types. This clause stays after the
             # timeout one, because a timeout is also a TransportError.

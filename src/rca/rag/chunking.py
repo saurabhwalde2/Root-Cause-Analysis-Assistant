@@ -11,7 +11,9 @@ from pathlib import Path
 
 import yaml
 
-_FRONT_MATTER = re.compile(r"\A---\n(.*?)\n---\n", re.DOTALL)
+FRONT_MATTER = re.compile(r"\A---\n(.*?)\n---\n", re.DOTALL)
+# At the start, on a new line, or after the end of a sentence.
+_STEP_NUMBER = re.compile(r"(?:^|\n|(?<=[.;])\s)\s*\d{1,2}[.)]\s+")
 
 
 @dataclass(frozen=True)
@@ -42,11 +44,17 @@ class Chunk:
 
 def parse_document(path: Path, root: Path | None = None) -> KbDocument:
     """Parse one Markdown file with YAML front-matter into a KbDocument."""
-    raw = path.read_text(encoding="utf-8").replace("\r\n", "\n")
-    front_matter = _FRONT_MATTER.match(raw)
+    # utf-8-sig: some Windows programs put a mark (BOM) at the start of the file.
+    raw = path.read_text(encoding="utf-8-sig").replace("\r\n", "\n")
+    front_matter = FRONT_MATTER.match(raw)
     if not front_matter:
         raise ValueError(f"{path}: missing front-matter")
     meta = yaml.safe_load(front_matter.group(1)) or {}
+    for name in ("services", "error_codes"):
+        values = meta.get(name) or []
+        # A bare `PAY-5041` would be read letter by letter, and the code never found.
+        if not isinstance(values, list) or not all(isinstance(value, str) for value in values):
+            raise ValueError(f"{path}: {name} must be a list in square brackets")
     body = raw[front_matter.end() :]
     sections: list[tuple[str, str]] = []
     for raw_block in re.split(r"(?m)^## ", body):
@@ -67,6 +75,19 @@ def parse_document(path: Path, root: Path | None = None) -> KbDocument:
         source_path=source_path,
         sha256=hashlib.sha256(raw.encode()).hexdigest(),
     )
+
+
+def fix_steps(text: str) -> list[str]:
+    """The steps of a fix, each on one line and without its number.
+
+    Steps are numbered ("1. ...") or, without numbers, one per line. A line that starts with
+    "Where:", "How:" or "Check:" belongs to the step above it.
+    """
+    if _STEP_NUMBER.match(text):
+        parts = _STEP_NUMBER.split(text)
+    else:
+        parts = re.split(r"\n(?!\s*(?:Where|How|Check):)", text)
+    return [" ".join(part.split()) for part in parts if part.strip()]
 
 
 def _header(doc: KbDocument) -> str:

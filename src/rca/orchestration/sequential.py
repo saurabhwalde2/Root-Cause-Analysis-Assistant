@@ -105,10 +105,16 @@ def run_sequential(deps: Deps, incident_row: dict, run_mode: str = "test") -> Se
         result = _analyse(deps, run_id, incident)
     except Exception as exc:
         reason = f"{type(exc).__name__}: {exc}"[:500]
-        deps.repo.finish_run(run_id, "failed", settings.llm_model_fallback, False, reason)
+        deps.repo.finish_run(
+            run_id, "failed", settings.llm_model_fallback, False, reason, settings.llm_model_backup
+        )
         raise
     deps.repo.finish_run(
-        run_id, "completed", settings.llm_model_fallback, result.report.deterministic
+        run_id,
+        "completed",
+        settings.llm_model_fallback,
+        result.report.deterministic,
+        backup_model=settings.llm_model_backup,
     )
     return result
 

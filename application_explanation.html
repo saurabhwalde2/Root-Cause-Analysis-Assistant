@@ -1,0 +1,841 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RCA Assistant: application explanation</title>
+<style>
+:root{color-scheme:light;--bg:#f6f7f9;--panel:#fff;--soft:#eaedf2;--ink:#1c2433;--muted:#556071;--line:#d3d9e2;--accent:#0f6973;--accent-soft:#dcecee;--warn:#8a4b00;--warn-soft:#fbeedd}
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]){color-scheme:dark;--bg:#12171f;--panel:#1a212c;--soft:#232c39;--ink:#e3e8ef;--muted:#a3aebd;--line:#344051;--accent:#6cc5cf;--accent-soft:#1c3b40;--warn:#f0b46c;--warn-soft:#3a2b18}}
+:root[data-theme=dark]{color-scheme:dark;--bg:#12171f;--panel:#1a212c;--soft:#232c39;--ink:#e3e8ef;--muted:#a3aebd;--line:#344051;--accent:#6cc5cf;--accent-soft:#1c3b40;--warn:#f0b46c;--warn-soft:#3a2b18}
+*{box-sizing:border-box}html{scroll-behavior:smooth;scroll-padding-top:16px}
+@media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 "Segoe UI",system-ui,-apple-system,sans-serif}
+.layout{display:grid;grid-template-columns:264px minmax(0,1fr);max-width:1280px;margin:auto}
+nav{position:sticky;top:0;align-self:start;height:100vh;overflow:auto;padding:24px 14px 24px 20px;border-right:1px solid var(--line);font-size:14px}
+nav summary{font-weight:600;cursor:pointer;padding:4px 0}nav ol{margin:8px 0 0;padding-left:26px}nav li{margin:5px 0}nav a{color:var(--ink);text-decoration:none}nav a:hover{color:var(--accent);text-decoration:underline}nav a.on{color:var(--accent);font-weight:600}
+main{padding:32px 40px 80px;min-width:0}main>*,section>*{max-width:860px}section>.dia,section>.tw{max-width:none}
+h1,h2{font-family:Georgia,"Times New Roman",serif;font-weight:600;line-height:1.2}h1{font-size:2.1rem;margin:0 0 6px}h2{font-size:1.6rem;margin:64px 0 12px;padding-top:18px;border-top:1px solid var(--line)}h3{font-size:1.12rem;margin:30px 0 8px}h4{font-size:1rem;margin:20px 0 4px}
+p,ul,ol{margin:0 0 14px}li{margin-bottom:5px}a{color:var(--accent)}
+code,pre{font-family:Consolas,"Cascadia Mono",Menlo,monospace}code{font-size:.88em;background:var(--soft);padding:1px 4px;border-radius:3px;overflow-wrap:anywhere}
+code.ref{background:none;color:var(--muted);font-size:.78em;padding:0;overflow-wrap:anywhere}
+pre{background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:12px 14px;overflow:auto;font-size:13.5px;line-height:1.5}pre code{background:none;padding:0;font-size:inherit;overflow-wrap:normal}
+.tw{overflow-x:auto;margin:0 0 18px}table{border-collapse:collapse;width:100%;font-size:14.5px;background:var(--panel)}th,td{border:1px solid var(--line);padding:7px 10px;text-align:left;vertical-align:top}th{background:var(--soft);font-weight:600}
+details.more{border:1px solid var(--line);border-radius:6px;background:var(--panel);padding:0 16px;margin:0 0 16px}details.more>summary{cursor:pointer;padding:10px 0;font-weight:600;color:var(--accent)}details.more[open]>summary{border-bottom:1px solid var(--line);margin-bottom:12px}
+summary:focus-visible,a:focus-visible,button:focus-visible,.scroll:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.inf{background:var(--warn-soft);color:var(--warn);font-size:.78em;font-weight:600;padding:1px 6px;border-radius:3px;white-space:nowrap}
+.script{background:var(--accent-soft);border-radius:6px;padding:14px 18px;margin:0 0 16px}.script p:last-child{margin:0}
+.muted{color:var(--muted)}.bar{display:flex;gap:8px;margin:14px 0 0;flex-wrap:wrap}button{font:inherit;font-size:14px;color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:5px;padding:5px 12px;cursor:pointer}button:hover{border-color:var(--accent)}
+.dia{margin:18px 0 24px}.scroll{overflow-x:auto;background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:12px}.dia svg{display:block;width:100%;height:auto;margin:auto}figcaption{font-size:13.5px;color:var(--muted);margin-top:6px}
+svg text{fill:var(--ink);font-family:"Segoe UI",system-ui,sans-serif;font-size:12.5px}svg .b{font-weight:600;font-size:13px}svg .s{font-size:11.5px;fill:var(--muted)}
+svg .box{fill:var(--panel);stroke:var(--accent);stroke-width:1.3}svg .in{fill:var(--soft);stroke:var(--line)}svg .ext{fill:var(--accent-soft);stroke:var(--accent);stroke-width:1.3}svg .zone{fill:none;stroke:var(--line);stroke-dasharray:5 4}svg .note{fill:var(--warn-soft);stroke:none}svg .bg{fill:var(--panel)}
+svg .ln{stroke:var(--ink);stroke-width:1.2;fill:none}svg .dash{stroke-dasharray:5 4}svg .life{stroke:var(--line);stroke-width:1.2}.mk{fill:var(--ink)}
+@media (max-width:900px){.layout{display:block}nav{height:auto;max-height:70vh;z-index:5;background:var(--bg);border-right:0;border-bottom:1px solid var(--line);padding:8px 18px}main{padding:20px 18px 60px}html{scroll-padding-top:56px}h1{font-size:1.7rem}h2{font-size:1.35rem;margin-top:44px}}
+@media print{:root,:root[data-theme=dark],:root:not([data-theme=light]){color-scheme:light;--bg:#fff;--panel:#fff;--soft:#f0f2f5;--ink:#111;--muted:#444;--line:#bbb;--accent:#0f6973;--accent-soft:#e6f1f2;--warn:#6b3a00;--warn-soft:#fbf1e3}body{font-size:10.5pt}.layout{display:block;max-width:none}nav{position:static;height:auto;max-height:none;border:0;padding:0}main{padding:0}.bar{display:none}main>*,section>*{max-width:none}pre{white-space:pre-wrap;overflow-wrap:anywhere}.scroll,.tw{overflow:visible}.dia svg{min-width:0!important}.dia,tr,pre{break-inside:avoid}h2,h3,h4{break-after:avoid}table{font-size:9pt}}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs><marker id="ah" viewBox="0 0 8 8" refX="7.5" refY="4" markerWidth="8" markerHeight="8" orient="auto"><path class="mk" d="M0 0L8 4L0 8z"/></marker><marker id="ah2" viewBox="0 0 8 8" refX="7.5" refY="4" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path class="mk" d="M0 0L8 4L0 8z"/></marker></defs></svg>
+<div class="layout">
+<nav aria-label="Contents"><details open id="toc"><summary>Contents</summary><ol>
+<li><a href="#summary">Summary</a>
+<li><a href="#purpose">Purpose and use case</a>
+<li><a href="#architecture">Architecture and system design</a>
+<li><a href="#stack">Tech stack</a>
+<li><a href="#flows">Main flows</a>
+<li><a href="#logic">Business logic</a>
+<li><a href="#data">Data flow and data model</a>
+<li><a href="#files">Key files</a>
+<li><a href="#apis">APIs and interfaces</a>
+<li><a href="#dependencies">External dependencies</a>
+<li><a href="#performance">Performance and scalability</a>
+<li><a href="#security">Security</a>
+<li><a href="#running">Running and testing</a>
+<li><a href="#operations">Deployment and operations</a>
+<li><a href="#risks">The five riskiest areas</a>
+<li><a href="#strengths">Strengths and improvements</a>
+<li><a href="#explain">How to explain this app</a>
+<li><a href="#glossary">Glossary</a>
+<li><a href="#questions">Open questions</a>
+</ol></details></nav>
+<main>
+<header>
+<h1>RCA Assistant: how it works and how to explain it</h1>
+<p class="muted">Based on the working copy of branch <code>launch-readiness</code> on 24 December 2026, including uncommitted changes. Grey text such as <code class="ref">src/rca/api/main.py:114</code> is a file and line in the repository. <span class="inf">Inferred</span> marks a conclusion the repository does not state outright.
+<div class="bar"><button id="theme" type="button">Switch light or dark</button><button id="expand" type="button" aria-pressed="false">Open technical details</button></div>
+</header>
+
+<section id="summary">
+<h2>Summary</h2>
+<h3>In 30 seconds</h3>
+<div class="script"><p>When a computer system breaks, engineers lose time working out why. The RCA Assistant (RCA means root cause analysis, finding the original cause of a failure) reads the logs around the incident, works out which service failed first, looks for a matching known problem, and writes a report with evidence and suggested fix steps. A person can check every report, and the app never carries out a fix.</div>
+<h3>In 2 minutes</h3>
+<p>An engineer picks an incident and presses Analyze. An incident is a ticket such as "checkout failing since 10:42". The app reads the logs, which are the timestamped lines each service writes while it runs, from 30 minutes before the report to 10 minutes after it. <code class="ref">config/rca.env:32-33</code>
+<p>Ordinary code does the counting and ordering: which errors appeared, which service failed first, and whether something was changed just before. A search then looks through known issues, postmortems (write-ups of past incidents) and runbooks (repair instructions). Only then does a large language model, or LLM, write the report from that evidence. An LLM is an AI that reads and writes text; here it is Google Gemini.
+<p>The app does not take the model's word for it. Code checks that each cited log line or document was really shown to the model, and lowers the confidence score when the evidence is thin. Uncertain reports, and every incident of the highest severity (SEV1), wait for a person. If Gemini is unavailable, the app still produces a simpler report from the logs and documents. <code class="ref">src/rca/orchestration/routing.py:141-167</code> <code class="ref">src/rca/agents/fallback.py:55-102</code>
+<p>It is a proof of concept. It runs on one computer with made-up data, and the project proposes a pilot with real incidents as the next step. <code class="ref">README.md:684</code> <code class="ref">docs/manager_summary.md:35-42</code>
+
+<h3>One page</h3>
+<p>The requirements say most of an incident's downtime goes on finding the cause. Engineers search logs across services, blame the loudest service when it is often only a victim, and depend on whoever remembers the last similar failure. <code class="ref">REQUIREMENTS.md:5</code>
+<p>The app turns a ticket into a report with a cause category, the service where the failure began, a confidence score, evidence, fix steps with checks, and who to escalate to. Reviewers approve, correct or reject the report. A fixed incident can be saved as a known problem, so later analyses can find it.
+<p>A web page (Streamlit) talks to a server (FastAPI). The server runs a fixed sequence of steps (LangGraph) and stores everything in one PostgreSQL database. All three programs run in Docker containers, which package a program with everything it needs. Gemini is the only outside service used while it runs.
+<p>The project tested it on 25 made-up incidents. It named the right cause category in all 17 known, noisy and cascading cases, and the right starting service in 25 of 25. All 4 unknown cases were answered "unknown", and the median analysis took 6.7 seconds. These are the project's own figures; the evaluation was not repeated for this page. <code class="ref">docs/manager_summary.md:9-18</code>
+<p>Two caveats belong next to those numbers. The data is cleaner than real logs, so the project calls them an upper bound. A version with no AI model scored the same on category and starting service, so on this data the model mainly adds fuller fix steps, explanation and calibrated confidence. <code class="ref">docs/manager_summary.md:22</code> <code class="ref">README.md:880</code>
+<p>It is not ready for real company logs with Gemini switched on, for a team sharing it over a network, or for anything that needs guaranteed uptime. It has no HTTPS, company sign-on, scheduled backups or alerts. <code class="ref">README.md:722-731</code> <code class="ref">TASK.md:19</code> <code class="ref">TASK.md:47</code>
+</section>
+
+<section id="purpose">
+<h2>Purpose and use case</h2>
+<p>One failing service can make five others report errors. The assistant is meant to find the first one and show why. The stated goal is to do "the first hour of that investigation in about a minute", with evidence an engineer can check. <code class="ref">REQUIREMENTS.md:5</code>
+<h3>Who uses it</h3>
+<div class="tw"><table><tr><th>User<th>What they get
+<tr><td>On-call engineer<td>A probable cause and steps to try, with links to evidence
+<tr><td>Application developer<td>Whether their service is the cause or was affected by another
+<tr><td>Support or operations centre<td>A plain summary and the team to escalate to
+<tr><td>Engineering manager<td>Accuracy, cost and risk figures for deciding on a pilot
+</table></div>
+<p><code class="ref">REQUIREMENTS.md:7-14</code>
+<h3>Why it was probably created</h3>
+<p><span class="inf">Inferred</span> It looks like a demonstration to win approval for a pilot. The basis: the requirements allow four days, one engineer, one laptop and no spending, and the manager summary ends with "Decision needed: whether to run the pilot". <code class="ref">REQUIREMENTS.md:66-71</code> <code class="ref">docs/manager_summary.md:42</code>
+<h3>What people would do without it</h3>
+<p>They would search logs by hand, ask colleagues and look through old postmortems. The requirements describe exactly this. <code class="ref">REQUIREMENTS.md:5</code> <span class="inf">Inferred</span> They might also use a commercial monitoring tool; the repository does not compare itself with one.
+<h3>Benefits</h3>
+<ul>
+<li><span class="inf">Inferred</span> A faster start to an investigation. The basis is the measured 6.7-second median on made-up data; no study of people using it exists in the repository.
+<li><span class="inf">Inferred</span> Knowledge survives when people leave, because a fixed incident can become a searchable document. <code class="ref">src/rca/rag/learned.py:1-13</code>
+<li>Decisions can be audited. Reviews, model calls, tool calls and status changes are stored in tables the app may add to but not alter. <code class="ref">db/init/03_grants.sql:16-19</code>
+</ul>
+<h3>Scenarios</h3>
+<p class="muted">These are illustrative. The first two use incidents from the 15-day demo data (<code>SCALE=large</code>); the default size gives those numbers to other problems. No real company is involved.
+<ol>
+<li><strong>A key change breaks sign-in.</strong> Users cannot sign in or reach the VPN. In demo incident INC-2004, a key used for multi-factor sign-in was rotated and the failure spread. The assistant points to the first service that failed and the change before it, so the engineer does not start with the VPN. <code class="ref">README.md:545</code>
+<li><strong>A fault nobody has written up.</strong> In INC-2655 no document describes the problem. The assistant answers UNKNOWN, still names where it started, and asks for a review. <code class="ref">README.md:545</code>
+<li><strong>The same fault returns.</strong> An engineer fixes a problem, records the check that proved it, and saves it as a known problem. A lead approves it and an operator publishes it. The next similar incident can cite that fix.
+</ol>
+</section>
+
+<section id="architecture">
+<h2>Architecture and system design</h2>
+<p>Think of three programs in a row: a web page, a server and a database. The page never touches the database. The server does the work and is the only one that talks to Gemini. <code class="ref">docker-compose.yml:86</code> <code class="ref">docker-compose.yml:116</code>
+<figure class="dia"><div class="scroll" tabindex="0" role="region" aria-label="Architecture: three long-running containers, one-off jobs and one outside service (diagram)"><svg viewBox="0 0 900 560" style="min-width:820px;max-width:900px" role="img" aria-label="Architecture: three long-running containers, one-off jobs and one outside service"><rect class="zone" x="12" y="96" width="876" height="452" rx="10"/><text class="s" x="290" y="118">One computer, Docker Compose, ports on 127.0.0.1 only</text><rect class="box" x="40" y="10" width="220" height="60" rx="6"/><text class="b" x="150.0" y="31" text-anchor="middle">Browser</text><text class="s" x="150.0" y="49" text-anchor="middle">engineer or lead</text><rect class="ext" x="660" y="10" width="220" height="60" rx="6"/><text class="b" x="770.0" y="31" text-anchor="middle">Gemini API</text><text class="s" x="770.0" y="49" text-anchor="middle">outside the computer</text><rect class="box" x="40" y="140" width="220" height="92" rx="6"/><text class="b" x="150.0" y="161" text-anchor="middle">ui container</text><text class="s" x="150.0" y="179" text-anchor="middle">Streamlit, port 8501</text><text class="s" x="150.0" y="194" text-anchor="middle">sign-in pages, incident page,</text><text class="s" x="150.0" y="209" text-anchor="middle">dashboard; no database access</text><rect class="box" x="370" y="140" width="490" height="212" rx="6"/><text class="b" x="615" y="162" text-anchor="middle">api container (FastAPI, port 8000)</text><rect class="in" x="388" y="178" width="218" height="70" rx="6"/><text class="b" x="497.0" y="199" text-anchor="middle">API and services</text><text class="s" x="497.0" y="217" text-anchor="middle">routes, accounts, runs,</text><text class="s" x="497.0" y="232" text-anchor="middle">reviews, learned fixes</text><rect class="in" x="626" y="178" width="216" height="70" rx="6"/><text class="b" x="734.0" y="199" text-anchor="middle">Model gateway</text><text class="s" x="734.0" y="217" text-anchor="middle">mask, quarantine, limits,</text><text class="s" x="734.0" y="232" text-anchor="middle">cache, repair</text><rect class="in" x="388" y="270" width="218" height="66" rx="6"/><text class="b" x="497.0" y="291" text-anchor="middle">LangGraph workflow</text><text class="s" x="497.0" y="309" text-anchor="middle">agents run in worker threads</text><rect class="in" x="626" y="270" width="216" height="66" rx="6"/><text class="b" x="734.0" y="291" text-anchor="middle">Read-only tools</text><text class="s" x="734.0" y="309" text-anchor="middle">fixed SQL, hybrid search</text><rect class="box" x="370" y="432" width="490" height="96" rx="6"/><text class="b" x="615.0" y="453" text-anchor="middle">db container (PostgreSQL 18 + pgvector)</text><text class="s" x="615.0" y="471" text-anchor="middle">app: logs, incidents, runs, reviews; kb: documents, chunks;</text><text class="s" x="615.0" y="486" text-anchor="middle">orchestration: checkpoints; eval: answers used for scoring</text><text class="s" x="615.0" y="501" text-anchor="middle">data kept in the pgdata volume</text><rect class="box" x="40" y="432" width="220" height="96" rx="6"/><text class="b" x="150.0" y="453" text-anchor="middle">One-off jobs</text><text class="s" x="150.0" y="471" text-anchor="middle">seed, import, migrate,</text><text class="s" x="150.0" y="486" text-anchor="middle">publish fixes, purge, users</text><text class="s" x="150.0" y="501" text-anchor="middle">(database owner role)</text><path class="ln" d="M150 70 V138" marker-end="url(#ah)"/><rect class="bg" x="156" y="79" width="28" height="15"/><text class="s" x="158" y="90" text-anchor="start">HTTP</text><path class="ln" d="M260 186 H386" marker-end="url(#ah)"/><rect class="bg" x="282" y="165" width="71" height="15"/><text class="s" x="316" y="176" text-anchor="middle">HTTP + JSON</text><path class="ln" d="M497 248 V268" marker-end="url(#ah)"/><path class="ln" d="M606 303 H624" marker-end="url(#ah)"/><path class="ln" d="M560 270 L664 250" marker-end="url(#ah)"/><path class="ln" d="M770 178 V72" marker-end="url(#ah)"/><rect class="bg" x="750" y="77" width="144" height="15"/><text class="s" x="752" y="88" text-anchor="end">HTTPS, masked text only</text><path class="ln" d="M450 352 V430" marker-end="url(#ah)"/><rect class="bg" x="458" y="381" width="77" height="15"/><text class="s" x="460" y="392" text-anchor="start">role rca_app</text><path class="ln" d="M734 336 V430" marker-end="url(#ah)"/><rect class="bg" x="714" y="381" width="108" height="15"/><text class="s" x="716" y="392" text-anchor="end">role rca_agent_ro</text><path class="ln" d="M260 480 H368" marker-end="url(#ah)"/><rect class="bg" x="287" y="459" width="59" height="15"/><text class="s" x="314" y="470" text-anchor="middle">rca_owner</text></svg></div><figcaption>Architecture: three long-running containers, one-off jobs and one outside service</figcaption></figure>
+<h3>How the parts communicate</h3>
+<ul>
+<li>The UI calls the API over HTTP with JSON, a plain text format for data. An API is the set of addresses a program offers to other programs. The page asks for progress every 0.8 seconds, which is called polling. <code class="ref">src/rca/ui/incident.py:12</code> <code class="ref">src/rca/ui/incident.py:101-124</code>
+<li>The API reads and writes PostgreSQL through connection pools, which keep a few connections open for reuse. The evidence tools use a separate pool with a read-only account. <code class="ref">src/rca/services/deps.py:102-110</code>
+<li>Agents do not call each other. In this project an agent is an ordinary function with one job. Each reads a shared state object and adds its own finding. <code class="ref">src/rca/schemas/state.py:100</code> <code class="ref">ARCHITECTURE.md:106</code>
+</ul>
+<h3>The analysis workflow</h3>
+<p>The order is fixed in code. The model never decides which step comes next. <code class="ref">src/rca/orchestration/graph.py:62-92</code>
+<figure class="dia"><div class="scroll" tabindex="0" role="region" aria-label="The analysis workflow (diagram)"><svg viewBox="0 0 850 526" style="min-width:820px;max-width:850px" role="img" aria-label="The analysis workflow"><rect class="box" x="20" y="20" width="190" height="54" rx="6"/><text class="b" x="115.0" y="41" text-anchor="middle">intake_guard</text><text class="s" x="115.0" y="59" text-anchor="middle">sets the time window</text><rect class="box" x="270" y="20" width="190" height="54" rx="6"/><text class="b" x="365.0" y="41" text-anchor="middle">log_analysis</text><text class="s" x="365.0" y="59" text-anchor="middle">groups errors; 0 to 2 calls</text><rect class="box" x="520" y="20" width="190" height="54" rx="6"/><text class="b" x="615.0" y="41" text-anchor="middle">error_correlation</text><text class="s" x="615.0" y="59" text-anchor="middle">finds the origin; no model</text><rect class="ext" x="395" y="130" width="190" height="54" rx="6"/><text class="b" x="490.0" y="151" text-anchor="middle">cascade_analyzer</text><text class="s" x="490.0" y="169" text-anchor="middle">if errors spread</text><rect class="ext" x="645" y="130" width="190" height="54" rx="6"/><text class="b" x="740.0" y="151" text-anchor="middle">change_analyzer</text><text class="s" x="740.0" y="169" text-anchor="middle">if a change came first</text><rect class="box" x="520" y="240" width="190" height="54" rx="6"/><text class="b" x="615.0" y="261" text-anchor="middle">knowledge_search</text><text class="s" x="615.0" y="279" text-anchor="middle">hybrid search</text><rect class="ext" x="230" y="240" width="190" height="54" rx="6"/><text class="b" x="325.0" y="261" text-anchor="middle">expand_search</text><text class="s" x="325.0" y="279" text-anchor="middle">if nothing relevant; 0-1 call</text><rect class="box" x="520" y="350" width="190" height="54" rx="6"/><text class="b" x="615.0" y="371" text-anchor="middle">solution</text><text class="s" x="615.0" y="389" text-anchor="middle">writes the report; 0 to 2 calls</text><rect class="box" x="230" y="350" width="190" height="54" rx="6"/><text class="b" x="325.0" y="371" text-anchor="middle">verifier</text><text class="s" x="325.0" y="389" text-anchor="middle">checks citations; 0-1 call</text><rect class="ext" x="20" y="460" width="190" height="54" rx="6"/><text class="b" x="115.0" y="481" text-anchor="middle">human_review</text><text class="s" x="115.0" y="499" text-anchor="middle">pauses for a person</text><rect class="box" x="270" y="460" width="190" height="54" rx="6"/><text class="b" x="365.0" y="481" text-anchor="middle">finalize</text><text class="s" x="365.0" y="499" text-anchor="middle">saves the report</text><path class="ln" d="M210 47 H268" marker-end="url(#ah)"/><path class="ln" d="M460 47 H518" marker-end="url(#ah)"/><path class="ln" d="M580 74 L500 128" marker-end="url(#ah)"/><path class="ln" d="M660 74 L730 128" marker-end="url(#ah)"/><path class="ln" d="M615 74 V238" marker-end="url(#ah)"/><rect class="bg" x="594" y="101" width="47" height="15"/><text class="s" x="615" y="112" text-anchor="middle">neither</text><path class="ln" d="M500 184 L570 238" marker-end="url(#ah)"/><path class="ln" d="M730 184 L665 238" marker-end="url(#ah)"/><path class="ln" d="M520 267 H422" marker-end="url(#ah)"/><rect class="bg" x="433" y="246" width="77" height="15"/><text class="s" x="470" y="257" text-anchor="middle">not relevant</text><path class="ln" d="M615 294 V348" marker-end="url(#ah)"/><rect class="bg" x="621" y="315" width="53" height="15"/><text class="s" x="623" y="326" text-anchor="start">relevant</text><path class="ln" d="M390 294 L518 352" marker-end="url(#ah)"/><path class="ln" d="M520 368 H422" marker-end="url(#ah)"/><path class="ln" d="M420 392 H518" marker-end="url(#ah)"/><rect class="bg" x="433" y="399" width="77" height="15"/><text class="s" x="470" y="410" text-anchor="middle">rewrite once</text><path class="ln" d="M270 404 L130 458" marker-end="url(#ah)"/><rect class="bg" x="135" y="417" width="77" height="15"/><text class="s" x="172" y="428" text-anchor="middle">needs review</text><path class="ln" d="M345 404 V458" marker-end="url(#ah)"/><rect class="bg" x="351" y="425" width="34" height="15"/><text class="s" x="353" y="436" text-anchor="start">clear</text><path class="ln" d="M210 487 H268" marker-end="url(#ah)"/></svg></div><figcaption>The analysis workflow. Shaded boxes run only when their condition is met</figcaption></figure>
+<h3>Code layers</h3>
+<p>Each layer may use the ones below it and never the ones above. A test reads every import and fails if someone breaks the rule. <code class="ref">tests/unit/test_layers.py:77</code>
+<figure class="dia"><div class="scroll" tabindex="0" role="region" aria-label="Code layers: imports only point down (diagram)"><svg viewBox="0 0 700 356" style="min-width:700px;max-width:700px" role="img" aria-label="Code layers: imports only point down"><rect class="box" x="10" y="8" width="680" height="42" rx="6"/><text class="b" x="26" y="34">1. Interface</text><text class="s" x="180" y="34">api/, ui/, importing/, data_gen/cli.py, eval/run_eval.py</text><path class="ln" d="M350 50 V64" marker-end="url(#ah)"/><rect class="box" x="10" y="66" width="680" height="42" rx="6"/><text class="b" x="26" y="92">2. Application</text><text class="s" x="180" y="92">services/, orchestration/</text><path class="ln" d="M350 108 V122" marker-end="url(#ah)"/><rect class="box" x="10" y="124" width="680" height="42" rx="6"/><text class="b" x="26" y="150">3. Domain</text><text class="s" x="180" y="150">agents/, llm/prompts/</text><path class="ln" d="M350 166 V180" marker-end="url(#ah)"/><rect class="box" x="10" y="182" width="680" height="42" rx="6"/><text class="b" x="26" y="208">4. Capabilities</text><text class="s" x="180" y="208">tools/, rag/, llm/gateway.py, privacy/, security/</text><path class="ln" d="M350 224 V238" marker-end="url(#ah)"/><rect class="box" x="10" y="240" width="680" height="42" rx="6"/><text class="b" x="26" y="266">5. Infrastructure</text><text class="s" x="180" y="266">db/, gemini_client.py, cache.py, rate_limiter.py, embedder.py, config.py</text><path class="ln" d="M350 282 V296" marker-end="url(#ah)"/><rect class="ext" x="10" y="298" width="680" height="42" rx="6"/><text class="b" x="26" y="324">0. Contracts</text><text class="s" x="180" y="324">schemas/, taxonomy.py: every layer may import these</text></svg></div><figcaption>Code layers: imports only point down</figcaption></figure>
+<h3>Patterns, reasons and trade-offs</h3>
+<p>The reasons come from the architecture notes unless marked.
+<div class="tw"><table><tr><th>Choice<th>Why<th>Cost<th>Alternative considered
+<tr><td>Fixed graph instead of a free-roaming AI agent<td>Limits cost and always ends in a known status<td>New kinds of investigation need code<td>CrewAI, Google ADK, a plain Python loop <code class="ref">ARCHITECTURE.md:211</code>
+<tr><td>One PostgreSQL database for logs, vectors, text search and checkpoints<td>One system to run; documents and their vectors save together<td>Heavy log queries share a server with everything else<td>Qdrant, Chroma <code class="ref">ARCHITECTURE.md:213</code>
+<tr><td>Code first, model second<td>Counting and ordering are exact and testable<td>Depends on tidy error codes and trace IDs<td><span class="inf">Inferred</span> sending raw logs to a model, which would cost more and expose more data
+<tr><td>One API process<td>Locks and limits can stay in memory<td>Cannot be scaled by starting a second copy<td><span class="inf">Inferred</span> a shared queue and locks in the database or Redis
+<tr><td>Polling for progress<td>Survives a page reload and needs no websockets<td>Extra requests while a run is active<td>Websockets <code class="ref">ARCHITECTURE.md:205</code>
+<tr><td>Streamlit for the page<td>A usable UI without a JavaScript build<td>Less control over the page, including its script policy<td>Flask, HTMX <code class="ref">ARCHITECTURE.md:215</code>
+<tr><td>Hand-written SQL<td>Every query can be reviewed<td>More code than an object mapper<td>SQLAlchemy <code class="ref">ARCHITECTURE.md:216</code>
+</table></div>
+<details class="more"><summary>How the workflow stays within limits</summary>
+<ul>
+<li>At most 5 model calls and 18,000 tokens per run. A token is a chunk of text of roughly 3.5 characters by the app's own estimate. <code class="ref">config/rca.env:14-15</code> <code class="ref">src/rca/llm/gateway.py:59</code>
+<li>Two of the five calls are held back for writing and checking the report. <code class="ref">src/rca/orchestration/budget.py:1-25</code>
+<li>After 180 seconds the remaining steps run without the model, so the run still produces a report. <code class="ref">src/rca/orchestration/nodes.py:58-59</code>
+<li>One extra search and one rewrite of the report. <code class="ref">src/rca/orchestration/routing.py:123-129</code> <code class="ref">src/rca/orchestration/routing.py:241-248</code>
+<li>Graph recursion limit of 25 steps. <code class="ref">src/rca/orchestration/graph.py:28</code>
+</ul></details>
+</section>
+
+<section id="stack">
+<h2>Tech stack</h2>
+<p>Almost everything is Python. PostgreSQL stores the data and Docker Compose starts the parts together.
+<div class="tw"><table><tr><th>Technology<th>What it does here<th>Where
+<tr><td>Python 3.12<td>Language of the server, page and commands<td><code class="ref">pyproject.toml:6</code>
+<tr><td>FastAPI and Uvicorn<td>FastAPI defines the API addresses and checks requests; Uvicorn runs it<td><code class="ref">src/rca/api/main.py:138</code> <code class="ref">docker/app.Dockerfile:37</code>
+<tr><td>Streamlit<td>Builds the web page in Python<td><code class="ref">src/rca/ui/streamlit_app.py</code> <code class="ref">src/rca/ui/app.py:14-18</code>
+<tr><td>httpx<td>Sends the page's requests to the API<td><code class="ref">src/rca/ui/api_client.py</code>
+<tr><td>LangGraph<td>Runs the workflow, saves a checkpoint after each step, and pauses for a person<td><code class="ref">src/rca/orchestration/graph.py</code> <code class="ref">src/rca/orchestration/nodes.py:277</code>
+<tr><td>Google Gemini through <code>google-genai</code><td>Describes error groups, writes the report, checks its claims<td><code class="ref">src/rca/llm/gemini_client.py:58</code>
+<tr><td>PostgreSQL 18<td>Stores logs, incidents, runs, reviews and documents; also does keyword search<td><code class="ref">docker-compose.yml:31</code> <code class="ref">db/init/02_schema.sql</code>
+<tr><td>pgvector<td>Adds vector search to PostgreSQL. A vector, or embedding, is a list of numbers that places texts with similar meaning near each other<td><code class="ref">db/init/02_schema.sql:315-319</code>
+<tr><td>FastEmbed with <code>bge-small-en-v1.5</code><td>Creates the embeddings on this computer's processor<td><code class="ref">src/rca/rag/embedder.py:27</code> <code class="ref">config/rca.env:44-45</code>
+<tr><td>psycopg 3 and its pool<td>Connects Python to PostgreSQL<td><code class="ref">src/rca/db/pool.py:35</code>
+<tr><td>Pydantic and pydantic-settings<td>Check the shape of requests, model answers and settings<td><code class="ref">src/rca/schemas/api.py:32-35</code> <code class="ref">src/rca/config.py:26</code>
+<tr><td>Tenacity<td>Retries failed Gemini requests with growing waits<td><code class="ref">src/rca/llm/gateway.py:376-417</code>
+<tr><td>PyYAML<td>Reads the header of each knowledge document<td><code class="ref">pyproject.toml:15</code> <code class="ref">src/rca/importing/load.py:10</code>
+<tr><td>Docker Compose<td>Starts database, API and page with the right settings<td><code class="ref">docker-compose.yml</code>
+<tr><td>uv<td>Installs exact package versions from a lock file<td><code class="ref">docker/app.Dockerfile:20</code>
+<tr><td>pytest, Ruff, mypy<td>Tests, style checks and type checks<td><code class="ref">pyproject.toml:34-40</code>
+<tr><td>GitHub Actions<td>Runs the checks on every push and pull request<td><code class="ref">.github/workflows/checks.yml</code>
+</table></div>
+</section>
+
+<section id="flows">
+<h2>Main flows</h2>
+<p>Five workflows cover most of what the app does: analysing, reviewing, signing in, learning from a fix and importing data.
+
+<h3>Flow 1: analyse an incident</h3>
+<p>The engineer presses a button and watches the steps finish. Behind the page, a worker thread does the job so the server can keep answering other requests.
+<figure class="dia"><div class="scroll" tabindex="0" role="region" aria-label="Sequence: analysing an incident (diagram)"><svg viewBox="0 0 1020 792" style="min-width:820px;max-width:1020px" role="img" aria-label="Sequence: analysing an incident"><line class="life" x1="85.0" y1="54" x2="85.0" y2="788"/><rect class="box" x="8.0" y="6" width="154" height="46" rx="5"/><text class="b" x="85.0" y="26" text-anchor="middle">UI</text><text class="s" x="85.0" y="42" text-anchor="middle">Streamlit</text><line class="life" x1="255.0" y1="54" x2="255.0" y2="788"/><rect class="box" x="178.0" y="6" width="154" height="46" rx="5"/><text class="b" x="255.0" y="26" text-anchor="middle">API</text><text class="s" x="255.0" y="42" text-anchor="middle">routes.py</text><line class="life" x1="425.0" y1="54" x2="425.0" y2="788"/><rect class="box" x="348.0" y="6" width="154" height="46" rx="5"/><text class="b" x="425.0" y="26" text-anchor="middle">Service</text><text class="s" x="425.0" y="42" text-anchor="middle">rca_service.py</text><line class="life" x1="595.0" y1="54" x2="595.0" y2="788"/><rect class="box" x="518.0" y="6" width="154" height="46" rx="5"/><text class="b" x="595.0" y="26" text-anchor="middle">Workflow</text><text class="s" x="595.0" y="42" text-anchor="middle">LangGraph + agents</text><line class="life" x1="765.0" y1="54" x2="765.0" y2="788"/><rect class="box" x="688.0" y="6" width="154" height="46" rx="5"/><text class="b" x="765.0" y="26" text-anchor="middle">PostgreSQL</text><text class="s" x="765.0" y="42" text-anchor="middle">app, kb</text><line class="life" x1="935.0" y1="54" x2="935.0" y2="788"/><rect class="box" x="858.0" y="6" width="154" height="46" rx="5"/><text class="b" x="935.0" y="26" text-anchor="middle">Gemini</text><text class="s" x="935.0" y="42" text-anchor="middle">through the gateway</text><rect class="bg" x="100" y="68" width="141" height="16"/><rect class="bg" x="120" y="84" width="100" height="16"/><text class="t" x="170" y="80" text-anchor="middle">1. POST /analyze with</text><text class="t" x="170" y="96" text-anchor="middle">the incident ID</text><line class="ln" x1="85.0" y1="105" x2="255.0" y2="105" marker-end="url(#ah)"/><rect class="bg" x="286" y="120" width="107" height="16"/><rect class="bg" x="310" y="136" width="60" height="16"/><text class="t" x="340" y="132" text-anchor="middle">2. check access,</text><text class="t" x="340" y="148" text-anchor="middle">start_run</text><line class="ln" x1="255.0" y1="157" x2="425.0" y2="157" marker-end="url(#ah)"/><rect class="bg" x="484" y="172" width="221" height="16"/><text class="t" x="595" y="184" text-anchor="middle">3. save a run with status running</text><line class="ln" x1="425.0" y1="193" x2="765.0" y2="193" marker-end="url(#ah)"/><rect class="bg" x="100" y="208" width="141" height="16"/><text class="t" x="170" y="220" text-anchor="middle">4. 202 and the run ID</text><line class="ln dash" x1="255.0" y1="229" x2="85.0" y2="229" marker-end="url(#ah)"/><rect class="bg" x="450" y="244" width="121" height="16"/><rect class="bg" x="433" y="260" width="154" height="16"/><rect class="bg" x="480" y="276" width="60" height="16"/><text class="t" x="510" y="256" text-anchor="middle">5. a worker thread</text><text class="t" x="510" y="272" text-anchor="middle">starts the graph (180 s</text><text class="t" x="510" y="288" text-anchor="middle">deadline)</text><line class="ln" x1="425.0" y1="297" x2="595.0" y2="297" marker-end="url(#ah)"/><rect class="bg" x="606" y="312" width="147" height="16"/><rect class="bg" x="643" y="328" width="74" height="16"/><text class="t" x="680" y="324" text-anchor="middle">6. group errors in the</text><text class="t" x="680" y="340" text-anchor="middle">time window</text><line class="ln" x1="595.0" y1="349" x2="765.0" y2="349" marker-end="url(#ah)"/><rect class="bg" x="638" y="364" width="255" height="16"/><text class="t" x="765" y="376" text-anchor="middle">7. optional: describe the error groups</text><line class="ln" x1="595.0" y1="385" x2="935.0" y2="385" marker-end="url(#ah)"/><rect class="bg" x="630" y="400" width="100" height="16"/><rect class="bg" x="616" y="416" width="127" height="16"/><rect class="bg" x="657" y="432" width="47" height="16"/><text class="t" x="680" y="412" text-anchor="middle">8. read failing</text><text class="t" x="680" y="428" text-anchor="middle">requests and recent</text><text class="t" x="680" y="444" text-anchor="middle">changes</text><line class="ln" x1="595.0" y1="453" x2="765.0" y2="453" marker-end="url(#ah)"/><rect class="bg" x="603" y="468" width="154" height="16"/><rect class="bg" x="630" y="484" width="100" height="16"/><rect class="bg" x="653" y="500" width="54" height="16"/><text class="t" x="680" y="480" text-anchor="middle">9. search known issues,</text><text class="t" x="680" y="496" text-anchor="middle">postmortems and</text><text class="t" x="680" y="512" text-anchor="middle">runbooks</text><line class="ln" x1="595.0" y1="521" x2="765.0" y2="521" marker-end="url(#ah)"/><rect class="bg" x="638" y="536" width="255" height="16"/><text class="t" x="765" y="548" text-anchor="middle">10. write the report from the evidence</text><line class="ln" x1="595.0" y1="557" x2="935.0" y2="557" marker-end="url(#ah)"/><rect class="bg" x="628" y="572" width="275" height="16"/><text class="t" x="765" y="584" text-anchor="middle">11. check the claims against the evidence</text><line class="ln" x1="595.0" y1="593" x2="935.0" y2="593" marker-end="url(#ah)"/><rect class="bg" x="613" y="608" width="134" height="16"/><rect class="bg" x="640" y="624" width="80" height="16"/><rect class="bg" x="630" y="640" width="100" height="16"/><text class="t" x="680" y="620" text-anchor="middle">12. save the report;</text><text class="t" x="680" y="636" text-anchor="middle">completed or</text><text class="t" x="680" y="652" text-anchor="middle">awaiting_review</text><line class="ln" x1="595.0" y1="661" x2="765.0" y2="661" marker-end="url(#ah)"/><rect class="bg" x="110" y="676" width="121" height="16"/><rect class="bg" x="133" y="692" width="74" height="16"/><text class="t" x="170" y="688" text-anchor="middle">13. GET /runs/{id}</text><text class="t" x="170" y="704" text-anchor="middle">every 0.8 s</text><line class="ln" x1="85.0" y1="713" x2="255.0" y2="713" marker-end="url(#ah)"/><rect class="bg" x="96" y="728" width="147" height="16"/><rect class="bg" x="136" y="744" width="67" height="16"/><text class="t" x="170" y="740" text-anchor="middle">14. steps so far, then</text><text class="t" x="170" y="756" text-anchor="middle">the report</text><line class="ln dash" x1="255.0" y1="765" x2="85.0" y2="765" marker-end="url(#ah)"/></svg></div><figcaption>Sequence: analysing an incident. Each step also saves a checkpoint and a trace row. The page repeats steps 13 and 14 from the moment it has the run ID</figcaption></figure>
+<ol>
+<li>The engineer presses <strong>Analyze incident</strong>. The page sends <code>POST /analyze</code>. <code class="ref">src/rca/ui/incident.py:83-91</code>
+<li>The API checks that this person may see the incident, then answers with a run ID straight away. <code class="ref">src/rca/api/routes.py:316-321</code>
+<li>The service refuses a duplicate run, checks the daily and queue limits, and stores the run. <code class="ref">src/rca/services/rca_service.py:399-418</code>
+<li><code>intake_guard</code> stores the time window. <code>log_analysis</code> groups warnings and errors by service, level and code. <code class="ref">src/rca/orchestration/nodes.py:114-123</code> <code class="ref">src/rca/tools/log_tools.py:118-151</code>
+<li><code>error_correlation</code> finds which service failed first in each request, using the correlation ID, a shared label on all log lines of one user request. <code class="ref">src/rca/agents/correlation.py:49-89</code>
+<li>If the failure spread, or a change came shortly before it, a specialist step looks closer. <code class="ref">src/rca/orchestration/routing.py:42-54</code> <code class="ref">src/rca/orchestration/routing.py:90</code>
+<li><code>knowledge_search</code> looks for matching documents. If nothing is relevant it tries once more with a wider query. <code class="ref">src/rca/agents/knowledge_search.py:130-163</code> <code class="ref">src/rca/orchestration/routing.py:123-129</code>
+<li><code>solution</code> asks Gemini for the report, and <code>verifier</code> checks it. Problems with claims or citations allow one rewrite. <code class="ref">src/rca/agents/solution.py:33-70</code> <code class="ref">src/rca/agents/verifier.py:97-104</code>
+<li>The report is saved as completed, or the run pauses for review. The page shows it. <code class="ref">src/rca/orchestration/nodes.py:312-327</code> <code class="ref">src/rca/services/rca_service.py:484-491</code>
+</ol>
+<h4>When something fails</h4>
+<ul>
+<li>Gemini is down, slow or out of quota: the report is built by fixed rules, with confidence of at most 0.4, and goes to review. <code class="ref">src/rca/agents/solution.py:62-65</code> <code class="ref">src/rca/agents/fallback.py:22</code>
+<li>A cascade, change or wider-search step fails: the error is recorded and the run continues. A failed core step ends the run as failed with a reason. <code class="ref">src/rca/orchestration/nodes.py:87-92</code>
+<li>The queue is full (5 runs queued or running): the API answers 429, meaning "too many requests, try later". <code class="ref">src/rca/services/rca_service.py:409-413</code>
+<li>The API restarts: unfinished runs are marked "interrupted by restart". <code class="ref">src/rca/services/rca_service.py:648-657</code>
+<li>The page stops polling after about five minutes and offers to keep following. <code class="ref">src/rca/ui/incident.py:13</code> <code class="ref">src/rca/ui/incident.py:125-131</code>
+</ul>
+
+<h3>Flow 2: review a report</h3>
+<p>A paused run is stored in the database, so the reviewer can answer minutes or days later, even after a restart.
+<figure class="dia"><div class="scroll" tabindex="0" role="region" aria-label="Sequence: reviewing a paused report (diagram)"><svg viewBox="0 0 1020 692" style="min-width:820px;max-width:1020px" role="img" aria-label="Sequence: reviewing a paused report"><line class="life" x1="85.0" y1="54" x2="85.0" y2="688"/><rect class="box" x="8.0" y="6" width="154" height="46" rx="5"/><text class="b" x="85.0" y="26" text-anchor="middle">Engineer</text><text class="s" x="85.0" y="42" text-anchor="middle">browser</text><line class="life" x1="255.0" y1="54" x2="255.0" y2="688"/><rect class="box" x="178.0" y="6" width="154" height="46" rx="5"/><text class="b" x="255.0" y="26" text-anchor="middle">UI</text><text class="s" x="255.0" y="42" text-anchor="middle">Streamlit</text><line class="life" x1="425.0" y1="54" x2="425.0" y2="688"/><rect class="box" x="348.0" y="6" width="154" height="46" rx="5"/><text class="b" x="425.0" y="26" text-anchor="middle">API</text><text class="s" x="425.0" y="42" text-anchor="middle">routes.py</text><line class="life" x1="595.0" y1="54" x2="595.0" y2="688"/><rect class="box" x="518.0" y="6" width="154" height="46" rx="5"/><text class="b" x="595.0" y="26" text-anchor="middle">Service</text><text class="s" x="595.0" y="42" text-anchor="middle">rca_service.py</text><line class="life" x1="765.0" y1="54" x2="765.0" y2="688"/><rect class="box" x="688.0" y="6" width="154" height="46" rx="5"/><text class="b" x="765.0" y="26" text-anchor="middle">Workflow</text><text class="s" x="765.0" y="42" text-anchor="middle">LangGraph + agents</text><line class="life" x1="935.0" y1="54" x2="935.0" y2="688"/><rect class="box" x="858.0" y="6" width="154" height="46" rx="5"/><text class="b" x="935.0" y="26" text-anchor="middle">PostgreSQL</text><text class="s" x="935.0" y="42" text-anchor="middle">app, kb</text><rect class="bg" x="93" y="68" width="154" height="16"/><rect class="bg" x="106" y="84" width="127" height="16"/><text class="t" x="170" y="80" text-anchor="middle">1. choose right, partly</text><text class="t" x="170" y="96" text-anchor="middle">wrong or not useful</text><line class="ln" x1="85.0" y1="105" x2="255.0" y2="105" marker-end="url(#ah)"/><rect class="bg" x="317" y="120" width="47" height="16"/><rect class="bg" x="266" y="136" width="147" height="16"/><rect class="bg" x="300" y="152" width="80" height="16"/><text class="t" x="340" y="132" text-anchor="middle">2. POST</text><text class="t" x="340" y="148" text-anchor="middle">/runs/{id}/review with</text><text class="t" x="340" y="164" text-anchor="middle">reviews_seen</text><line class="ln" x1="255.0" y1="173" x2="425.0" y2="173" marker-end="url(#ah)"/><path class="ln" d="M425.0 192 h26 v38 h-26" marker-end="url(#ah)"/><rect class="bg" x="459" y="188" width="54" height="16"/><rect class="bg" x="459" y="204" width="100" height="16"/><rect class="bg" x="459" y="220" width="67" height="16"/><text class="t" x="459" y="200" text-anchor="start">3. check</text><text class="t" x="459" y="216" text-anchor="start">session, access</text><text class="t" x="459" y="232" text-anchor="start">and fields</text><rect class="bg" x="480" y="250" width="60" height="16"/><text class="t" x="510" y="262" text-anchor="middle">4. review</text><line class="ln" x1="425.0" y1="271" x2="595.0" y2="271" marker-end="url(#ah)"/><path class="ln" d="M595.0 290 h26 v38 h-26" marker-end="url(#ah)"/><rect class="bg" x="629" y="286" width="74" height="16"/><rect class="bg" x="629" y="302" width="87" height="16"/><rect class="bg" x="629" y="318" width="54" height="16"/><text class="t" x="629" y="298" text-anchor="start">5. mask the</text><text class="t" x="629" y="314" text-anchor="start">comment, take</text><text class="t" x="629" y="330" text-anchor="start">the lock</text><rect class="bg" x="648" y="348" width="234" height="16"/><text class="t" x="765" y="360" text-anchor="middle">6. read the run and earlier reviews</text><line class="ln" x1="595.0" y1="369" x2="935.0" y2="369" marker-end="url(#ah)"/><rect class="bg" x="613" y="384" width="134" height="16"/><rect class="bg" x="663" y="400" width="34" height="16"/><text class="t" x="680" y="396" text-anchor="middle">7. resume the paused</text><text class="t" x="680" y="412" text-anchor="middle">graph</text><line class="ln" x1="595.0" y1="421" x2="765.0" y2="421" marker-end="url(#ah)"/><rect class="bg" x="786" y="436" width="127" height="16"/><rect class="bg" x="773" y="452" width="154" height="16"/><text class="t" x="850" y="448" text-anchor="middle">8. store review and</text><text class="t" x="850" y="464" text-anchor="middle">step in one transaction</text><line class="ln" x1="765.0" y1="473" x2="935.0" y2="473" marker-end="url(#ah)"/><rect class="bg" x="796" y="488" width="107" height="16"/><rect class="bg" x="820" y="504" width="60" height="16"/><text class="t" x="850" y="500" text-anchor="middle">9. finalize: run</text><text class="t" x="850" y="516" text-anchor="middle">completed</text><line class="ln" x1="765.0" y1="525" x2="935.0" y2="525" marker-end="url(#ah)"/><rect class="bg" x="460" y="540" width="100" height="16"/><text class="t" x="510" y="552" text-anchor="middle">10. updated run</text><line class="ln dash" x1="595.0" y1="561" x2="425.0" y2="561" marker-end="url(#ah)"/><rect class="bg" x="280" y="576" width="121" height="16"/><rect class="bg" x="266" y="592" width="147" height="16"/><text class="t" x="340" y="588" text-anchor="middle">11. 200, or 409 if</text><text class="t" x="340" y="604" text-anchor="middle">someone reviewed first</text><line class="ln dash" x1="425.0" y1="613" x2="255.0" y2="613" marker-end="url(#ah)"/><rect class="bg" x="103" y="628" width="134" height="16"/><rect class="bg" x="93" y="644" width="154" height="16"/><text class="t" x="170" y="640" text-anchor="middle">12. show the result,</text><text class="t" x="170" y="656" text-anchor="middle">suggest a status change</text><line class="ln dash" x1="255.0" y1="665" x2="85.0" y2="665" marker-end="url(#ah)"/></svg></div><figcaption>Sequence: reviewing a paused report</figcaption></figure>
+<ol>
+<li>The reviewer picks an answer. A correction must name the right category or the right starting service. <code class="ref">src/rca/schemas/api.py:99-106</code>
+<li>The API checks the session and that the run belongs to an incident they may see. <code class="ref">src/rca/api/routes.py:113-121</code> <code class="ref">src/rca/api/routes.py:337-341</code>
+<li>Comments are masked, and a lock makes sure two clicks are handled one after the other. <code class="ref">src/rca/services/rca_service.py:588-600</code>
+<li>The paused workflow continues with the decision. The review and its trace step are stored together, then the run is completed. <code class="ref">src/rca/services/rca_service.py:624-631</code> <code class="ref">src/rca/orchestration/nodes.py:284-308</code>
+<li>If the run had already completed, the review is simply added to it. <code class="ref">src/rca/services/rca_service.py:609-618</code>
+</ol>
+<h4>When something fails</h4>
+<ul>
+<li>Someone else reviewed first: 409, "someone else reviewed this report since you opened it". <code class="ref">src/rca/services/rca_service.py:602-606</code>
+<li>The same button is pressed twice: the stored result comes back and nothing is added. <code class="ref">src/rca/services/rca_service.py:599-600</code>
+<li>The process dies between saving the review and finishing the run: the next review attempt finds the stored one and finishes with it. <code class="ref">src/rca/services/rca_service.py:594-598</code>
+<li>The run failed: it cannot be reviewed, and the API says so. <code class="ref">src/rca/services/rca_service.py:620-621</code>
+</ul>
+
+<h3>Flow 3: sign in and open an incident</h3>
+<p>Signing in gives the browser a random token, which works like a numbered wristband. The database keeps only a fingerprint of it.
+<figure class="dia"><div class="scroll" tabindex="0" role="region" aria-label="Sequence: signing in and opening an incident (diagram)"><svg viewBox="0 0 925 746" style="min-width:820px;max-width:925px" role="img" aria-label="Sequence: signing in and opening an incident"><line class="life" x1="92.5" y1="54" x2="92.5" y2="742"/><rect class="box" x="8.0" y="6" width="169" height="46" rx="5"/><text class="b" x="92.5" y="26" text-anchor="middle">Engineer</text><text class="s" x="92.5" y="42" text-anchor="middle">browser</text><line class="life" x1="277.5" y1="54" x2="277.5" y2="742"/><rect class="box" x="193.0" y="6" width="169" height="46" rx="5"/><text class="b" x="277.5" y="26" text-anchor="middle">UI</text><text class="s" x="277.5" y="42" text-anchor="middle">sign_in.py</text><line class="life" x1="462.5" y1="54" x2="462.5" y2="742"/><rect class="box" x="378.0" y="6" width="169" height="46" rx="5"/><text class="b" x="462.5" y="26" text-anchor="middle">API</text><text class="s" x="462.5" y="42" text-anchor="middle">routes.py</text><line class="life" x1="647.5" y1="54" x2="647.5" y2="742"/><rect class="box" x="563.0" y="6" width="169" height="46" rx="5"/><text class="b" x="647.5" y="26" text-anchor="middle">Accounts</text><text class="s" x="647.5" y="42" text-anchor="middle">accounts.py</text><line class="life" x1="832.5" y1="54" x2="832.5" y2="742"/><rect class="box" x="748.0" y="6" width="169" height="46" rx="5"/><text class="b" x="832.5" y="26" text-anchor="middle">PostgreSQL</text><text class="s" x="832.5" y="42" text-anchor="middle">app, kb</text><rect class="bg" x="105" y="68" width="161" height="16"/><text class="t" x="185" y="80" text-anchor="middle">1. username and password</text><line class="ln" x1="92.5" y1="89" x2="277.5" y2="89" marker-end="url(#ah)"/><path class="ln" d="M277.5 108 h26 v22 h-26" marker-end="url(#ah)"/><rect class="bg" x="312" y="104" width="107" height="16"/><rect class="bg" x="312" y="120" width="114" height="16"/><text class="t" x="312" y="116" text-anchor="start">2. refuse a form</text><text class="t" x="312" y="132" text-anchor="start">from another site</text><rect class="bg" x="316" y="150" width="107" height="16"/><text class="t" x="370" y="162" text-anchor="middle">3. POST /sign-in</text><line class="ln" x1="277.5" y1="171" x2="462.5" y2="171" marker-end="url(#ah)"/><path class="ln" d="M462.5 190 h26 v22 h-26" marker-end="url(#ah)"/><rect class="bg" x="496" y="186" width="80" height="16"/><rect class="bg" x="496" y="202" width="94" height="16"/><text class="t" x="496" y="198" text-anchor="start">4. check the</text><text class="t" x="496" y="214" text-anchor="start">attempt limits</text><rect class="bg" x="522" y="232" width="67" height="16"/><text class="t" x="555" y="244" text-anchor="middle">5. sign_in</text><line class="ln" x1="462.5" y1="253" x2="647.5" y2="253" marker-end="url(#ah)"/><rect class="bg" x="656" y="268" width="168" height="16"/><text class="t" x="740" y="280" text-anchor="middle">6. read the password hash</text><line class="ln" x1="647.5" y1="289" x2="832.5" y2="289" marker-end="url(#ah)"/><path class="ln" d="M647.5 308 h26 v38 h-26" marker-end="url(#ah)"/><rect class="bg" x="682" y="304" width="121" height="16"/><rect class="bg" x="682" y="320" width="107" height="16"/><rect class="bg" x="682" y="336" width="34" height="16"/><text class="t" x="682" y="316" text-anchor="start">7. scrypt compare,</text><text class="t" x="682" y="332" text-anchor="start">also for unknown</text><text class="t" x="682" y="348" text-anchor="start">names</text><rect class="bg" x="656" y="366" width="168" height="16"/><rect class="bg" x="723" y="382" width="34" height="16"/><text class="t" x="740" y="378" text-anchor="middle">8. store SHA-256 of a new</text><text class="t" x="740" y="394" text-anchor="middle">token</text><line class="ln" x1="647.5" y1="403" x2="832.5" y2="403" marker-end="url(#ah)"/><rect class="bg" x="290" y="418" width="161" height="16"/><text class="t" x="370" y="430" text-anchor="middle">9. token, valid 12 hours</text><line class="ln dash" x1="462.5" y1="439" x2="277.5" y2="439" marker-end="url(#ah)"/><rect class="bg" x="121" y="454" width="127" height="16"/><text class="t" x="185" y="466" text-anchor="middle">10. HttpOnly cookie</text><line class="ln dash" x1="277.5" y1="475" x2="92.5" y2="475" marker-end="url(#ah)"/><rect class="bg" x="118" y="490" width="134" height="16"/><text class="t" x="185" y="502" text-anchor="middle">11. open an incident</text><line class="ln" x1="92.5" y1="511" x2="277.5" y2="511" marker-end="url(#ah)"/><rect class="bg" x="293" y="526" width="154" height="16"/><rect class="bg" x="323" y="542" width="94" height="16"/><text class="t" x="370" y="538" text-anchor="middle">12. GET /incidents/{id}</text><text class="t" x="370" y="554" text-anchor="middle">with the token</text><line class="ln" x1="277.5" y1="563" x2="462.5" y2="563" marker-end="url(#ah)"/><rect class="bg" x="491" y="578" width="127" height="16"/><text class="t" x="555" y="590" text-anchor="middle">13. user_for(token)</text><line class="ln" x1="462.5" y1="599" x2="647.5" y2="599" marker-end="url(#ah)"/><rect class="bg" x="487" y="614" width="322" height="16"/><rect class="bg" x="631" y="630" width="34" height="16"/><text class="t" x="648" y="626" text-anchor="middle">14. is this person the creator or assignee, or a</text><text class="t" x="648" y="642" text-anchor="middle">lead?</text><line class="ln" x1="462.5" y1="651" x2="832.5" y2="651" marker-end="url(#ah)"/><rect class="bg" x="290" y="666" width="161" height="16"/><rect class="bg" x="296" y="682" width="147" height="16"/><rect class="bg" x="360" y="698" width="20" height="16"/><text class="t" x="370" y="678" text-anchor="middle">15. the incident, or the</text><text class="t" x="370" y="694" text-anchor="middle">same 404 as an unknown</text><text class="t" x="370" y="710" text-anchor="middle">one</text><line class="ln dash" x1="462.5" y1="719" x2="277.5" y2="719" marker-end="url(#ah)"/></svg></div><figcaption>Sequence: signing in and opening an incident</figcaption></figure>
+<ol>
+<li>The sign-in page refuses forms sent from another website. <code class="ref">src/rca/ui/sign_in.py:117</code>
+<li>The API limits attempts to 10 a minute per name and 60 a minute for everyone together. <code class="ref">src/rca/api/main.py:41-42</code> <code class="ref">src/rca/api/routes.py:131-140</code>
+<li>The password is compared with a salted scrypt hash. A hash is a one-way fingerprint; scrypt is deliberately slow, so guessing is expensive. <code class="ref">src/rca/services/accounts.py:57-77</code>
+<li>A new token is returned and its SHA-256 hash is stored for 12 hours. <code class="ref">src/rca/services/accounts.py:21</code> <code class="ref">src/rca/services/accounts.py:102-119</code>
+<li>The page keeps the token in a cookie that scripts cannot read. <code class="ref">src/rca/ui/sign_in.py:182-189</code>
+<li>Every later request sends the token. A member may open an incident they created or are assigned to. A lead may open all. <code class="ref">src/rca/api/routes.py:74-81</code> <code class="ref">src/rca/api/routes.py:97-103</code>
+</ol>
+<h4>When something fails</h4>
+<ul>
+<li>Unknown name, wrong password and disabled account give the same message after the same amount of work, so an attacker cannot tell which names exist from this page. <code class="ref">src/rca/services/accounts.py:105-118</code>
+<li>Someone else's incident gives the same "not found" as one that does not exist. <code class="ref">src/rca/api/routes.py:98</code>
+<li>An expired session gives 401 (not signed in), and the user signs in again. <code class="ref">src/rca/services/accounts.py:121-126</code>
+</ul>
+
+<h3>Flow 4: turn a fixed incident into a known problem</h3>
+<p>This is how the app learns. It does not retrain an AI. A person writes down what worked, a lead approves it, and it joins the documents that later searches read.
+<figure class="dia"><div class="scroll" tabindex="0" role="region" aria-label="Sequence: turning a fixed incident into a known problem (diagram)"><svg viewBox="0 0 1020 716" style="min-width:820px;max-width:1020px" role="img" aria-label="Sequence: turning a fixed incident into a known problem"><line class="life" x1="85.0" y1="54" x2="85.0" y2="712"/><rect class="box" x="8.0" y="6" width="154" height="46" rx="5"/><text class="b" x="85.0" y="26" text-anchor="middle">Engineer</text><text class="s" x="85.0" y="42" text-anchor="middle">browser</text><line class="life" x1="255.0" y1="54" x2="255.0" y2="712"/><rect class="box" x="178.0" y="6" width="154" height="46" rx="5"/><text class="b" x="255.0" y="26" text-anchor="middle">Lead</text><text class="s" x="255.0" y="42" text-anchor="middle">Learned fixes page</text><line class="life" x1="425.0" y1="54" x2="425.0" y2="712"/><rect class="box" x="348.0" y="6" width="154" height="46" rx="5"/><text class="b" x="425.0" y="26" text-anchor="middle">API</text><text class="s" x="425.0" y="42" text-anchor="middle">routes.py</text><line class="life" x1="595.0" y1="54" x2="595.0" y2="712"/><rect class="box" x="518.0" y="6" width="154" height="46" rx="5"/><text class="b" x="595.0" y="26" text-anchor="middle">PostgreSQL</text><text class="s" x="595.0" y="42" text-anchor="middle">app</text><line class="life" x1="765.0" y1="54" x2="765.0" y2="712"/><rect class="box" x="688.0" y="6" width="154" height="46" rx="5"/><text class="b" x="765.0" y="26" text-anchor="middle">rca-kb-learn</text><text class="s" x="765.0" y="42" text-anchor="middle">owner job</text><line class="life" x1="935.0" y1="54" x2="935.0" y2="712"/><rect class="box" x="858.0" y="6" width="154" height="46" rx="5"/><text class="b" x="935.0" y="26" text-anchor="middle">Knowledge base</text><text class="s" x="935.0" y="42" text-anchor="middle">kb schema</text><rect class="bg" x="98" y="68" width="315" height="16"/><rect class="bg" x="242" y="84" width="27" height="16"/><text class="t" x="255" y="80" text-anchor="middle">1. set the incident to resolved, with the check</text><text class="t" x="255" y="96" text-anchor="middle">done</text><line class="ln" x1="85.0" y1="105" x2="425.0" y2="105" marker-end="url(#ah)"/><rect class="bg" x="440" y="120" width="141" height="16"/><rect class="bg" x="470" y="136" width="80" height="16"/><text class="t" x="510" y="132" text-anchor="middle">2. status and history</text><text class="t" x="510" y="148" text-anchor="middle">row together</text><line class="ln" x1="425.0" y1="157" x2="595.0" y2="157" marker-end="url(#ah)"/><rect class="bg" x="158" y="172" width="194" height="16"/><text class="t" x="255" y="184" text-anchor="middle">3. save it as a known problem</text><line class="ln" x1="85.0" y1="193" x2="425.0" y2="193" marker-end="url(#ah)"/><rect class="bg" x="433" y="208" width="154" height="16"/><rect class="bg" x="493" y="224" width="34" height="16"/><text class="t" x="510" y="220" text-anchor="middle">4. masked draft, status</text><text class="t" x="510" y="236" text-anchor="middle">draft</text><line class="ln" x1="425.0" y1="245" x2="595.0" y2="245" marker-end="url(#ah)"/><rect class="bg" x="306" y="260" width="67" height="16"/><text class="t" x="340" y="272" text-anchor="middle">5. approve</text><line class="ln" x1="255.0" y1="281" x2="425.0" y2="281" marker-end="url(#ah)"/><rect class="bg" x="450" y="296" width="121" height="16"/><text class="t" x="510" y="308" text-anchor="middle">6. status approved</text><line class="ln" x1="425.0" y1="317" x2="595.0" y2="317" marker-end="url(#ah)"/><rect class="note" x="690" y="332" width="150" height="42" rx="4"/><text class="t" x="765" y="349" text-anchor="middle">someone runs the</text><text class="t" x="765" y="365" text-anchor="middle">command</text><rect class="bg" x="620" y="388" width="121" height="16"/><rect class="bg" x="603" y="404" width="154" height="16"/><rect class="bg" x="653" y="420" width="54" height="16"/><text class="t" x="680" y="400" text-anchor="middle">7. approved drafts</text><text class="t" x="680" y="416" text-anchor="middle">whose incident is still</text><text class="t" x="680" y="432" text-anchor="middle">resolved</text><line class="ln" x1="765.0" y1="441" x2="595.0" y2="441" marker-end="url(#ah)"/><rect class="bg" x="786" y="456" width="127" height="16"/><rect class="bg" x="773" y="472" width="154" height="16"/><text class="t" x="850" y="468" text-anchor="middle">8. write, split and</text><text class="t" x="850" y="484" text-anchor="middle">embed document LRN-0001</text><line class="ln" x1="765.0" y1="493" x2="935.0" y2="493" marker-end="url(#ah)"/><rect class="bg" x="616" y="508" width="127" height="16"/><text class="t" x="680" y="520" text-anchor="middle">9. status published</text><line class="ln" x1="765.0" y1="529" x2="595.0" y2="529" marker-end="url(#ah)"/><rect class="note" x="350" y="544" width="660" height="26" rx="4"/><text class="t" x="680" y="561" text-anchor="middle">Later runs can find LRN-0001 in search</text><rect class="bg" x="276" y="584" width="127" height="16"/><rect class="bg" x="300" y="600" width="80" height="16"/><text class="t" x="340" y="596" text-anchor="middle">10. withdraw, if it</text><text class="t" x="340" y="612" text-anchor="middle">proves wrong</text><line class="ln" x1="255.0" y1="621" x2="425.0" y2="621" marker-end="url(#ah)"/><rect class="bg" x="476" y="636" width="67" height="16"/><rect class="bg" x="436" y="652" width="147" height="16"/><rect class="bg" x="483" y="668" width="54" height="16"/><text class="t" x="510" y="648" text-anchor="middle">11. add to</text><text class="t" x="510" y="664" text-anchor="middle">kb_withdrawals; search</text><text class="t" x="510" y="680" text-anchor="middle">skips it</text><line class="ln" x1="425.0" y1="689" x2="595.0" y2="689" marker-end="url(#ah)"/></svg></div><figcaption>Sequence: turning a fixed incident into a known problem</figcaption></figure>
+<ol>
+<li>An engineer marks the incident resolved and says how they confirmed it. <code class="ref">src/rca/services/rca_service.py:268-279</code>
+<li>They save it as a draft. Its text is masked. <code class="ref">src/rca/services/rca_service.py:298-324</code>
+<li>A lead approves or rejects it. <code class="ref">src/rca/api/routes.py:308-313</code> <code class="ref">src/rca/services/rca_service.py:357-371</code>
+<li>An operator runs <code>rca-kb-learn</code>, which publishes approved drafts as documents named LRN-0001 and so on. The API's database account cannot write documents itself. <code class="ref">src/rca/rag/learned.py:79-110</code> <code class="ref">db/init/03_grants.sql:28</code>
+<li>A lead can withdraw a bad fix. Searches then skip it, while old reports can still name it. <code class="ref">src/rca/rag/retriever.py:27</code> <code class="ref">db/init/02_schema.sql:95-99</code>
+</ol>
+<h4>When something fails</h4>
+<ul>
+<li>The incident is not resolved, or it already has an open draft: 409. The database also enforces one open draft per incident. <code class="ref">src/rca/services/rca_service.py:308-311</code> <code class="ref">db/init/02_schema.sql:281-282</code>
+<li>The incident was reopened after approval: publishing skips the draft. <code class="ref">src/rca/rag/learned.py:88-97</code>
+<li>Publishing fails halfway: that draft stays approved for the next run. <code class="ref">src/rca/rag/learned.py:102-108</code>
+<li>Nobody runs the command: approved fixes wait indefinitely. No schedule exists in the repository.
+</ul>
+
+<h3>Flow 5: import exported data</h3>
+<p>An operator can load logs, changes, tickets and runbooks from files. The project has tried this only with made-up exports. <code class="ref">README.md:614</code>
+<figure class="dia"><div class="scroll" tabindex="0" role="region" aria-label="Sequence: importing exported data (diagram)"><svg viewBox="0 0 925 546" style="min-width:820px;max-width:925px" role="img" aria-label="Sequence: importing exported data"><line class="life" x1="92.5" y1="54" x2="92.5" y2="542"/><rect class="box" x="8.0" y="6" width="169" height="46" rx="5"/><text class="b" x="92.5" y="26" text-anchor="middle">Operator</text><text class="s" x="92.5" y="42" text-anchor="middle">terminal</text><line class="life" x1="277.5" y1="54" x2="277.5" y2="542"/><rect class="box" x="193.0" y="6" width="169" height="46" rx="5"/><text class="b" x="277.5" y="26" text-anchor="middle">rca-import</text><text class="s" x="277.5" y="42" text-anchor="middle">importing/cli.py</text><line class="life" x1="462.5" y1="54" x2="462.5" y2="542"/><rect class="box" x="378.0" y="6" width="169" height="46" rx="5"/><text class="b" x="462.5" y="26" text-anchor="middle">Mapping and rows</text><text class="s" x="462.5" y="42" text-anchor="middle">mapping.py, rows.py</text><line class="life" x1="647.5" y1="54" x2="647.5" y2="542"/><rect class="box" x="563.0" y="6" width="169" height="46" rx="5"/><text class="b" x="647.5" y="26" text-anchor="middle">Masking</text><text class="s" x="647.5" y="42" text-anchor="middle">masking.py</text><line class="life" x1="832.5" y1="54" x2="832.5" y2="542"/><rect class="box" x="748.0" y="6" width="169" height="46" rx="5"/><text class="b" x="832.5" y="26" text-anchor="middle">PostgreSQL</text><text class="s" x="832.5" y="42" text-anchor="middle">rca_owner</text><rect class="bg" x="125" y="68" width="121" height="16"/><rect class="bg" x="155" y="84" width="60" height="16"/><text class="t" x="185" y="80" text-anchor="middle">1. files, mapping,</text><text class="t" x="185" y="96" text-anchor="middle">--dry-run</text><line class="ln" x1="92.5" y1="105" x2="277.5" y2="105" marker-end="url(#ah)"/><rect class="bg" x="300" y="120" width="141" height="16"/><rect class="bg" x="347" y="136" width="47" height="16"/><text class="t" x="370" y="132" text-anchor="middle">2. load and check the</text><text class="t" x="370" y="148" text-anchor="middle">mapping</text><line class="ln" x1="277.5" y1="157" x2="462.5" y2="157" marker-end="url(#ah)"/><rect class="bg" x="404" y="172" width="302" height="16"/><text class="t" x="555" y="184" text-anchor="middle">3. take the import lock, open one transaction</text><line class="ln" x1="277.5" y1="193" x2="832.5" y2="193" marker-end="url(#ah)"/><rect class="bg" x="316" y="208" width="107" height="16"/><text class="t" x="370" y="220" text-anchor="middle">4. read each row</text><line class="ln" x1="277.5" y1="229" x2="462.5" y2="229" marker-end="url(#ah)"/><rect class="bg" x="488" y="244" width="134" height="16"/><rect class="bg" x="535" y="260" width="40" height="16"/><text class="t" x="555" y="256" text-anchor="middle">5. mask messages and</text><text class="t" x="555" y="272" text-anchor="middle">fields</text><line class="ln" x1="462.5" y1="281" x2="647.5" y2="281" marker-end="url(#ah)"/><rect class="bg" x="300" y="296" width="141" height="16"/><rect class="bg" x="300" y="312" width="141" height="16"/><text class="t" x="370" y="308" text-anchor="middle">6. clean record, or a</text><text class="t" x="370" y="324" text-anchor="middle">refusal with a reason</text><line class="ln dash" x1="462.5" y1="333" x2="277.5" y2="333" marker-end="url(#ah)"/><path class="ln" d="M277.5 352 h26 v38 h-26" marker-end="url(#ah)"/><rect class="bg" x="312" y="348" width="100" height="16"/><rect class="bg" x="312" y="364" width="74" height="16"/><rect class="bg" x="312" y="380" width="47" height="16"/><text class="t" x="312" y="360" text-anchor="start">7. stop if more</text><text class="t" x="312" y="376" text-anchor="start">than 5% are</text><text class="t" x="312" y="392" text-anchor="start">refused</text><rect class="bg" x="388" y="410" width="335" height="16"/><text class="t" x="555" y="422" text-anchor="middle">8. COPY to a temporary table, insert only new rows</text><line class="ln" x1="277.5" y1="431" x2="832.5" y2="431" marker-end="url(#ah)"/><rect class="bg" x="424" y="446" width="261" height="16"/><text class="t" x="555" y="458" text-anchor="middle">9. roll back for a dry run, else commit</text><line class="ln" x1="277.5" y1="467" x2="832.5" y2="467" marker-end="url(#ah)"/><rect class="bg" x="121" y="482" width="127" height="16"/><rect class="bg" x="111" y="498" width="147" height="16"/><text class="t" x="185" y="494" text-anchor="middle">10. counts: loaded,</text><text class="t" x="185" y="510" text-anchor="middle">known, refused, masked</text><line class="ln dash" x1="277.5" y1="519" x2="92.5" y2="519" marker-end="url(#ah)"/></svg></div><figcaption>Sequence: importing exported data</figcaption></figure>
+<ol>
+<li>The operator writes a mapping file that says which column holds the time, message and so on. <code class="ref">src/rca/importing/mapping.py:115-124</code>
+<li>The command takes a lock so only one import runs. <code class="ref">src/rca/importing/cli.py:47-50</code>
+<li>Each row is checked and masked before it reaches the database. <code class="ref">src/rca/importing/rows.py:233</code>
+<li>Logs are copied in bulk, and lines already stored are skipped. <code class="ref">src/rca/importing/load.py:90-124</code>
+<li>A dry run is rolled back; a real run is committed. <code class="ref">src/rca/importing/cli.py:58-61</code>
+</ol>
+<h4>When something fails</h4>
+<ul>
+<li>More than 5% of rows are refused: the import stops. <code class="ref">src/rca/importing/load.py:28</code>
+<li>An error in logs, changes or tickets: nothing from those files is kept, because they share one transaction (a group of changes that all succeed or all fail). <code class="ref">src/rca/importing/cli.py:47-61</code>
+<li>Runbooks load after that commit, so a failure there leaves the other files stored. Runbooks missing from the folder are removed from search. <code class="ref">src/rca/importing/cli.py:61-72</code> <code class="ref">src/rca/rag/ingest.py:54</code>
+</ul>
+</section>
+
+<section id="logic">
+<h2>Business logic</h2>
+<p>These are the rules that decide what the app says and what people may do.
+<h3>How it finds the cause</h3>
+<div class="tw"><table><tr><th>Rule<th>Example<th>Code
+<tr><td>Look at logs from 30 minutes before the reported time to 10 minutes after. If the window is empty, widen it once by 30 minutes each side.<td>Reported at 10:42, so logs from 10:12 to 10:52.<td><code class="ref">src/rca/agents/intake.py:14-19</code> <code class="ref">src/rca/agents/log_analysis.py:43-46</code>
+<tr><td>If a fault is already running at the start, look further back in 30-minute steps, up to 6 hours in total.<td>The same error appears 3 times between 10:12 and 10:22, so it also reads from 09:42.<td><code class="ref">src/rca/agents/log_analysis.py:68-107</code>
+<tr><td>The first failure in a request is the origin. A slow call counts as failed when it should have finished: 3 times its normal 95th-percentile time (p95, the time 95% of calls stay under).<td>A database call normally takes at most 100 ms. It counts as failed 300 ms after it began, so it comes before the caller's 5-second timeout.<td><code class="ref">src/rca/agents/correlation.py:92-107</code>
+<tr><td>Failures within 50 ms count as simultaneous, and the deeper dependency wins.<td>A payment service and its database fail 20 ms apart: the database is chosen.<td><code class="ref">src/rca/agents/correlation.py:102-107</code> <code class="ref">config/rca.env:41</code>
+<tr><td>Blame can move to a service that cannot speak for itself.<td>Code PAY-5041 means the payment provider did not answer. The provider writes no logs here, so it becomes the origin.<td><code class="ref">src/rca/agents/correlation.py:110-139</code>
+<tr><td>Changes up to 30 minutes before the first error are suspects. One on the origin service ranks high.<td>A key rotated on the origin 12 minutes before the first error.<td><code class="ref">src/rca/agents/change.py:28-57</code>
+<tr><td>Documents are relevant if an error code matches exactly or the similarity is at least 0.80.<td>A runbook that lists the same code passes, even with different wording.<td><code class="ref">src/rca/agents/knowledge_search.py:144-158</code> <code class="ref">config/rca.env:52</code>
+</table></div>
+<h3>How sure it may be</h3>
+<p>The final score is the model's own confidence, reduced to the lowest limit that applies.
+<div class="tw"><table><tr><th>Condition<th>Highest score<th>Code
+<tr><td>No relevant document<td>0.5<td><code class="ref">src/rca/agents/solution.py:27</code> <code class="ref">src/rca/agents/solution.py:263-264</code>
+<tr><td>The origin's error code is in no document<td>0.5<td><code class="ref">src/rca/agents/solution.py:265-266</code>
+<tr><td>No single starting service stands out<td>0.6<td><code class="ref">src/rca/agents/solution.py:267-268</code>
+<tr><td>A category no document supports; it becomes UNKNOWN<td>0.5<td><code class="ref">src/rca/agents/verifier.py:35</code> <code class="ref">src/rca/agents/verifier.py:236-267</code>
+<tr><td>Claims still unsupported after the rewrite<td>0.4<td><code class="ref">src/rca/agents/verifier.py:34</code>
+<tr><td>Report made without the model<td>0.4, or 0.2 with no match<td><code class="ref">src/rca/agents/fallback.py:22-23</code>
+</table></div>
+<p>Example: Gemini says 0.92, but no document was relevant. The score becomes 0.50, which is under 0.60, so a person must review it.
+<h3>When a person must review</h3>
+<p>Any one of these reasons is enough. <code class="ref">src/rca/orchestration/routing.py:141-167</code>
+<ul>
+<li>Confidence is below 0.60. This threshold can be raised but not lowered. <code class="ref">src/rca/config.py:69-70</code>
+<li>The cause is unknown, the incident is SEV1, or the verifier asked for a person.
+<li>The fact check did not run, or the report names a different origin from the one the logs point to.
+<li>Not every log line could be read, or the fault was already running at the earliest point examined.
+<li>There are signs of a second cause: another failing service was also changed, or errors appear outside the failure chain. <code class="ref">src/rca/orchestration/routing.py:190-227</code>
+</ul>
+<h3>Who may do what</h3>
+<div class="tw"><table><tr><th>Action<th>Member<th>Lead
+<tr><td>See, analyse, review and update an incident<td>Own or assigned<td>All
+<tr><td>Assign incidents, decide on learned fixes, manage accounts<td>No<td>Yes
+</table></div>
+<p><code class="ref">README.md:551-556</code> <code class="ref">src/rca/api/routes.py:87-94</code> Example: a member who opens the address of a colleague's incident sees "not found". The last active lead cannot be demoted. <code class="ref">src/rca/services/accounts.py:147-153</code>
+<h3>State changes</h3>
+<ul>
+<li>A run goes from <code>running</code> to <code>awaiting_review</code>, <code>completed</code> or <code>failed</code>. A reviewed run becomes <code>completed</code>. <code class="ref">db/init/02_schema.sql:152-153</code>
+<li>An incident is <code>open</code>, <code>in_progress</code> or <code>resolved</code>, set only by people. Approving a diagnosis does not resolve the incident; the page only suggests it. <code class="ref">src/rca/services/dashboard.py:1-10</code> <code class="ref">src/rca/ui/text.py:145</code>
+<li>Resolving needs a check or a note. A SEV1 needs a note. Example: "sign-in success rate normal for 30 minutes". <code class="ref">src/rca/services/rca_service.py:268-279</code>
+<li>Each status has a version number. If a colleague changed it after you opened the page, your change is refused so it cannot silently undo theirs. <code class="ref">src/rca/db/repositories.py:449-467</code>
+<li>A draft goes from <code>draft</code> to <code>approved</code> or <code>rejected</code>, then <code>published</code>, then possibly <code>withdrawn</code>. <code class="ref">db/init/02_schema.sql:270-271</code>
+</ul>
+<h3>Input checks and limits</h3>
+<div class="tw"><table><tr><th>Rule<th>Example<th>Code
+<tr><td>Incident IDs are INC- and 4 to 6 digits<td><code>INC-2004</code> is accepted; <code>2004</code> is not<td><code class="ref">db/init/02_schema.sql:102</code>
+<tr><td>Report time between 2000 and one day ahead<td>A date in 2099 is refused<td><code class="ref">src/rca/schemas/api.py:162-171</code>
+<tr><td>Unknown fields are refused<td>An extra <code>"admin": true</code> gives 422 (invalid input)<td><code class="ref">src/rca/schemas/api.py:32-35</code>
+<tr><td>Passwords have 12 to 200 characters<td>An 8-character password is refused<td><code class="ref">src/rca/schemas/api.py:48</code>
+<tr><td>20 analyses per person per day while the model is on<td>The 21st gives 429 with the hours to wait<td><code class="ref">src/rca/services/rca_service.py:439-451</code> <code class="ref">config/rca.env:28</code>
+<tr><td>10 POST requests per person per minute<td>The 11th waits<td><code class="ref">config/rca.env:73</code> <code class="ref">src/rca/api/routes.py:77-80</code>
+</table></div>
+</section>
+
+<section id="data">
+<h2>Data flow and data model</h2>
+<p>Data enters as files or typed text. Personal details are replaced, the result is stored, and only short extracts go to Gemini.
+<figure class="dia"><div class="scroll" tabindex="0" role="region" aria-label="How data moves from files and forms to the screen (diagram)"><svg viewBox="0 0 920 320" style="min-width:820px;max-width:920px" role="img" aria-label="How data moves from files and forms to the screen"><rect class="box" x="10" y="20" width="190" height="74" rx="6"/><text class="b" x="105.0" y="41" text-anchor="middle">Comes in</text><text class="s" x="105.0" y="59" text-anchor="middle">seed or import files</text><text class="s" x="105.0" y="74" text-anchor="middle">(logs, changes, tickets, KB)</text><rect class="box" x="10" y="130" width="190" height="74" rx="6"/><text class="b" x="105.0" y="151" text-anchor="middle">Typed by people</text><text class="s" x="105.0" y="169" text-anchor="middle">incidents, reviews,</text><text class="s" x="105.0" y="184" text-anchor="middle">status notes, drafts</text><rect class="box" x="270" y="75" width="170" height="74" rx="6"/><text class="b" x="355.0" y="96" text-anchor="middle">Mask</text><text class="s" x="355.0" y="114" text-anchor="middle">emails, cards, keys</text><text class="s" x="355.0" y="129" text-anchor="middle">become placeholders</text><rect class="box" x="510" y="75" width="170" height="74" rx="6"/><text class="b" x="595.0" y="96" text-anchor="middle">PostgreSQL</text><text class="s" x="595.0" y="114" text-anchor="middle">app, kb, orchestration</text><rect class="box" x="510" y="215" width="170" height="74" rx="6"/><text class="b" x="595.0" y="236" text-anchor="middle">Run state</text><text class="s" x="595.0" y="254" text-anchor="middle">findings per step,</text><text class="s" x="595.0" y="269" text-anchor="middle">saved as checkpoints</text><rect class="box" x="270" y="215" width="170" height="74" rx="6"/><text class="b" x="355.0" y="236" text-anchor="middle">Gateway</text><text class="s" x="355.0" y="254" text-anchor="middle">mask again, hide</text><text class="s" x="355.0" y="269" text-anchor="middle">instruction-like lines</text><rect class="ext" x="10" y="250" width="190" height="54" rx="6"/><text class="b" x="105.0" y="271" text-anchor="middle">Gemini</text><text class="s" x="105.0" y="289" text-anchor="middle">short digests only</text><rect class="box" x="750" y="75" width="160" height="74" rx="6"/><text class="b" x="830.0" y="96" text-anchor="middle">Screen</text><text class="s" x="830.0" y="114" text-anchor="middle">report, evidence,</text><text class="s" x="830.0" y="129" text-anchor="middle">dashboard</text><path class="ln" d="M200 57 L268 98" marker-end="url(#ah)"/><path class="ln" d="M200 167 L268 126" marker-end="url(#ah)"/><path class="ln" d="M440 112 H508" marker-end="url(#ah)"/><path class="ln" d="M595 149 V213" marker-end="url(#ah)" marker-start="url(#ah2)"/><path class="ln" d="M510 252 H442" marker-end="url(#ah)"/><path class="ln" d="M270 262 H202" marker-end="url(#ah)" marker-start="url(#ah2)"/><path class="ln" d="M680 112 H748" marker-end="url(#ah)"/></svg></div><figcaption>How data moves from files and forms to the screen</figcaption></figure>
+<ol>
+<li>The seed job generates and loads made-up data. The import loads exported files. People type incidents, reviews and notes. <code class="ref">docker-compose.yml:54-66</code> <code class="ref">docker-compose.yml:70-84</code>
+<li>Personal details are masked. An email address becomes something like <code>&lt;EMAIL_3fa2c1&gt;</code>. The code is a keyed hash, so the same address always gets the same placeholder but cannot be read back from it. <code class="ref">src/rca/privacy/masking.py:237-240</code> <code class="ref">DESIGN.md:213</code>
+<li>Everything is stored in PostgreSQL. Documents are also split into chunks of at most 1,200 characters and embedded. <code class="ref">config/rca.env:46</code> <code class="ref">src/rca/rag/chunking.py:104</code>
+<li>During an analysis, each step's finding goes into the shared state, a trace row and a checkpoint.
+<li>Gemini receives at most 15 error groups, five document chunks, the ticket text and short findings, masked again on the way out. <code class="ref">src/rca/agents/log_analysis.py:28</code> <code class="ref">config/rca.env:49</code> <code class="ref">src/rca/llm/gateway.py:346-349</code>
+<li>The page shows the report as plain text. There is no email, chat or ticket-system export in the code.
+</ol>
+<h3>Main tables</h3>
+<p>1:n means one row on the left can have many on the right.
+<figure class="dia"><div class="scroll" tabindex="0" role="region" aria-label="Main tables and how they relate (diagram)"><svg viewBox="0 0 980 464" style="min-width:820px;max-width:980px" role="img" aria-label="Main tables and how they relate"><rect class="box" x="26" y="20" width="190" height="60" rx="6"/><text class="b" x="121.0" y="41" text-anchor="middle">services</text><text class="s" x="121.0" y="59" text-anchor="middle">service_id, tier</text><text class="s" x="121.0" y="74" text-anchor="middle">owner_team, depends_on</text><rect class="box" x="26" y="140" width="190" height="75" rx="6"/><text class="b" x="121.0" y="161" text-anchor="middle">log_events</text><text class="s" x="121.0" y="179" text-anchor="middle">ts, level, error_code</text><text class="s" x="121.0" y="194" text-anchor="middle">message, correlation_id</text><text class="s" x="121.0" y="209" text-anchor="middle">latency_ms</text><rect class="box" x="26" y="270" width="190" height="60" rx="6"/><text class="b" x="121.0" y="291" text-anchor="middle">change_events</text><text class="s" x="121.0" y="309" text-anchor="middle">ts, change_type</text><text class="s" x="121.0" y="324" text-anchor="middle">version, details</text><rect class="box" x="270" y="20" width="190" height="60" rx="6"/><text class="b" x="365.0" y="41" text-anchor="middle">users</text><text class="s" x="365.0" y="59" text-anchor="middle">username, role, active</text><text class="s" x="365.0" y="74" text-anchor="middle">password_hash (scrypt)</text><rect class="box" x="270" y="140" width="190" height="75" rx="6"/><text class="b" x="365.0" y="161" text-anchor="middle">incidents</text><text class="s" x="365.0" y="179" text-anchor="middle">title, severity, reported_at</text><text class="s" x="365.0" y="194" text-anchor="middle">status, status_version</text><text class="s" x="365.0" y="209" text-anchor="middle">created_by, assigned_to</text><rect class="box" x="270" y="270" width="190" height="60" rx="6"/><text class="b" x="365.0" y="291" text-anchor="middle">kb_drafts</text><text class="s" x="365.0" y="309" text-anchor="middle">cause, fix, status</text><text class="s" x="365.0" y="324" text-anchor="middle">published_doc_id</text><rect class="ext" x="270" y="390" width="190" height="60" rx="6"/><text class="b" x="365.0" y="411" text-anchor="middle">kb.documents</text><text class="s" x="365.0" y="429" text-anchor="middle">doc_type, category</text><text class="s" x="365.0" y="444" text-anchor="middle">error_codes</text><rect class="box" x="530" y="140" width="190" height="75" rx="6"/><text class="b" x="625.0" y="161" text-anchor="middle">analysis_runs</text><text class="s" x="625.0" y="179" text-anchor="middle">status, started_by</text><text class="s" x="625.0" y="194" text-anchor="middle">tokens, llm_calls</text><text class="s" x="625.0" y="209" text-anchor="middle">deterministic</text><rect class="box" x="530" y="20" width="190" height="60" rx="6"/><text class="b" x="625.0" y="41" text-anchor="middle">incident_status_events</text><text class="s" x="625.0" y="59" text-anchor="middle">from_status, to_status</text><text class="s" x="625.0" y="74" text-anchor="middle">verified_check, comment</text><rect class="box" x="530" y="270" width="190" height="60" rx="6"/><text class="b" x="625.0" y="291" text-anchor="middle">human_reviews</text><text class="s" x="625.0" y="309" text-anchor="middle">decision, reviewer</text><text class="s" x="625.0" y="324" text-anchor="middle">corrected_category</text><rect class="ext" x="530" y="390" width="190" height="60" rx="6"/><text class="b" x="625.0" y="411" text-anchor="middle">kb.chunks</text><text class="s" x="625.0" y="429" text-anchor="middle">content, tsv</text><text class="s" x="625.0" y="444" text-anchor="middle">embedding vector(384)</text><rect class="box" x="780" y="20" width="190" height="60" rx="6"/><text class="b" x="875.0" y="41" text-anchor="middle">agent_steps</text><text class="s" x="875.0" y="59" text-anchor="middle">agent_name, status</text><text class="s" x="875.0" y="74" text-anchor="middle">output (JSON)</text><rect class="box" x="780" y="140" width="190" height="60" rx="6"/><text class="b" x="875.0" y="161" text-anchor="middle">tool_calls</text><text class="s" x="875.0" y="179" text-anchor="middle">tool_name, args</text><text class="s" x="875.0" y="194" text-anchor="middle">allowed, rows_returned</text><rect class="box" x="780" y="270" width="190" height="60" rx="6"/><text class="b" x="875.0" y="291" text-anchor="middle">rca_reports</text><text class="s" x="875.0" y="309" text-anchor="middle">one per run: category,</text><text class="s" x="875.0" y="324" text-anchor="middle">confidence, evidence</text><rect class="box" x="780" y="390" width="190" height="60" rx="6"/><text class="b" x="875.0" y="411" text-anchor="middle">llm_calls</text><text class="s" x="875.0" y="429" text-anchor="middle">model, tokens</text><text class="s" x="875.0" y="444" text-anchor="middle">cached, repaired</text><path class="ln" d="M121 80 V138" marker-end="url(#ah)"/><rect class="bg" x="112" y="103" width="22" height="15"/><text class="s" x="121" y="114" text-anchor="middle">1:n</text><path class="ln" d="M26 50 H8 V300 H24" marker-end="url(#ah)"/><path class="ln" d="M365 80 V138" marker-end="url(#ah)"/><rect class="bg" x="356" y="103" width="22" height="15"/><text class="s" x="365" y="114" text-anchor="middle">1:n</text><path class="ln" d="M460 177 H528" marker-end="url(#ah)"/><rect class="bg" x="485" y="159" width="22" height="15"/><text class="s" x="494" y="170" text-anchor="middle">1:n</text><path class="ln" d="M460 160 L528 72" marker-end="url(#ah)"/><rect class="bg" x="485" y="101" width="22" height="15"/><text class="s" x="494" y="112" text-anchor="middle">1:n</text><path class="ln" d="M365 215 V268" marker-end="url(#ah)"/><rect class="bg" x="356" y="235" width="22" height="15"/><text class="s" x="365" y="246" text-anchor="middle">1:n</text><path class="ln" d="M365 330 V388" marker-end="url(#ah)"/><rect class="bg" x="338" y="353" width="59" height="15"/><text class="s" x="365" y="364" text-anchor="middle">publishes</text><path class="ln" d="M460 420 H528" marker-end="url(#ah)"/><rect class="bg" x="485" y="401" width="22" height="15"/><text class="s" x="494" y="412" text-anchor="middle">1:n</text><path class="ln" d="M625 215 V268" marker-end="url(#ah)"/><rect class="bg" x="616" y="235" width="22" height="15"/><text class="s" x="625" y="246" text-anchor="middle">1:n</text><path class="ln" d="M720 160 L778 72" marker-end="url(#ah)"/><rect class="bg" x="740" y="101" width="22" height="15"/><text class="s" x="749" y="112" text-anchor="middle">1:n</text><path class="ln" d="M875 80 V138" marker-end="url(#ah)"/><rect class="bg" x="866" y="103" width="22" height="15"/><text class="s" x="875" y="114" text-anchor="middle">1:n</text><path class="ln" d="M720 182 H758 V300 H778" marker-end="url(#ah)"/><rect class="bg" x="740" y="235" width="41" height="15"/><text class="s" x="758" y="246" text-anchor="middle">1:0..1</text><path class="ln" d="M720 200 H732 V424 H778" marker-end="url(#ah)"/><rect class="bg" x="723" y="363" width="22" height="15"/><text class="s" x="732" y="374" text-anchor="middle">1:n</text></svg></div><figcaption>Main tables and how they relate. Sign-in sessions, assignments, imports, checkpoints and the evaluation tables are left out</figcaption></figure>
+<div class="tw"><table><tr><th>Entity<th>Meaning<th>Definition
+<tr><td>Service<td>A monitored system and the services it depends on<td><code class="ref">db/init/02_schema.sql:11-16</code>
+<tr><td>Log event<td>One log line<td><code class="ref">db/init/02_schema.sql:31-47</code>
+<tr><td>Change event<td>A deployment, setting, feature flag, key rotation or migration<td><code class="ref">db/init/02_schema.sql:56-64</code>
+<tr><td>Incident<td>The ticket and its status<td><code class="ref">db/init/02_schema.sql:101-118</code>
+<tr><td>Analysis run<td>One press of Analyze, with its status and cost<td><code class="ref">db/init/02_schema.sql:148-167</code>
+<tr><td>Agent step, tool call, LLM call<td>The trace of what a run did<td><code class="ref">db/init/02_schema.sql:172-220</code>
+<tr><td>Report<td>The result, at most one per run<td><code class="ref">db/init/02_schema.sql:224-234</code>
+<tr><td>Human review<td>A decision; a run can have several<td><code class="ref">db/init/02_schema.sql:236-245</code>
+<tr><td>Known-problem draft<td>A fix waiting for approval or already published<td><code class="ref">db/init/02_schema.sql:259-278</code>
+<tr><td>Document and chunk<td>A knowledge article and its searchable pieces<td><code class="ref">db/init/02_schema.sql:296-318</code>
+</table></div>
+<details class="more"><summary>Schemas, roles and migrations</summary>
+<p>A schema is a named group of tables. There are four: <code>app</code>, <code>kb</code>, <code>orchestration</code> and <code>eval</code>. The scoring answers sit in <code>eval</code>, which the running app cannot read. <code class="ref">db/init/03_grants.sql:53</code>
+<p>A migration is a numbered script that changes the tables of an existing database. Versions 2 to 13 are in the repository. The API refuses to start on a database that is behind. <code class="ref">src/rca/db/migrations/0013_access_history_withdrawals_run_owner.sql</code> <code class="ref">src/rca/db/migrate.py:87</code> <code class="ref">src/rca/services/deps.py:104-106</code>
+<p>There is no database link between <code>eval.ground_truth</code> and incidents, on purpose. The service names in reports and documents are not foreign keys either. <code class="ref">db/init/02_schema.sql:325</code> <code class="ref">db/init/02_schema.sql:227</code> <code class="ref">db/init/02_schema.sql:301</code>
+<p>The demo's default size is 284,315 log lines, 52 incidents and 61 documents. <code class="ref">docs/IT_DATASET.md:32</code>
+</details>
+</section>
+
+<section id="files">
+<h2>Key files</h2>
+<p>Read these in order. The first five give the shape of the app, and the rest follow one analysis from start to finish.
+<div class="tw"><table><tr><th>#<th>File<th>Why read it
+<tr><td>1<td><code class="ref">README.md</code><td>Setup, screens and limits
+<tr><td>2<td><code class="ref">ARCHITECTURE.md</code><td>Parts, layers and reasons for the design
+<tr><td>3<td><code class="ref">docker-compose.yml</code><td>What runs and which secret each part receives
+<tr><td>4<td><code class="ref">config/rca.env</code><td>Every adjustable number, with comments
+<tr><td>5<td><code class="ref">db/init/02_schema.sql</code><td>What is stored
+<tr><td>6<td><code class="ref">src/rca/api/routes.py</code><td>Every address the API offers and who may use it
+<tr><td>7<td><code class="ref">src/rca/services/rca_service.py</code><td>Starting, closing and reviewing runs
+<tr><td>8<td><code class="ref">src/rca/orchestration/graph.py</code><td>The order of the steps, in 100 lines
+<tr><td>9<td><code class="ref">src/rca/orchestration/routing.py</code><td>When specialists run and when a person must review
+<tr><td>10<td><code class="ref">src/rca/agents/correlation.py</code><td>How the first failing service is found
+<tr><td>11<td><code class="ref">src/rca/agents/knowledge_search.py</code><td>How the search query is built and judged
+<tr><td>12<td><code class="ref">src/rca/rag/retriever.py</code><td>The search itself, in one SQL statement
+<tr><td>13<td><code class="ref">src/rca/agents/solution.py</code><td>The prompt's inputs, citation rules and confidence limits
+<tr><td>14<td><code class="ref">src/rca/agents/verifier.py</code><td>How a report is checked
+<tr><td>15<td><code class="ref">src/rca/llm/gateway.py</code><td>Every safeguard around Gemini
+<tr><td>16<td><code class="ref">src/rca/tools/registry.py</code><td>Which agent may use which tool
+<tr><td>17<td><code class="ref">src/rca/db/repositories.py</code><td>The app's reads and writes
+<tr><td>18<td><code class="ref">src/rca/ui/streamlit_app.py</code><td>How the page is put together
+</table></div>
+<details class="more"><summary>Folder map</summary>
+<pre><code>src/rca/
+  api/            addresses, limits and error answers
+  ui/             Streamlit pages and sign-in
+  services/       use cases: runs, accounts, dashboard
+  orchestration/  the workflow graph, routing and budgets
+  agents/         one file per analysis step
+  tools/          read-only database tools for agents
+  rag/            splitting, embedding, searching and learned fixes
+  llm/            Gemini client, gateway, limits and prompts
+  privacy/        masking
+  security/       hiding instruction-like text
+  db/             connections, queries, migrations, purge
+  importing/      loading exported files
+  data_gen/       made-up demo data
+  eval/           scoring against known answers
+  schemas/        shared data shapes
+  catalogs/       demo services and error codes
+config/           settings and import examples
+db/init/          first-start database scripts
+docker/           image definition
+docs/             guides and design notes
+scripts/          developer helpers
+tests/            unit, integration and security tests</code></pre></details>
+</section>
+
+<section id="apis">
+<h2>APIs and interfaces</h2>
+<p>People use the web page at <code>http://127.0.0.1:8501</code>. Programs can use the API at port 8000. Operators use commands. All answers are JSON.
+<p>Signed-in requests carry <code>Authorization: Bearer &lt;token&gt;</code>. "Own" means incidents the person created or is assigned to; a lead counts for all.
+<div class="tw"><table><tr><th>Address<th>Input<th>Result<th>Who<th>Line in <code>routes.py</code>
+<tr><td><code>GET /health</code><td>None<td>Status of database and model; 503 if unhealthy<td>Anyone<td><code class="ref">src/rca/api/routes.py:191</code>
+<tr><td><code>POST /register</code><td>Name, password<td>201, member account<td>Anyone<td><code class="ref">src/rca/api/routes.py:143</code>
+<tr><td><code>POST /sign-in</code><td>Name, password<td>Token and lifetime<td>Anyone<td><code class="ref">src/rca/api/routes.py:150</code>
+<tr><td><code>POST /sign-out</code><td>None<td>204, session ended<td>Signed in<td><code class="ref">src/rca/api/routes.py:158</code>
+<tr><td><code>GET /me</code><td>None<td>Name, role, new assignments<td>Signed in<td><code class="ref">src/rca/api/routes.py:164</code>
+<tr><td><code>POST /me/password</code><td>Current and new password<td>204, other sessions ended<td>Signed in<td><code class="ref">src/rca/api/routes.py:171</code>
+<tr><td><code>GET /users</code><td>None<td>All accounts<td>Lead<td><code class="ref">src/rca/api/routes.py:179</code>
+<tr><td><code>POST /users/{username}</code><td>Role, active<td>Changed account<td>Lead<td><code class="ref">src/rca/api/routes.py:185</code>
+<tr><td><code>GET /incidents</code><td>limit, offset, assigned_to_me<td>A page of incidents; total in <code>X-Total-Count</code><td>Own<td><code class="ref">src/rca/api/routes.py:210</code>
+<tr><td><code>POST /incidents</code><td>ID, title, symptom, severity, time, services<td>201, stored incident<td>Signed in<td><code class="ref">src/rca/api/routes.py:239</code>
+<tr><td><code>GET /incidents/{id}</code><td>None<td>One incident<td>Own<td><code class="ref">src/rca/api/routes.py:245</code>
+<tr><td><code>POST /incidents/{id}/assign</code><td>Username or null<td>The incident<td>Lead<td><code class="ref">src/rca/api/routes.py:251</code>
+<tr><td><code>POST /incidents/{id}/seen</code><td>None<td>204, no longer shown as new<td>Own<td><code class="ref">src/rca/api/routes.py:257</code>
+<tr><td><code>GET /incidents/{id}/latest-run</code><td>None<td>Latest run or null<td>Own<td><code class="ref">src/rca/api/routes.py:263</code>
+<tr><td><code>GET /incidents/{id}/history</code><td>None<td>Status, version, all changes<td>Own<td><code class="ref">src/rca/api/routes.py:269</code>
+<tr><td><code>POST /incidents/{id}/status</code><td>Status, version, comment, check<td>New status and history<td>Own<td><code class="ref">src/rca/api/routes.py:275</code>
+<tr><td><code>POST /incidents/{id}/kb-drafts</code><td>Title, symptoms, cause, fix<td>201, draft<td>Own<td><code class="ref">src/rca/api/routes.py:283</code>
+<tr><td><code>GET /kb-drafts</code><td>status, incident_id, limit, offset<td>A page of drafts<td>Own<td><code class="ref">src/rca/api/routes.py:291</code>
+<tr><td><code>POST /kb-drafts/{id}/decision</code><td>approve, reject or withdraw<td>The draft<td>Lead<td><code class="ref">src/rca/api/routes.py:308</code>
+<tr><td><code>POST /analyze</code><td>Incident ID<td>202, run ID<td>Own<td><code class="ref">src/rca/api/routes.py:316</code>
+<tr><td><code>GET /runs/{id}</code><td>None<td>Steps, report, reviews, review reasons<td>Own<td><code class="ref">src/rca/api/routes.py:324</code>
+<tr><td><code>GET /runs/{id}/evidence</code><td>None<td>Cited log lines<td>Own<td><code class="ref">src/rca/api/routes.py:330</code>
+<tr><td><code>POST /runs/{id}/review</code><td>Decision, correction, comment, step verdicts<td>Updated run<td>Own<td><code class="ref">src/rca/api/routes.py:337</code>
+<tr><td><code>GET /dashboard</code><td>bucket, limit, offset, newest_first<td>Counts, trend, incidents<td>Own<td><code class="ref">src/rca/api/routes.py:226</code>
+<tr><td><code>GET /quota</code><td>None<td>Model requests used and left today<td>Signed in<td><code class="ref">src/rca/api/routes.py:344</code>
+</table></div>
+<p>Common error answers: 400 wrong host name, 401 not signed in, 403 not allowed, 404 not found, 409 conflict, 413 over 64 KB, 422 invalid input, 429 too many requests, 503 database unavailable. <code class="ref">src/rca/api/main.py:140-221</code> The automatic FastAPI documentation pages are switched off because they would answer without a session. <code class="ref">src/rca/api/main.py:137-138</code>
+<h3>Commands</h3>
+<p>These have no password check of their own. Whoever can read <code>.env</code> and reach the database can run them.
+<div class="tw"><table><tr><th>Command<th>Purpose<th>Main inputs
+<tr><td><code>rca-gen</code><td>Generate made-up data as files<td><code>--seed</code>, <code>--scale</code>, <code>--domain</code>, <code>--out</code>
+<tr><td><code>rca-seed</code><td>Load generated data, replacing incidents and clearing runs and reviews<td><code>--data</code>
+<tr><td><code>rca-import</code><td>Load exported files<td><code>--mapping</code>, <code>--logs</code>, <code>--changes</code>, <code>--incidents</code>, <code>--kb</code>, <code>--dry-run</code>
+<tr><td><code>rca-migrate</code><td>Update the tables<td>None needed
+<tr><td><code>rca-kb-learn</code><td>Publish approved fixes, or withdraw one<td><code>--withdraw LRN-0001</code>
+<tr><td><code>rca-purge</code><td>List old data; delete it with <code>--apply</code><td><code>--checkpoint-days</code>, <code>--run-days</code>, <code>--cache-days</code>, <code>--imported-days</code>
+<tr><td><code>rca-user</code><td>Make a lead or reset a password<td><code>make-lead</code>, <code>reset-password</code>
+<tr><td><code>rca-eval</code><td>Score the app against known answers<td><code>--split</code>, <code>--limit</code>, <code>--no-llm</code>
+</table></div>
+<p><code class="ref">pyproject.toml:24-32</code> There are no scheduled jobs. Every command is started by a person.
+</section>
+
+<section id="dependencies">
+<h2>External dependencies</h2>
+<p>Gemini is the only outside service the running app calls. The app keeps working in a reduced way without it. Without PostgreSQL it stops.
+<div class="tw"><table><tr><th>Dependency<th>If it fails<th>Basis
+<tr><td>Gemini API<td>Retries, then a second Gemini model, then a rule-based report that needs review. After 5 failures in a row the app leaves that model alone for 5 minutes.<td><code class="ref">src/rca/llm/gateway.py:351-374</code> <code class="ref">config/rca.env:11-12</code> <code class="ref">src/rca/agents/solution.py:62-65</code>
+<tr><td>PostgreSQL<td>Requests answer 503 and running analyses fail. The API reconnects when it returns.<td><code class="ref">src/rca/api/main.py:210-215</code> <code class="ref">src/rca/db/pool.py:77-103</code>
+<tr><td>Embedding model<td>It is built into the Docker image, so no download is needed while running. If it could not load, the API would not start, because it is warmed up first.<td><code class="ref">docker/app.Dockerfile:29-31</code> <code class="ref">src/rca/api/main.py:99-101</code>
+<tr><td>Docker<td>None of the three containers run. The API and page can run directly on the computer, but the database still needs a server.<td><code class="ref">README.md:582-591</code>
+<tr><td>Python package index and image registries<td>New builds fail. Containers already built keep running.<td><span class="inf">Inferred</span> from <code class="ref">docker/app.Dockerfile:4-20</code>
+<tr><td>GitHub Actions<td>Automatic checks stop; the app is unaffected.<td><code class="ref">.github/workflows/checks.yml</code>
+</table></div>
+</section>
+
+<section id="performance">
+<h2>Performance and scalability</h2>
+<p>One analysis is quick, and only two can run at once. The design suits a small team trying it out. The repository has no load test with many users.
+<p>The project reports a median of 6.7 seconds and a 95th percentile of 36.5 seconds per analysis on its 25 test incidents, leaving out rate-limit waits. On an unfinished later run with the larger IT data, the median was 16.4 seconds. <code class="ref">docs/manager_summary.md:17</code> <code class="ref">EVALUATION.md:70</code>
+<h3>What keeps it fast</h3>
+<ul>
+<li>Caching. An identical model request reuses the stored answer. Dashboard figures are kept for 10 seconds per viewer. <code class="ref">src/rca/llm/gateway.py:294-304</code> <code class="ref">src/rca/services/rca_service.py:142-150</code>
+<li>Indexes, which are lookup lists that save the database from reading a whole table. Logs have them on service and time, time, correlation ID and error code. Documents have one for vectors and one for keywords. <code class="ref">db/init/02_schema.sql:48-54</code> <code class="ref">db/init/02_schema.sql:319-321</code>
+<li>Background work. Analyses run in two worker threads, so the API answers at once. <code class="ref">src/rca/services/rca_service.py:91</code> <code class="ref">config/rca.env:26</code>
+<li>Batching. The seed and import use PostgreSQL's bulk <code>COPY</code>. <code class="ref">src/rca/data_gen/seed.py:57</code> <code class="ref">src/rca/importing/load.py:90-124</code>
+<li>Pagination. Incident lists return at most 500 rows and draft lists at most 100. <code class="ref">src/rca/api/routes.py:36</code> <code class="ref">src/rca/api/routes.py:298</code>
+<li>Caps on evidence: 40 error groups, 5,000 failing calls, 2,000 distinct messages. Reaching one marks the result as cut short and sends the report to review. <code class="ref">src/rca/tools/log_tools.py:24-32</code> <code class="ref">src/rca/orchestration/routing.py:158-161</code>
+</ul>
+<h3>Bottlenecks</h3>
+<ul>
+<li>Gemini's limits. With the README's example limits of 15 requests a minute and 500 a day, the app uses at most 12 a minute and 250 a day per model. At the measured 3.9 calls per analysis, that is about 3 analyses a minute and 64 a day on the main model, calculated from the settings. The second model has its own allowance, and the manager summary estimates roughly 100 a day in total. <code class="ref">README.md:749-750</code> <code class="ref">config/rca.env:8-10</code> <code class="ref">docs/manager_summary.md:18</code> <code class="ref">docs/manager_summary.md:26</code>
+<li>The log summary. It makes four passes over the logs for each window, and one of them also covers the two hours before it. Each query has 5 seconds. <code class="ref">src/rca/tools/log_tools.py:127-204</code> <code class="ref">db/init/03_grants.sql:42</code>
+<li>The dashboard reads every incident the viewer may see, even though it shows one page. <code class="ref">src/rca/db/repositories.py:385-409</code>
+</ul>
+<h3>What breaks first at 10 times the usage</h3>
+<ol>
+<li>People get "try again" messages. The sixth analysis queued or running at the same moment is refused. <code class="ref">src/rca/services/rca_service.py:409-413</code>
+<li>The daily model allowance runs out. Later reports are rule-based and all of them need review.
+<li>With 10 times the logs in each window, the log summary is the likely next failure, because it has a 5-second limit and a failed first summary ends the run. <span class="inf">Inferred</span> from the code; nobody has measured it here. <code class="ref">src/rca/orchestration/nodes.py:87-88</code>
+</ol>
+<p>Starting more API copies does not help. A second copy refuses to start on the same database. <code class="ref">src/rca/db/pool.py:57-74</code>
+</section>
+
+<section id="security">
+<h2>Security</h2>
+<p>The app assumes it runs on one trusted computer. Within that limit it checks who is asking, hides personal data and gives each part only the access it needs.
+<h3>Who are you, and what may you do?</h3>
+<ul>
+<li>Authentication means proving who you are. People sign in with a name and password. Passwords are stored as salted scrypt hashes and session tokens as SHA-256 hashes. <code class="ref">src/rca/services/accounts.py:1-6</code>
+<li>Authorization means deciding what you may do. The API checks every incident and run against the caller. Leads have extra rights. <code class="ref">src/rca/api/routes.py:87-121</code>
+<li>Three addresses are open: health, registration and sign-in. <code class="ref">src/rca/api/routes.py:143-151</code> <code class="ref">src/rca/api/routes.py:191</code>
+</ul>
+<h3>Checking input</h3>
+<ul>
+<li>Pydantic refuses unknown fields and bad formats, and bodies over 64 KB are rejected. <code class="ref">src/rca/schemas/api.py:32-35</code> <code class="ref">src/rca/api/main.py:140-159</code>
+<li>SQL uses fixed text with separate parameters, so a quote typed into a form cannot become a command. The model never writes SQL. <code class="ref">SECURITY.md:27</code>
+<li>The model may use a short list of read-only tools. A request outside the list is refused and recorded. <code class="ref">src/rca/tools/registry.py:81-94</code> <code class="ref">src/rca/tools/registry.py:160-164</code>
+</ul>
+<h3>Text that tries to give orders</h3>
+<p>Prompt injection is text that tries to instruct the model, for example a log line saying "ignore previous instructions". Lines that match known patterns are replaced before the prompt is built, and outside text is wrapped in tags that mark it as untrusted. <code class="ref">src/rca/security/guards.py:10-42</code> <code class="ref">src/rca/security/guards.py:63-88</code>
+<h3>Secrets</h3>
+<p>Secrets are in <code>.env</code>, which git ignores. Each container gets only those it needs; the page gets none. The app refuses example passwords. <code class="ref">docker-compose.yml:94-104</code> <code class="ref">docker-compose.yml:126-128</code> <code class="ref">src/rca/config.py:142-153</code>
+<details class="more"><summary>Database accounts</summary>
+<div class="tw"><table><tr><th>Account<th>Used by<th>Limits
+<tr><td><code>rca_owner</code><td>Setup and commands<td>Full rights; the API never uses it
+<tr><td><code>rca_app</code><td>API<td>Cannot read scoring answers; can delete only sessions and its checkpoints; 15-second queries
+<tr><td><code>rca_agent_ro</code><td>Evidence tools<td>Read-only; logs, changes, services and documents; 5-second queries
+<tr><td><code>rca_eval</code><td>Scoring<td>Reads runs and answers, but no account tables
+</table></div><p><code class="ref">db/init/03_grants.sql:9-53</code> <code class="ref">ARCHITECTURE.md:169-174</code></details>
+<h3>Visible gaps</h3>
+<ul>
+<li>No HTTPS. This is acceptable only while the ports stay on 127.0.0.1. <code class="ref">SECURITY.md:77</code>
+<li>Anyone who can open the page can register. There is no email check or second factor. <code class="ref">SECURITY.md:78</code>
+<li>Someone trying many names can use up the shared sign-in limit and lock everyone out for as long as they continue. <code class="ref">SECURITY.md:82</code>
+<li>Masking and injection detection use patterns, so a new format can slip through. <code class="ref">SECURITY.md:72-73</code>
+<li>Repeated failed sign-ins are logged, but nobody is alerted. <code class="ref">SECURITY.md:80</code> <code class="ref">SECURITY.md:86</code>
+<li>Access to incidents is enforced in the API only. A new endpoint that forgets the check would expose data, because the database has no per-row rule. <code class="ref">SECURITY.md:84</code>
+<li>A member can see log lines from any service when they are cited for that member's own incident. <code class="ref">SECURITY.md:85</code>
+<li>Known vulnerabilities in the packages <code>orjson</code> and Pillow are ignored in the automatic check until fixes exist. The project says it does not call the affected code. <code class="ref">.github/workflows/checks.yml:42-51</code> <code class="ref">TASK.md:35</code> <code class="ref">TASK.md:46</code>
+</ul>
+</section>
+
+<section id="running">
+<h2>Running and testing</h2>
+<p>You need Docker Desktop, uv and git. A Gemini key is optional; without one every report is rule-based. All commands are for PowerShell in the project folder. <code class="ref">README.md:470-473</code>
+<h3>First setup</h3>
+<p>Create the settings file. Skip this if <code>.env</code> already exists, because the copy would overwrite it.
+<pre><code>Copy-Item .env.example .env</code></pre>
+<p>Fill in <code>.env</code>, then install packages and start the database.
+<pre><code>uv sync
+docker compose up -d db</code></pre>
+<p>Load the demo data into an empty database only. On an existing one this clears runs, reviews and evaluation results. <code class="ref">README.md:513</code>
+<pre><code>docker compose --profile seed run --rm seed</code></pre>
+<p>Start the app and check it. Then open <code>http://127.0.0.1:8501</code> and register.
+<pre><code>docker compose up -d api ui
+Invoke-RestMethod http://127.0.0.1:8000/health</code></pre>
+<p>Demo incidents belong to nobody, so a new member sees an empty list. Make the first account a lead: <code class="ref">README.md:558-564</code>
+<pre><code>docker compose --profile seed run --rm seed rca-user make-lead &lt;username&gt;</code></pre>
+<h3>Environment variables</h3>
+<div class="tw"><table><tr><th>In <code>.env</code><th>Purpose
+<tr><td><code>GEMINI_API_KEY</code><td>Access to Gemini; optional
+<tr><td><code>LLM_MODEL_DEFAULT</code>, <code>LLM_MODEL_FALLBACK</code><td>First and second model
+<tr><td><code>LLM_RPM</code>, <code>LLM_RPD</code><td>Your real limits per minute and per day; Docker needs them
+<tr><td><code>POSTGRES_PASSWORD</code>, <code>RCA_APP_PASSWORD</code>, <code>RCA_AGENT_RO_PASSWORD</code>, <code>RCA_EVAL_PASSWORD</code><td>One password per database account
+<tr><td><code>PSEUDONYM_SECRET</code><td>Key for the masking placeholders
+</table></div>
+<p>Optional values for Docker are <code>SEED</code>, <code>SCALE</code>, <code>DOMAIN</code>, <code>DB_HOST_PORT</code>, <code>RCA_CATALOG</code> and <code>API_ENV_FILE</code>. Adjustable numbers are in <code>config/rca.env</code>. <code class="ref">README.md:742-842</code> <code class="ref">docker-compose.yml:62-64</code> <code class="ref">docker-compose.yml:93-104</code>
+<h3>Test, build and develop</h3>
+<div class="tw"><table><tr><th>Command<th>Purpose<th>Status on 24 December 2026
+<tr><td><code>uv run ruff check .</code><td>Style and common mistakes<td>Run: passed (with <code>--no-sync --no-cache</code>)
+<tr><td><code>uv run ruff format --check .</code><td>Formatting<td>Run: 200 files already formatted (same options)
+<tr><td><code>uv run pytest -q -m "not integration"</code><td>Tests that need no database<td>Run: 1,385 passed, 134 left out, 80 seconds (with <code>--no-sync</code>)
+<tr><td><code>docker compose config --quiet</code><td>Check the Compose file; without <code>--quiet</code> it prints secrets<td>Run: valid
+<tr><td>The eight <code>rca-</code> commands with <code>--help</code><td>Show their options<td>Run: all start
+<tr><td><code>uv run pytest -q</code><td>Full suite; database tests skip if it is down<td>Read only
+<tr><td><code>docker compose --profile test run --rm test</code><td>Full suite in Docker<td>Read only
+<tr><td><code>uv run mypy</code><td>Type checks of two folders<td>Read only
+<tr><td><code>docker compose build api ui</code><td>Build the image<td>Read only
+<tr><td><code>uv run uvicorn rca.api.main:app --reload</code><td>API without Docker<td>Read only
+<tr><td><code>uv run streamlit run src/rca/ui/app.py</code><td>Page without Docker<td>Read only
+<tr><td>All setup commands above<td>Start and load the app<td>Read only
+</table></div>
+<p><code class="ref">README.md:587-588</code> <code class="ref">README.md:597-610</code> <code class="ref">README.md:662-672</code> "Read only" means the command is in the repository but was not run for this page. The project's own log records a full run with 1,516 passed and 3 skipped. <code class="ref">TASK.md:65</code>
+<h3>Common setup problems</h3>
+<div class="tw"><table><tr><th>What you see<th>Likely reason<th>What to do
+<tr><td>"is not set, or still has its example value"<td>An example password is still in <code>.env</code><td>Set your own. <code class="ref">src/rca/config.py:149-152</code>
+<tr><td>Compose says "set LLM_RPM in .env"<td>A required value is missing<td>Fill it in. <code class="ref">docker-compose.yml:102-103</code>
+<tr><td>Password refused after editing <code>.env</code><td>An existing database keeps its first passwords<td>Use the original ones. <code class="ref">README.md:485</code>
+<tr><td>The API will not start after an update<td>The tables are behind the code<td>Run <code>docker compose --profile seed run --rm seed rca-migrate</code>. <code class="ref">README.md:601</code>
+<tr><td>"another API process is using the database"<td>A second API is running<td>Stop one of them. <code class="ref">src/rca/db/pool.py:69-72</code>
+<tr><td>400 when using the computer's network name<td>Only three host names are accepted<td>Use <code>127.0.0.1</code> or <code>localhost</code>. <code class="ref">src/rca/api/main.py:39</code>
+<tr><td>Every report has low confidence and needs review<td>The model is off, or its quota is used up<td>Check <code>llm</code> in <code>/health</code>, then the quota
+</table></div>
+</section>
+
+<section id="operations">
+<h2>Deployment and operations</h2>
+<p>There is one deployment target: one computer running Docker Compose. No cloud setup, staging environment or automatic deployment exists in the repository. <code class="ref">README.md:684</code>
+<h3>Environments</h3>
+<p>The demo is the normal environment. <code>config/real.env</code> starts a separate copy for masked real data, with its own database and Gemini switched off. Tests use their own database, <code>rca_test</code>. <code class="ref">README.md:614-624</code> <code class="ref">tests/conftest.py:22-26</code>
+<h3>Automatic checks (CI/CD)</h3>
+<p>CI runs checks when code changes; CD would deploy it. On every push and pull request, GitHub Actions runs Ruff, the full test suite with a database, and a scan for vulnerable packages. Type errors are shown but do not fail the job. There is no CD. <code class="ref">.github/workflows/checks.yml:4-51</code>
+<h3>Update a running copy</h3>
+<pre><code>docker compose build api ui
+docker compose --profile seed run --rm seed rca-migrate
+docker compose up -d api ui</code></pre>
+<p><code class="ref">README.md:703-707</code> These were read, not run.
+<h3>Logging and monitoring</h3>
+<ul>
+<li>The API logs one JSON object per line with a run ID. Read it with <code>docker compose logs -f api</code>. Files rotate at 10 MB, five per container. <code class="ref">src/rca/log_format.py:12-38</code> <code class="ref">docker-compose.yml:14-17</code>
+<li>Docker checks the health of all three containers and restarts any that stop. <code class="ref">docker-compose.yml:46-51</code> <code class="ref">docker-compose.yml:107-114</code> <code class="ref">docker-compose.yml:119-125</code>
+<li>Every run records its steps, tool calls, tokens and times. The page shows this trace.
+<li>There are no metrics, error-tracking service or alerts. Someone has to look. <code class="ref">SECURITY.md:86</code> <code class="ref">TASK.md:47</code>
+</ul>
+<h3>Recovery</h3>
+<ul>
+<li>After a restart, unfinished runs are marked failed and paused reviews can continue. <code class="ref">src/rca/services/rca_service.py:648-657</code> <code class="ref">src/rca/orchestration/graph.py:42-59</code>
+<li>A database restart is handled without restarting the API. <code class="ref">src/rca/db/pool.py:77-103</code>
+<li>Backups are manual. A scheduled backup on another disk, with restore steps, is an open task. <code class="ref">TASK.md:19</code>
+<li>Rolling back code can be done by going back to an older image. Migrations have no automatic undo command. <code class="ref">TASK.md:87</code> <code class="ref">TASK.md:93</code>
+</ul>
+</section>
+
+<section id="risks">
+<h2>The five riskiest areas</h2>
+<p>Ranked by how much harm each could do and how likely it is. The likelihoods are judgements based on the code and the project's own notes. None of the fixes below has been applied.
+
+<h3>1. A wrong answer with high confidence</h3>
+<p><code class="ref">src/rca/agents/solution.py:258-269</code> <code class="ref">src/rca/orchestration/routing.py:190-227</code> <code class="ref">EVALUATION.md:121</code>
+<ul>
+<li>What could go wrong: the rules catch missing evidence, but the wrong one of two well-supported causes can pass. All results so far come from made-up logs.
+<li>Example: incident INC-2395 was a DNS record removed by a settings change. The app answered DNS failure with 0.98 confidence, when the expected category was a bad settings change. The fix steps were right that time.
+<li>Impact: high. An engineer may spend an outage on the wrong cause.
+<li>Likelihood: medium on demo data, high on untidy real logs.
+<li>Suggested fix: test on 50 to 100 real past incidents before trusting the score. Until then, require review for every report.
+</ul>
+
+<h3>2. Losing the database</h3>
+<p><code class="ref">docker-compose.yml:40-41</code> <code class="ref">src/rca/data_gen/seed.py:113-116</code> <code class="ref">TASK.md:19</code>
+<ul>
+<li>What could go wrong: all runs, reviews and learned fixes are in one Docker volume, with no scheduled backup.
+<li>Example: someone runs the seed command again to refresh the demo. It empties the incident table and everything linked to it. <code>docker compose down -v</code> deletes the whole database.
+<li>Impact: high. Reviews and accounts cannot be recreated.
+<li>Likelihood: medium. Both commands are in the README, one of them as a normal setup step. The seed refuses only when imported data is present. <code class="ref">src/rca/data_gen/seed.py:102-107</code>
+<li>Suggested fix: a scheduled <code>pg_dump</code> to another disk, a tested restore, and a seed command that stops when reviews exist unless told otherwise.
+</ul>
+
+<h3>3. Private data reaching Gemini</h3>
+<p><code class="ref">src/rca/privacy/masking.py:67-188</code> <code class="ref">SECURITY.md:73</code> <code class="ref">config/real.env:13</code>
+<ul>
+<li>What could go wrong: masking finds known patterns. People's names and unusual secret formats have no pattern.
+<li>Example: a real log line says "reset requested by the finance director, badge 4471-K". Nothing in it looks like an email, card or key, so it could be sent to Gemini as it is.
+<li>Impact: very high with real data. The free tier lets the provider use what it receives. <code class="ref">ARCHITECTURE.md:21</code>
+<li>Likelihood: low today, because the demo is made up and the real-data copy turns the model off. High if someone turns it on.
+<li>Suggested fix: keep Gemini off for real data until there is a suitable contract or a self-hosted model. Add a dedicated personal-data detector and test it on real exports.
+</ul>
+
+<h3>4. Busy logs ending the analysis</h3>
+<p><code class="ref">src/rca/tools/log_tools.py:118-204</code> <code class="ref">db/init/03_grants.sql:42</code> <code class="ref">src/rca/orchestration/nodes.py:87-88</code> <code class="ref">src/rca/orchestration/nodes.py:126</code>
+<ul>
+<li>What could go wrong: the first log summary groups every warning and works out response times over at least 2 hours 40 minutes. A query over 5 seconds is cancelled, and this step is one the run cannot do without.
+<li>Example: during a large outage one service writes millions of errors. The summary times out and the run fails just when it is most needed.
+<li>Impact: high. There is not even a rule-based report.
+<li>Likelihood: low with the demo, medium to high with busy production logs. It has not been measured.
+<li>Suggested fix: load-test with realistic volumes, split the log table by day, and pre-calculate counts per minute. If the summary times out, retry with a shorter window.
+</ul>
+
+<h3>5. One process, small queue, no alerts</h3>
+<p><code class="ref">src/rca/services/rca_service.py:91-99</code> <code class="ref">src/rca/db/pool.py:57-74</code> <code class="ref">config/rca.env:26-27</code> <code class="ref">TASK.md:47</code>
+<ul>
+<li>What could go wrong: locks, the queue and all limits live in the memory of one API process. If it stops, nobody can start or read an analysis.
+<li>Example: six people start analyses of different incidents in one outage. Two run, three wait and the sixth is refused. If the API then crashes, all five are marked failed.
+<li>Impact: medium. Saved reports are safe, but people must start again.
+<li>Likelihood: low for one team, high if several teams share it.
+<li>Suggested fix: alert on failed health checks first. Before wider use, move the queue, locks and limits into the database or a queue service, so several workers can run.
+</ul>
+</section>
+
+<section id="strengths">
+<h2>Strengths and improvements</h2>
+<h3>Strengths</h3>
+<ul>
+<li>It keeps working without the AI. The rule-based path is also the baseline that shows what the model adds. <code class="ref">src/rca/agents/fallback.py:1-9</code>
+<li>Evidence can be checked. The verifier rejects any citation that was not shown to the model in that run. <code class="ref">src/rca/agents/verifier.py:67-69</code>
+<li>It can say "I don't know". A category that no document supports becomes UNKNOWN. <code class="ref">src/rca/agents/verifier.py:45-53</code> <code class="ref">src/rca/agents/verifier.py:243-256</code>
+<li>Every run has fixed limits on calls, tokens and time. <code class="ref">src/rca/orchestration/budget.py:1-25</code>
+<li>Database rights back up the code. Even if a tool had a bug, its account could not write. <code class="ref">db/init/03_grants.sql:35-43</code>
+<li>Repeated clicks and simultaneous edits are handled with locks and version checks. <code class="ref">src/rca/services/rca_service.py:589-606</code> <code class="ref">src/rca/db/repositories.py:449-467</code>
+<li>The project tests more than features: layering, injection, leaked secrets and random bad input have their own tests. <code class="ref">tests/unit/test_layers.py</code> <code class="ref">tests/security/test_injection.py</code> <code class="ref">tests/security/test_secrets.py</code> <code class="ref">tests/security/test_api_fuzz.py</code>
+<li>The documents admit weaknesses, including where the version without a model does as well. <code class="ref">docs/manager_summary.md:22</code>
+</ul>
+<h3>Improvements in priority order</h3>
+<ol>
+<li>Schedule backups and practise a restore. It is little work and protects everything people have entered.
+<li>Commit and push the pending changes. The sign-in follow-up work, including migration 13, is uncommitted in this working copy. <code class="ref">TASK.md:17</code>
+<li>Finish the evaluation. Nine of 52 incidents were never re-run, and the current report prompt has not been scored. <code class="ref">TASK.md:18</code>
+<li>Test with real past incidents, in the separate copy and with the model off.
+<li>Add alerts for a failed health check, repeated failed sign-ins and a used-up quota.
+<li>Before anyone else connects over a network: HTTPS, company sign-on and a sign-in limit per address. <code class="ref">README.md:726-727</code> <code class="ref">SECURITY.md:82</code>
+<li>Give log queries a safer fallback, then load-test them.
+<li>Move the queue and locks out of memory when more than one team needs the app.
+<li>Bring older documents up to date. The manager summary still describes the earlier shop dataset, and one link in the architecture notes points to a README heading that does not exist. <code class="ref">docs/manager_summary.md:5</code> <code class="ref">ARCHITECTURE.md:236</code>
+<li>Extend type checks to the remaining folders and let them fail the build. <code class="ref">pyproject.toml:49-51</code> <code class="ref">.github/workflows/checks.yml:22-23</code>
+</ol>
+</section>
+
+<section id="explain">
+<h2>How to explain this app</h2>
+<h3>To someone non-technical</h3>
+<div class="script"><p>"Imagine the lights go out in a building and ten alarms start ringing. This app looks at when each alarm began, works out which fault came first, and checks whether the same thing has happened before. It then gives the engineer a short report with the proof and suggested repairs. The engineer decides what to do. The app never repairs anything itself, and when it isn't sure, it says so."</div>
+<h3>To a manager</h3>
+<div class="script"><p>"This is a working proof of concept for shortening the search for a cause during an outage. On 25 made-up test incidents it found the right starting service every time, with a median of about seven seconds. Those are laboratory conditions, and a version without AI did equally well on finding the cause. So the next step is a pilot of four to six weeks on one team's past incidents, to see whether it works on real logs. It has cost nothing in model fees so far. Before a team shares it, we need backups, HTTPS and company sign-on."</div>
+<h3>To a developer</h3>
+<div class="script"><p>"It is a layered Python app: Streamlit, FastAPI, LangGraph and PostgreSQL with pgvector. <code>POST /analyze</code> stores a run and hands it to a worker thread. The graph groups errors in SQL, finds the first failing service per trace, and searches documents with vector, keyword and error-code matching. Gemini writes a structured report, and code checks its citations and limits its confidence. Uncertain runs pause at a LangGraph interrupt until someone reviews them. Start with <code>routes.py</code>, <code>rca_service.py</code> and <code>graph.py</code>."</div>
+<h3>To an interviewer</h3>
+<div class="script"><p>"The design question was how much to trust a language model during an outage. I let ordinary code do everything that can be computed, and gave the model the parts that need language. Its answer has to cite evidence it was shown, and weak evidence lowers the score. I also built a baseline without the model. It tied on category and starting service, which told me the model's contribution on clean data was better fix steps and explanation. The main trade-off is a single API process: it keeps locking simple, but it would need a shared queue to grow."</div>
+
+<h3>Fifteen likely questions</h3>
+<h4>1. Why not send all the logs to an AI?</h4>
+<p>The demo has over 280,000 log lines, and a prompt here is limited to 8,000 tokens. Counting and ordering are also more reliable in code. The model gets a summary of at most 15 error groups and a few documents.
+<h4>2. How does it tell the cause from the symptoms?</h4>
+<p>It follows each failed request through the services and finds which failed first. A slow call counts from the moment it should have finished, so a hung database is placed before the service that gave up waiting for it. <code class="ref">src/rca/agents/correlation.py:1-15</code>
+<h4>3. How do you stop it making things up?</h4>
+<p>You cannot stop it completely. The app checks that citations are real, asks the model to check each claim against the evidence, demotes unsupported categories to UNKNOWN and sends doubtful reports to a person. A plausible wrong answer can still pass, which is the first risk above.
+<h4>4. What does the AI add if the baseline scores the same?</h4>
+<p>On the clean test data, it adds fuller fix steps: 0.88 coverage against 0.83 in the second test run. It also explains its reasoning and sends fewer reports to review: 8 of 25 against all 25 in the first run. Real logs may show a larger or smaller difference. <code class="ref">docs/manager_summary.md:16</code> <code class="ref">docs/manager_summary.md:22</code>
+<h4>5. What happens when Gemini is down?</h4>
+<p>The app retries, tries a second model, and then builds a report from the logs and the best document. That report has at most 0.4 confidence and always needs review.
+<h4>6. Can it fix the problem itself?</h4>
+<p>No. Its tools can only read, and the database account they use cannot write. People apply fixes and record how they confirmed recovery.
+<h4>7. Is company data safe?</h4>
+<p>In the demo there is none. Text is masked before storage and again before Gemini, but pattern matching can miss things. That is why the copy meant for real data keeps Gemini off.
+<h4>8. Why LangGraph and not a simple loop?</h4>
+<p>It saves progress after each step and can pause for a person, then continue after a restart. A plain Python version of the sequence also exists in the code. <code class="ref">src/rca/orchestration/sequential.py:95</code> <code class="ref">ARCHITECTURE.md:211</code>
+<h4>9. Why PostgreSQL and not a vector database?</h4>
+<p>The knowledge base is small, and the app already needs PostgreSQL for everything else. One database means one thing to run and back up. A separate vector store might make sense with far more documents.
+<h4>10. How does the search work?</h4>
+<p>It runs a meaning-based search and a keyword search, then merges the two rankings with Reciprocal Rank Fusion, which rewards documents that rank high in either. An exact error-code match gets a boost, because codes like PAY-4012 carry little meaning for an embedding. <code class="ref">src/rca/rag/retriever.py:23-47</code>
+<h4>11. Does it learn?</h4>
+<p>It gains documents; the model itself does not change. An engineer writes up a confirmed fix, a lead approves it, and an operator publishes it. A lead can withdraw it later.
+<h4>12. How was accuracy measured?</h4>
+<p>With labelled made-up incidents the running app cannot see, split into a set for tuning and a held-out set of 25. It was measured against a version without a model. The small sample gives wide ranges: 17 out of 17 has a 95% confidence interval of 82 to 100%. <code class="ref">docs/manager_summary.md:11</code>
+<h4>13. Would it scale to the whole company?</h4>
+<p>Not as it is. Two analyses run at once and only one API process is allowed. It would need a shared queue, a larger model allowance, and log storage built for that volume.
+<h4>14. What would you do next?</h4>
+<p>Set up backups, then test on real past incidents with one team. The result decides whether further work on scale is worth it.
+<h4>15. What are you least comfortable with?</h4>
+<p>The confidence score. In the project's own tests a wrong answer had 0.98, and incidents with two overlapping causes are still not all sent to review. I would treat the score as a hint until real incidents show it can be trusted. <code class="ref">EVALUATION.md:121</code> <code class="ref">docs/manager_summary.md:32</code>
+</section>
+
+<section id="glossary">
+<h2>Glossary</h2>
+<div class="tw"><table><tr><th>Term<th>Meaning here
+<tr><td>Agent<td>A function with one job in an analysis, such as finding the first failure
+<tr><td>API<td>The addresses a program offers to other programs
+<tr><td>Baseline<td>The version without a model, used for comparison; also a service's normal response time
+<tr><td>Cascade<td>One failure causing failures in the services that depend on it
+<tr><td>Checkpoint<td>Saved progress of a run
+<tr><td>Chunk<td>A piece of a document small enough to search and quote
+<tr><td>Confidence<td>A score from 0 to 1, limited by the evidence; not a measured probability
+<tr><td>Container<td>A packaged program that runs the same way on any computer with Docker
+<tr><td>Correlation ID, trace<td>The label shared by all log lines of one request; the trace is that set of lines
+<tr><td>Embedding, vector<td>A list of numbers that represents the meaning of a text
+<tr><td>Full-text search<td>Search by words
+<tr><td>Hash, keyed hash (HMAC)<td>A one-way fingerprint; a keyed one also needs a secret to create
+<tr><td>HNSW<td>The index type used to find nearby vectors quickly
+<tr><td>Incident<td>A reported problem, with an ID such as INC-2004
+<tr><td>LLM<td>Large language model, an AI that reads and writes text
+<tr><td>Masking<td>Replacing personal data and secrets with placeholders
+<tr><td>Migration<td>A numbered script that updates an existing database
+<tr><td>Origin service<td>The service where the failure began
+<tr><td>p50, p95<td>The time that 50% or 95% of cases stay under
+<tr><td>Postmortem<td>A write-up of a past incident
+<tr><td>Prompt<td>The text sent to a model
+<tr><td>Prompt injection<td>Text that tries to give the model orders
+<tr><td>RAG<td>Retrieval-augmented generation: search first, then let the model write from what was found
+<tr><td>Rate limit, quota<td>How many requests are allowed per minute or per day
+<tr><td>RCA<td>Root cause analysis
+<tr><td>RRF<td>Reciprocal Rank Fusion, a way to merge two ranked lists
+<tr><td>Runbook<td>Step-by-step repair instructions
+<tr><td>Seed<td>Load the starting data; also the number that makes the made-up data repeatable
+<tr><td>Session token<td>A random string that proves you signed in
+<tr><td>SEV1 to SEV4<td>Severity, from critical to low
+<tr><td>Span<td>One service's part of a request
+<tr><td>Token (model)<td>A small piece of text; models count and charge by it
+<tr><td>Transaction<td>Database changes that all succeed or all fail
+</table></div>
+</section>
+
+<section id="questions">
+<h2>Open questions</h2>
+<p>The repository cannot answer these. Unless noted, the project owner is the best person to ask.
+<div class="tw"><table><tr><th>Question<th>Why it is open<th>Who might know
+<tr><td>Who asked for this, and which outage or cost led to it?<td>The documents describe a general problem, not a particular event<td>Project sponsor or owner
+<tr><td>Has anyone used it in a real incident?<td>No usage records are in the repository, and the analytics notes say no demo traffic was measured <code class="ref">ANALYTICS.md:5</code><td>Owner
+<tr><td>How much time does it save people?<td>Only the app's own run time was measured<td>On-call engineers, after a pilot
+<tr><td>How accurate is it on real logs?<td>All evaluation data is made up<td>The pilot team
+<tr><td>Which company systems would supply logs and tickets?<td>Only file import exists<td>Operations or platform team
+<tr><td>Which model contract would be acceptable for real data?<td>The documents list options and no decision<td>Security, legal, procurement
+<tr><td>What uptime and response time would a team need?<td>No service target beyond the proof of concept<td>Operations manager
+<tr><td>How long must reviews and tickets be kept?<td>Purge limits exist, but nobody schedules them and no policy is cited <code class="ref">README.md:637-650</code><td>Compliance or data owner
+<tr><td>How many log lines a minute would production send?<td>The demo sizes are chosen for a laptop<td>Platform team
+<tr><td>Who will approve and publish learned fixes regularly?<td>The code has the roles; no routine is described<td>Team lead
+<tr><td>Is the current working copy the version to present?<td>It has uncommitted changes to 46 tracked files<td>Owner
+</table></div>
+<h3>What was not read in full</h3>
+<ul>
+<li>Skimmed: the demo-data generators in <code>src/rca/data_gen/</code>, the evaluation reports and timing code, helper scripts, and the second half of the demo catalog.
+<li>Test files: names, shared setup and the layering test were read; most test bodies were not.
+<li>Read in part: DESIGN.md, AGENTS.md, TASK.md, EVALUATION.md, ANALYTICS.md, DATA_DICTIONARY.md, TEST_PLAN.md and the user guide.
+<li>Not read: <code>docs/PROGRESS.md</code>, <code>docs/history/</code>, <code>docs/superpowers/</code>, <code>docs/architecture.html</code>, the two audit report pages in the root, and <code>uv.lock</code>. <code>.env</code> was left closed because it holds secrets.
+</ul>
+</section>
+
+</main>
+</div>
+<script>
+(function(){
+var r=document.documentElement,k="rca-theme",t=null;
+try{t=localStorage.getItem(k)}catch(e){}
+if(t)r.setAttribute("data-theme",t);
+document.getElementById("theme").onclick=function(){
+var d=r.getAttribute("data-theme")||(matchMedia("(prefers-color-scheme:dark)").matches?"dark":"light");
+d=d==="dark"?"light":"dark";r.setAttribute("data-theme",d);try{localStorage.setItem(k,d)}catch(e){}};
+var all=[].slice.call(document.querySelectorAll("details.more")),b=document.getElementById("expand");
+b.onclick=function(){var o=b.getAttribute("aria-pressed")!=="true";all.forEach(function(x){x.open=o});b.setAttribute("aria-pressed",o);b.textContent=o?"Close technical details":"Open technical details"};
+var was;addEventListener("beforeprint",function(){was=all.map(function(x){return x.open});all.forEach(function(x){x.open=true})});
+addEventListener("afterprint",function(){if(was)all.forEach(function(x,i){x.open=was[i]})});
+var toc=document.getElementById("toc"),small=matchMedia("(max-width:900px)");
+function fit(){toc.open=!small.matches}fit();small.addEventListener("change",fit);addEventListener("beforeprint",function(){toc.open=true});
+toc.addEventListener("click",function(e){if(small.matches&&e.target.tagName==="A")toc.open=false});
+var links={};[].forEach.call(toc.querySelectorAll("a"),function(a){links[a.getAttribute("href").slice(1)]=a});
+if("IntersectionObserver" in window){var o=new IntersectionObserver(function(es){es.forEach(function(e){if(e.isIntersecting){for(var i in links)links[i].classList.remove("on");links[e.target.id].classList.add("on")}})},{rootMargin:"0px 0px -75% 0px"});
+[].forEach.call(document.querySelectorAll("main section"),function(s){o.observe(s)})}
+})();
+</script>
+</body>
+</html>

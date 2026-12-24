@@ -7,6 +7,7 @@ graph (integration/test_graph_e2e.py), the restart sweep (integration/test_error
 """
 
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -182,6 +183,7 @@ class StepDeps:
         allowance: int,
         deadline: float | None,
         tokens_left: int | None = None,
+        paste_ids: Sequence[int] = (),
     ) -> AgentContext:
         """An AgentContext over fake tools, like Deps.context."""
         return AgentContext(
@@ -221,12 +223,12 @@ def test_a_failing_core_node_fails_the_run_with_a_readable_reason() -> None:
 
 def test_an_unexpected_step_error_is_logged_with_its_traceback(caplog) -> None:
     def leaks(ctx: AgentContext) -> dict[str, Any]:
-        raise RuntimeError('Failing row contains (INC-9999, "jane.doe@corp.com")')
+        raise RuntimeError('Failing row contains (INC-9999, "reviewer.one@example.com")')
 
     with caplog.at_level("ERROR", logger="rca.orchestration.nodes"):
         with pytest.raises(nodes.NodeFailed) as failed:
             nodes._step(make_state(), StepDeps(), "error_correlation", leaks)
-    assert "jane.doe" not in str(failed.value)  # the user sees only the type
+    assert "reviewer.one" not in str(failed.value)  # the user sees only the type
     record = caplog.records[-1]
     assert record.exc_info and record.exc_info[0] is RuntimeError  # engineers get the trace
     assert record.run_id == make_state().run_id
@@ -395,7 +397,11 @@ class _DatabaseDown:
         """Fail, as a stopped database does."""
         raise self.error
 
-    def list_incidents(self) -> list[dict]:
+    def count_incidents(self) -> int:
+        """Fail, as a stopped database does."""
+        raise self.error
+
+    def session_user(self, token_hash: str) -> dict:
         """Fail, as a stopped database does."""
         raise self.error
 
@@ -409,7 +415,7 @@ def test_database_down_gives_503_not_a_stack_trace(error: Exception) -> None:
     app = create_app(lambda: (_DatabaseDown(error), lambda: None))
     with TestClient(app, base_url="http://localhost", raise_server_exceptions=False) as client:
         health = client.get("/health")
-        incidents = client.get("/incidents")
+        incidents = client.get("/incidents", headers={"Authorization": "Bearer t"})
     assert health.status_code == 503 and health.json()["db"] is False
     assert incidents.status_code == 503
     assert incidents.json() == {"error": "database unavailable, try again shortly"}

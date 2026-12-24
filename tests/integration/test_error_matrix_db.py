@@ -7,6 +7,7 @@ from rca.db.pool import connect
 from rca.db.repositories import LLMCallRecord
 from rca.orchestration.sequential import run_sequential
 from rca.services.deps import build_deps
+from rca.services.rca_service import RCAService
 
 pytestmark = pytest.mark.integration
 
@@ -20,22 +21,28 @@ def deps(settings, require_db):
         yield deps
 
 
-def test_a_run_left_running_by_a_restart_is_marked_failed(deps, settings) -> None:
+def test_runs_left_running_by_a_crash_are_failed_at_the_next_start(deps, settings) -> None:
     incident_id = deps.repo.list_incidents()[0]["incident_id"]
-    stale = deps.repo.start_run(incident_id, "test")
-    fresh = deps.repo.start_run(incident_id, "test")
-    with connect(settings, "owner", autocommit=True) as conn:  # as if started 10 minutes ago
+    # Not "test" runs: another test session on this database may be in the middle of one.
+    old, fresh = (deps.repo.start_run(incident_id, "demo") for _ in range(2))
+    old_eval, live_eval = (deps.repo.start_run(incident_id, "eval") for _ in range(2))
+    with connect(settings, "owner", autocommit=True) as conn:
         conn.execute(
             "UPDATE app.analysis_runs SET started_at = now() - interval '10 minutes' "
-            "WHERE run_id = %s",
-            (stale,),
+            "WHERE run_id = ANY(%s::uuid[])",
+            ([old, old_eval],),
         )
-
-    assert deps.repo.sweep_orphans(settings.run_deadline_s) >= 1
-    swept = deps.repo.get_run(stale)
-    assert swept["status"] == "failed" and swept["error"] == "interrupted by restart"
-    assert deps.repo.get_run(fresh)["status"] == "running"  # still inside its deadline
-    deps.repo.finish_run(fresh, "failed", settings.llm_model_fallback, False, "test cleanup")
+    service = RCAService(deps, None)  # the API's own run mode
+    try:
+        assert service.recover_runs() >= 3
+        for run_id in (old, fresh, old_eval):
+            swept = deps.repo.get_run(run_id)
+            assert swept["status"] == "failed" and swept["error"] == "interrupted by restart"
+        # An evaluation is another process and may still be working on this one.
+        assert deps.repo.get_run(live_eval)["status"] == "running"
+    finally:
+        for run_id in (fresh, live_eval):
+            deps.repo.finish_run(run_id, "failed", settings.llm_model_fallback, False, "clean-up")
 
 
 def test_a_failed_run_is_not_reopened_by_a_late_finish(deps, settings) -> None:
@@ -114,3 +121,12 @@ def test_run_totals_count_a_failed_call_the_way_the_budget_does(deps, settings) 
     deps.repo.finish_step(step_id, "fallback", None, 1, 0, 0, 1800, "retries used up")
     deps.repo.finish_run(run_id, "completed", settings.llm_model_fallback, True)
     assert deps.repo.get_run(run_id)["llm_calls"] == 1  # was 0: only successful requests counted
+
+
+@pytest.mark.parametrize("model", ["m-fallback", "m-backup"])
+def test_a_run_answered_by_another_model_is_marked(deps, model) -> None:
+    incident_id = deps.repo.list_incidents()[0]["incident_id"]
+    run_id = deps.repo.start_run(incident_id, "test")
+    deps.repo.record_llm_call(LLMCallRecord("solution", model, run_id, "solution"))
+    deps.repo.finish_run(run_id, "completed", "m-fallback", False, backup_model="m-backup")
+    assert deps.repo.get_run(run_id)["used_fallback"] is True

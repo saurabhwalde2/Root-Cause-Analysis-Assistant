@@ -7,6 +7,7 @@ appear here. The two hidden scenarios (clock skew, worker deadlock) are delibera
 
 import json
 import random
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -762,10 +763,15 @@ def build_kb(rng: random.Random) -> list[Doc]:
     return _known_issues(rng) + _postmortems(rng) + _runbooks() + _distractors()
 
 
-def write_kb(rng: random.Random, out: Path) -> list[Path]:
-    """Write every document under `out/<folder>/<doc_id>.md`; return the paths written."""
+def write_kb(
+    rng: random.Random,
+    out: Path,
+    build: Callable[[random.Random], list[Doc]] = build_kb,
+) -> list[Path]:
+    """Write every document `build` returns (the shop's by default) under
+    `out/<folder>/<doc_id>.md`; return the paths written."""
     paths = []
-    for doc in build_kb(rng):
+    for doc in build(rng):
         path = out / FOLDERS[doc.doc_type] / f"{doc.doc_id}.md"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(render(doc), encoding="utf-8", newline="\n")

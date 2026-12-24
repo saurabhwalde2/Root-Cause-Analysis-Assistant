@@ -25,10 +25,15 @@ class RCAError(Exception):
     """Base class for expected, handled failures."""
 
     spent: Spent | None = None  # set by the gateway when a call fails after reaching the model
+    switches: list | None = None  # set by the gateway: which models were tried, and why they failed
 
 
 class ToolError(RCAError):
     """A tool call was refused or failed."""
+
+
+class WebSearchError(RCAError):
+    """The web search service refused, failed or gave an unreadable answer."""
 
 
 class BudgetExceeded(RCAError):
@@ -51,6 +56,10 @@ class QuotaExhausted(LLMError):
     """The daily request quota has reached its stop fraction."""
 
 
+class LLMPaused(LLMError):
+    """The model failed several times in a row and is being left alone for a while."""
+
+
 class LLMRateLimited(LLMError):
     """429 from the provider; `retry_after_s` when it says how long to wait."""
 
@@ -70,6 +79,10 @@ class LLMServerError(LLMError):
 
 class LLMRequestRejected(LLMError):
     """4xx other than 429 (bad key, bad request): retrying will not help."""
+
+
+class LLMModelNotFound(LLMRequestRejected):
+    """404: the provider does not offer this model (any more); another model may work."""
 
 
 class LLMBadOutput(LLMError):

@@ -1,8 +1,10 @@
 """Knowledge Search agent: find the known issues, postmortems and runbooks that match.
 
 The query is built in code (reproducible, costs no quota): the origin service and its error
-codes first, then the other non-benign codes, the change type if a change is suspected, and the
-ticket title. "Relevant" means an exact error-code match, or a top cosine at or above tau.
+codes first, then the other non-benign codes, what a suspected change changed, and the ticket
+title. When the origin gives no message of its own (unknown, or an outside service with no
+logs), the plain-language warnings of the services that failed take its place. "Relevant"
+means an exact error-code match, or a top cosine at or above tau.
 The expanded second search counts only an exact code match: the words it adds can lift a
 document over tau without any new evidence.
 """
@@ -15,15 +17,17 @@ from rca.agents.log_analysis import digest
 from rca.agents.prompts import load_prompt
 from rca.schemas.findings import CorrelationReport, ErrorCluster, LogFindings
 from rca.schemas.incident import IncidentInput
-from rca.schemas.knowledge import ChangeReport, KbHit, KnowledgeResult
+from rca.schemas.knowledge import ChangeCandidate, ChangeReport, KbHit, KnowledgeResult
 from rca.schemas.llm import QueryRewriteLLM
-from rca.security.guards import quarantine_text, untrusted
+from rca.security.guards import QUARANTINE, quarantine_text, untrusted
 from rca.taxonomy import SERVICES, ServiceId, blamed_dependency
 from rca.tools.kb_tools import KbDocView
 
 AGENT = "knowledge_search"
 MAX_CODES = 6
+MAX_PLAIN_MESSAGES = 2
 QUERY_LIMIT = 500  # characters
+MAX_RESOLUTION_CHARS = 4_000  # keeps the report prompt well under LLM_MAX_INPUT_TOKENS
 
 
 class SearchQuery(NamedTuple):
@@ -57,6 +61,7 @@ def build_query(
             codes.append(code)
     codes = codes[:MAX_CODES]
 
+    failed = {entry.service for entry in correlation.timeline}
     words = [origin.value if origin else ""]
     if origin_clusters:  # prefer the message behind the origin's code over, say, a retry note
         sample = next(
@@ -64,11 +69,41 @@ def build_query(
             origin_clusters[0],
         )
         words.append(quarantine_text(sample.sample_message)[0][:160])
-    if change and change.top and change.top.relevance == "high":
-        words.append(f"after {change.top.change_type}")
+    else:
+        words += _plain_messages(findings, failed)
+    suspect = _suspect_change(change, failed)
+    if suspect:
+        # What changed ("tls_inspection: off -> on") finds a document; the type alone rarely does.
+        words.append(f"after {quarantine_text(suspect.summary)[0][:120]}")
     words.append(incident.title)
     text = " ".join([*codes, *[word for word in words if word]])
     return SearchQuery(text=text, codes=codes, origin_code=origin_code)
+
+
+def _plain_messages(findings: LogFindings, failed: set[ServiceId]) -> list[str]:
+    """Up to two code-less warnings or errors from services that failed or look suspect.
+
+    Edge services are left out: they log client retry notes, which say nothing about the cause.
+    """
+    services = failed | set(findings.suspected_services)
+    plain = [
+        cluster
+        for cluster in findings.clusters
+        if cluster.error_code is None
+        and cluster.service in services
+        and SERVICES[cluster.service].tier != "edge"
+        and cluster.sample_message != QUARANTINE
+    ]
+    return [quarantine_text(c.sample_message)[0][:120] for c in plain[:MAX_PLAIN_MESSAGES]]
+
+
+def _suspect_change(change: ChangeReport | None, failed: set[ServiceId]) -> ChangeCandidate | None:
+    """The change worth searching for: on the origin, or on a service that itself failed."""
+    if change is None:
+        return None
+    return next(
+        (c for c in change.candidates if c.relevance == "high" or c.service in failed), None
+    )
 
 
 def _origin_code(
@@ -129,7 +164,7 @@ def run(
 
 
 def _resolution(knowledge: KnowledgeResult, ctx: AgentContext) -> KbHit | None:
-    """The best document's Resolution chunk, unless the search already returned it.
+    """The best document's whole Resolution, unless the search already returned all of it.
 
     Search ranks chunks by how well they match the symptoms, so a document's Resolution section
     rarely makes the top five; without it the solution writes fix steps from general knowledge.
@@ -143,9 +178,13 @@ def _resolution(knowledge: KnowledgeResult, ctx: AgentContext) -> KbHit | None:
         return None
     doc: KbDocView | None = outcome.result
     chunk_id = doc.section_chunks.get("Resolution") if doc else None
-    if doc is None or chunk_id is None or chunk_id in {hit.chunk_id for hit in knowledge.hits}:
+    if doc is None or chunk_id is None:
         return None
     content = f"Resolution: {doc.sections['Resolution']}"
+    if any(hit.chunk_id == chunk_id and content in hit.content for hit in knowledge.hits):
+        return None
+    if len(content) > MAX_RESOLUTION_CHARS:
+        content = f"{content[:MAX_RESOLUTION_CHARS]} (cut here: the document has more)"
     return best.model_copy(update={"chunk_id": chunk_id, "content": content})
 
 

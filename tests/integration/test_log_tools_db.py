@@ -1,6 +1,6 @@
 """The log tools' row caps against the seeded database: a cut result says so."""
 
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -33,6 +33,27 @@ def test_error_summary_is_marked_truncated_only_when_its_cap_is_hit(busy_window,
     cut = log_tools.get_error_summary(args, conn, baseline_min=120)
     assert cut.truncated and len(cut.clusters) == 1
     assert not cut.clusters[0].benign  # benign noise is the first to be dropped
+
+
+def test_a_cut_error_summary_keeps_the_earliest_and_the_loudest_group(connect_as, monkeypatch):
+    conn = connect_as("owner", autocommit=False)  # rolled back below
+    service = conn.execute("SELECT min(service_id) FROM app.services").fetchone()[0]
+    start = datetime(2001, 1, 1, tzinfo=UTC)  # no dataset reaches back this far
+    groups = [("ORD-7001", 2, 0), ("ORD-7002", 3, 60), ("ORD-7003", 4, 120), ("PAY-7004", 50, 180)]
+    monkeypatch.setattr(log_tools, "CLUSTER_LIMIT", 2)
+    try:
+        for code, count, offset in groups:
+            conn.execute(
+                "INSERT INTO app.log_events (ts, service_id, level, error_code, message) "
+                "SELECT %s, %s, 'ERROR', %s, 'failed' FROM generate_series(1, %s)",
+                (start + timedelta(seconds=offset), service, code, count),
+            )
+        args = ErrorSummaryArgs(start=start, end=start + timedelta(hours=1))
+        cut = log_tools.get_error_summary(args, conn, baseline_min=120)
+    finally:
+        conn.rollback()
+    assert cut.truncated
+    assert [cluster.error_code for cluster in cut.clusters] == ["ORD-7001", "PAY-7004"]
 
 
 def test_failing_spans_are_marked_truncated_when_their_cap_is_hit(busy_window, monkeypatch):

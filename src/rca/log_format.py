@@ -1,6 +1,7 @@
 """Log lines as JSON (RULES 23): one object per line with time, level, logger, message and run.
 
 Code logs with the standard `logging` module and passes the run as `extra={"run_id": ...}`.
+An event with details adds them as `extra={"fields": {...}}`.
 Never log secrets or unmasked text.
 """
 
@@ -23,6 +24,7 @@ class JsonFormatter(logging.Formatter):
         run_id = getattr(record, "run_id", None)
         if run_id:
             line["run_id"] = run_id
+        line |= getattr(record, "fields", {})
         if record.exc_info:
             line["error"] = self.formatException(record.exc_info)
         return json.dumps(line, ensure_ascii=False)

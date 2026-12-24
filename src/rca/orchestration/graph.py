@@ -2,12 +2,13 @@
 
 intake_guard -> log_analysis -> error_correlation -> [cascade | change]* -> knowledge_search
 -> expand_search? -> solution -> verifier -> (solution again)?
--> human_review? -> finalize
+-> web_search? -> human_review? -> finalize
 """
 
 import inspect
 from functools import partial
 
+from langchain_core.runnables import RunnableConfig
 from langgraph.checkpoint.postgres import PostgresSaver
 from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 from langgraph.graph import END, START, StateGraph
@@ -19,8 +20,8 @@ from psycopg_pool import ConnectionPool
 from rca import taxonomy
 from rca.config import Settings
 from rca.orchestration.nodes import NODES
-from rca.orchestration.routing import route_after_search, route_after_verify, select_specialists
-from rca.schemas import findings, incident, knowledge, report, state
+from rca.orchestration.routing import route_after_search, route_to_review, select_specialists
+from rca.schemas import findings, incident, knowledge, report, state, web
 from rca.schemas.state import RCAState
 from rca.services.deps import Deps
 
@@ -29,7 +30,7 @@ RECURSION_LIMIT = 25
 
 def _checkpoint_types() -> list[tuple[str, str]]:
     """Every contract type that can appear in a checkpoint, allow-listed for deserialisation."""
-    modules = (state, findings, incident, knowledge, report, taxonomy)
+    modules = (state, findings, incident, knowledge, report, web, taxonomy)
     return [
         (module.__name__, name)
         for module in modules
@@ -83,15 +84,25 @@ def build_graph(deps: Deps, checkpointer: PostgresSaver | None) -> CompiledState
     graph.add_edge("solution", "verifier")
     graph.add_conditional_edges(
         "verifier",
-        partial(route_after_verify, threshold=deps.settings.review_confidence),
-        {"regenerate": "solution", "review": "human_review", "final": "finalize"},
+        partial(
+            route_to_review,
+            threshold=deps.settings.review_confidence,
+            web_on=lambda: deps.web is not None and deps.gateway is not None,
+        ),
+        {
+            "regenerate": "solution",
+            "web": "web_search",
+            "review": "human_review",
+            "final": "finalize",
+        },
     )
+    graph.add_edge("web_search", "human_review")
     graph.add_edge("human_review", "finalize")
     graph.add_edge("finalize", END)
     return graph.compile(checkpointer=checkpointer)
 
 
-def run_config(run_id: str) -> dict:
+def run_config(run_id: str) -> RunnableConfig:
     """LangGraph config for a run: the run ID is the checkpoint thread."""
     return {"configurable": {"thread_id": run_id}, "recursion_limit": RECURSION_LIMIT}
 
@@ -99,3 +110,8 @@ def run_config(run_id: str) -> dict:
 def resume_with(payload: dict) -> Command:
     """The input that resumes a run paused at human_review."""
     return Command(resume=payload)
+
+
+def continue_with(update: dict) -> Command:
+    """The input that continues a cut-off run after its last saved step, with `update` applied."""
+    return Command(update=update)

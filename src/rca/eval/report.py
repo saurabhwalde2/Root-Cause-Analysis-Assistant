@@ -1,8 +1,9 @@
-"""Evaluation report: one Markdown file to read and one CSV row per incident.
+"""Evaluation report: one Markdown file to read and one CSV row per run.
 
 The Markdown has the overall table (counts, 95 % intervals and targets from EVALUATION.md), a
-per-difficulty table, a confusion summary, a calibration table, every failure with its evidence,
-and the cost and latency figures. `render_markdown` is pure so it can be tested without a database.
+per-difficulty table, how far repeats agree (if there were any), a confusion summary, a
+calibration table, every failure with its evidence, and the cost and latency figures.
+`render_markdown` is pure so it can be tested without a database.
 """
 
 import csv
@@ -69,6 +70,7 @@ def _overall(results: list[IncidentResult], meta: EvalMeta) -> list[str]:
     latencies_s = [(result.latency_ms - result.wait_ms) / 1000 for result in results]
     calls = [result.llm_calls for result in results]
     tokens = [result.tokens for result in results]
+    costs = [result.cost_usd for result in results if not math.isnan(result.cost_usd)]
     review_on_unknown = sum(result.needs_review for result in unknown)
     first_try = _rate(meta.valid_first_try, meta.llm_requests)
     after_repair = _rate(meta.valid_first_try + meta.repaired, meta.llm_requests)
@@ -144,7 +146,14 @@ def _overall(results: list[IncidentResult], meta: EvalMeta) -> list[str]:
             "Tokens per run, mean / max",
             f"{_number(mean(tokens), 0)} / {max(tokens, default=0)}",
             "all",
-            "≤ 25 000",
+            "≤ 18 000",
+        ),
+        (
+            "Cost per run at paid list price, mean / max (USD)",
+            f"{_number(mean(costs), 4)} / {_number(max(costs, default=math.nan), 4)}"
+            f" ({len(costs)} runs)",
+            "runs whose models have a listed price",
+            "reported",
         ),
     ]
     lines = ["| Metric | Result | Over | Target |", "|---|---|---|---|"]
@@ -174,6 +183,52 @@ def _by_difficulty(results: list[IncidentResult]) -> list[str]:
             f"| {_number(mean([r.recall_at_5 for r in group]))} "
             f"| {_number(mean([r.reciprocal_rank for r in group]))} |"
         )
+    return lines
+
+
+def _repeats(results: list[IncidentResult]) -> list[str]:
+    """How often repeats of the same incident agree, and the incidents where they don't."""
+    by_incident: dict[str, list[IncidentResult]] = defaultdict(list)
+    for result in results:
+        by_incident[result.incident_id].append(result)
+    groups = [group for group in by_incident.values() if len(group) > 1]
+    if not groups:
+        return ["No incident ran more than once."]
+
+    def agree(name: str) -> str:
+        """The share of incidents whose repeats all have the same value of `name`."""
+        same = sum(len({getattr(result, name) for result in group}) == 1 for group in groups)
+        return _rate(same, len(groups))
+
+    spreads = [max(r.confidence for r in g) - min(r.confidence for r in g) for g in groups]
+    lines = [
+        f"{len(groups)} incidents ran more than once, {sum(map(len, groups))} runs in total.",
+        "",
+        "| Measure | Result |",
+        "|---|---|",
+        f"| Same category every time | {agree('predicted_category')} |",
+        f"| Same origin every time | {agree('predicted_origin')} |",
+        f"| Same review decision every time | {agree('needs_review')} |",
+        f"| Right category every time | "
+        f"{_rate(sum(all(r.top1 for r in g) for g in groups), len(groups))} |",
+        f"| Confidence, highest minus lowest, mean / max | "
+        f"{_number(mean(spreads))} / {_number(max(spreads))} |",
+        "",
+    ]
+    varying = [
+        group
+        for group in groups
+        if len({(r.predicted_category, r.predicted_origin, r.needs_review) for r in group}) > 1
+    ]
+    if not varying:
+        return [*lines, "No incident changed its category, origin or review decision."]
+    lines += ["| Incident | Expected | Each repeat |", "|---|---|---|"]
+    for group in varying:
+        answers = "; ".join(
+            f"{r.predicted_category} from {r.predicted_origin}, {r.confidence:.2f}, {r.status}"
+            for r in group
+        )
+        lines.append(f"| {group[0].incident_id} | {group[0].true_category} | {answers} |")
     return lines
 
 
@@ -277,7 +332,14 @@ def _incidents(results: list[IncidentResult]) -> list[str]:
 
 
 def render_markdown(results: list[IncidentResult], meta: EvalMeta) -> str:
-    """The whole evaluation report as Markdown."""
+    """The whole evaluation report as Markdown.
+
+    Repeats of an incident are not independent cases, so every section but "Repeat runs" covers
+    the first repeat only; counting them all would make the intervals look too narrow.
+    """
+    every_run = results
+    results = [result for result in every_run if result.repeat == 1]
+    repeated = len(every_run) > len(results)
     settings = ", ".join(f"{key} = {value}" for key, value in meta.settings.items())
     deterministic = sum(result.deterministic for result in results)
     fallback = sum(result.used_fallback for result in results)
@@ -291,6 +353,11 @@ def render_markdown(results: list[IncidentResult], meta: EvalMeta) -> str:
         f"the fallback model: {fallback} · requests sent to the model: {meta.llm_calls_sent} "
         f"(for {meta.llm_requests} answered logical requests)",
     ]
+    if repeated:
+        lines.append(
+            f"- Repeats: {len(every_run)} runs with the answer cache off. Every section but "
+            '"Repeat runs" covers the first run of each incident.'
+        )
     if meta.stopped_early:
         lines.append(f"- **Stopped early:** {meta.stopped_early}. Results are partial.")
     lines += [
@@ -305,6 +372,7 @@ def render_markdown(results: list[IncidentResult], meta: EvalMeta) -> str:
         "",
         *_by_difficulty(results),
         "",
+        *(["## Repeat runs", "", *_repeats(every_run), ""] if repeated else []),
         "## Answers per true category",
         "",
         *_confusion(results),

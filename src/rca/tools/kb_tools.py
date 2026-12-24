@@ -1,6 +1,7 @@
 """Read-only knowledge-base tools."""
 
 import re
+from os.path import commonprefix
 
 import psycopg
 from pydantic import BaseModel
@@ -21,7 +22,6 @@ class KbDocView(BaseModel):
     error_codes: list[str]
     sections: dict[str, str]  # heading -> text
     section_chunks: dict[str, str] = {}  # heading -> the chunk that starts that section
-    chunk_ids: list[str]
 
 
 def search_kb(
@@ -32,6 +32,26 @@ def search_kb(
 
 
 _SECTION = re.compile(r"^([A-Z][A-Za-z ]{2,30}): (.*)$", re.DOTALL)
+# shortcut: a long section is joined again only if its pieces share this many characters, so
+# CHUNK_OVERLAP must stay well above it (it is 150); store the heading per chunk to lift that.
+_SHARED_CHARS = 20
+
+
+def _continuation(text: str, piece: str) -> str | None:
+    """What `piece` adds to `text` if it is the next window of that section, else None.
+
+    A window repeats the end of the one before it. The repeated part can start inside a masked
+    value and then differ there, so it is found by its end. Of several places where that end
+    occurs, the right one has the longest match before it.
+    """
+    shared = re.escape(text[-_SHARED_CHARS:])
+    ends = [match.end() for match in re.finditer(shared, piece)]
+    if len(text) < _SHARED_CHARS or not ends:
+        return None
+    length, end = max((len(commonprefix([text[::-1], piece[:e][::-1]])), e) for e in ends)
+    if length < end and _SECTION.match(piece):  # a new section that repeats the sentence
+        return None
+    return piece[end:]
 
 
 def get_kb_doc(args: KbDocArgs, conn: psycopg.Connection) -> KbDocView | None:
@@ -49,12 +69,16 @@ def get_kb_doc(args: KbDocArgs, conn: psycopg.Connection) -> KbDocView | None:
     ).fetchall()
     sections: dict[str, str] = {}
     section_chunks: dict[str, str] = {}
+    heading = ""
     for chunk_id, content in chunks:
         body = content.split("\n", 1)[1] if "\n" in content else content  # drop the header
-        section = _SECTION.match(body)
-        if section:
-            sections.setdefault(section.group(1), section.group(2))
-            section_chunks.setdefault(section.group(1), chunk_id)
+        more = _continuation(sections.get(heading, ""), body)
+        if more is not None:
+            sections[heading] += more
+        elif section := _SECTION.match(body):
+            heading = section.group(1)
+            sections.setdefault(heading, section.group(2))
+            section_chunks.setdefault(heading, chunk_id)
     return KbDocView(
         doc_id=doc_id,
         doc_type=doc_type,
@@ -63,5 +87,4 @@ def get_kb_doc(args: KbDocArgs, conn: psycopg.Connection) -> KbDocView | None:
         error_codes=list(error_codes),
         sections=sections,
         section_chunks=section_chunks,
-        chunk_ids=[chunk_id for chunk_id, _ in chunks],
     )

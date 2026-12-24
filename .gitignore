@@ -34,3 +34,7 @@ Thumbs.db
 
 # small preview dataset (regenerate with rca-gen --scale small --out data_preview)
 data_preview/
+
+# files exported from a real system; never commit them
+imports/
+config/my_*

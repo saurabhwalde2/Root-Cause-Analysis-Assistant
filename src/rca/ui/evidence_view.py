@@ -8,7 +8,9 @@ goes into tables, which Streamlit shows as plain text.
 import streamlit as st
 
 from rca.ui.api_client import api
-from rca.ui.text import clock, ist
+from rca.ui.text import ZONE_LABEL, clock, plural, short_time
+
+WRAPPED_ROW = 76  # pixels: high enough that Streamlit wraps long text, up to three lines
 
 
 def render(run: dict) -> None:
@@ -18,63 +20,69 @@ def render(run: dict) -> None:
     documents = {ref: info for ref, info in references.items() if info["kind"] == "document"}
     changes = {ref: info for ref, info in references.items() if info["kind"] == "change"}
 
-    st.subheader("Log lines", anchor=False)
-    st.caption("Masked: emails, card numbers and similar are replaced before storage.")
+    st.subheader("System log lines it relied on", anchor=False)
+    st.caption(
+        "Logs are the messages systems write as they run. Personal details such as emails and "
+        "card numbers are hidden."
+    )
     if logs:
         rows = sorted(logs.items(), key=lambda item: item[1]["ts"])
         st.dataframe(
             [
                 {
-                    "time (IST)": clock(info["ts"]),
-                    "service": info["service"],
-                    "level": info["level"],
-                    "code": info["code"] or "",
-                    "message": info["message"],
-                    "line": ref,
+                    f"Time ({ZONE_LABEL})": clock(info["ts"]),
+                    "Service": info["service"],
+                    "Level": info["level"],
+                    "Code": info["code"] or "",
+                    "Message": info["message"],
+                    "Line": ref,
                 }
                 for ref, info in rows
             ],
             hide_index=True,
             width="stretch",
+            row_height=WRAPPED_ROW,
         )
     else:
-        st.text("No log lines were cited.")
+        st.text("The report does not point to any log lines.")
 
-    st.subheader("Documents", anchor=False)
+    st.subheader("Known problems and guides it used", anchor=False)
     if documents:
         st.dataframe(
             [
                 {
-                    "document": info["doc_id"],
-                    "type": info["doc_type"],
-                    "title": info["title"],
-                    "section": info.get("section") or "",
-                    "text": info.get("text") or "",
+                    "Document": info["doc_id"],
+                    "Type": info["doc_type"],
+                    "Title": info["title"],
+                    "Section": info.get("section") or "",
+                    "Text": info.get("text") or "",
                 }
                 for info in documents.values()
             ],
             hide_index=True,
             width="stretch",
+            row_height=WRAPPED_ROW,
         )
     else:
-        st.text("No document was cited.")
+        st.text("The report does not point to any known problem or guide.")
 
     if changes:
-        st.subheader("Changes", anchor=False)
+        st.subheader("Recent changes to the systems", anchor=False)
         st.dataframe(
             [
                 {
-                    "change": info["change_id"],
-                    "when": ist(info["ts"]),
-                    "service": info["service"],
-                    "type": info["change_type"].replace("_", " "),
-                    "related": "likely" if info["relevance"] == "high" else "probably not",
-                    "summary": info["summary"],
+                    "Change": info["change_id"],
+                    f"When ({ZONE_LABEL})": short_time(info["ts"]),
+                    "Service": info["service"],
+                    "Type": info["change_type"].replace("_", " "),
+                    "Related": "likely" if info["relevance"] == "high" else "probably not",
+                    "Summary": info["summary"],
                 }
                 for info in changes.values()
             ],
             hide_index=True,
             width="stretch",
+            row_height=WRAPPED_ROW,
         )
 
     _search_results(run)
@@ -87,26 +95,27 @@ def _search_results(run: dict) -> None:
         knowledge = (step.get("output") or {}).get("knowledge")
         if not knowledge:
             continue
-        with st.expander("Everything the knowledge search returned"):
+        with st.expander("Everything the search found"):
             st.text(f"Search text: {knowledge['query_text']}")
             st.dataframe(
                 [
                     {
-                        "chunk": hit["chunk_id"],
-                        "title": hit["title"],
-                        "similarity": round(hit["cosine"], 3),
-                        "exact code": hit["code_match"],
-                        "text": hit["content"],
+                        "Passage": hit["chunk_id"],
+                        "Title": hit["title"],
+                        "Similarity": round(hit["cosine"], 3),
+                        "Exact code": hit["code_match"],
+                        "Text": hit["content"],
                     }
                     for hit in knowledge["hits"]
                 ],
                 hide_index=True,
                 width="stretch",
+                row_height=WRAPPED_ROW,
             )
 
 
 def _quarantined(run: dict) -> None:
-    """Cited lines are fetched from the API as stored, so a quarantined line shows as written."""
+    """The lines hidden from the model, fetched from the API as stored, so they show as written."""
     flagged = sum(
         ((step.get("output") or {}).get("log_findings") or {}).get("injection_flags", 0)
         for step in run["steps"]
@@ -115,8 +124,23 @@ def _quarantined(run: dict) -> None:
         return
     response = api("GET", f"/runs/{run['run_id']}/evidence")
     st.caption(
-        f"{flagged} log line(s) in this window looked like instructions to the model. They were "
-        "hidden from it; humans see them as stored."
+        f"{plural(flagged, 'log line')} in this window looked like instructions to the model, so "
+        "the model did not see them. People see them as stored."
     )
-    if response is not None and response.status_code == 200 and response.json():
-        st.dataframe(response.json(), hide_index=True, width="stretch")
+    if response is None or response.status_code != 200:
+        st.text("The lines could not be loaded just now.")
+        return
+    lines = response.json()
+    hidden = [
+        {
+            key.replace("_", " ").capitalize(): value
+            for key, value in line.items()
+            if key != "quarantined"
+        }
+        for line in lines
+        if line.get("quarantined")
+    ]
+    if hidden:
+        st.dataframe(hidden, hide_index=True, width="stretch", row_height=WRAPPED_ROW)
+    else:
+        st.text("The lines are listed only for analyses run after 2026-12-17; analyse it again.")

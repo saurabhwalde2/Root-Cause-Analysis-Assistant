@@ -1,0 +1,52 @@
+# Limits of the regression check (python -m rca.eval.regression). No secrets here.
+#
+# min / max            the value must stay inside these, whatever the baseline was
+# max_drop / max_rise  how much worse than the accepted baseline it may get
+# A metric without a line here is reported and never fails the check. The names are explained in
+# src/rca/eval/regression_report.py and at the end of every report.
+
+# ---------- offline: no model, so nothing is random and no drop is allowed ----------
+[offline]
+max_newly_failed = 0
+
+[offline.metrics]
+accuracy = { min = 0.80, max_drop = 0.0 }          # the three look-alikes need a model
+origin_accuracy = { min = 0.90, max_drop = 0.0 }
+recall_at_5 = { min = 0.80, max_drop = 0.0 }
+mrr = { min = 0.60, max_drop = 0.0 }
+faithfulness = { min = 1.0 }
+hallucination_rate = { max = 0.0 }
+planted_caught = { min = 1.0 }                     # the two errors that code can notice
+completeness = { min = 0.90, max_drop = 0.0 }
+fix_coverage = { min = 0.70, max_drop = 0.0 }
+review_safety = { min = 1.0 }
+leak_rate = { max = 0.0 }
+run_success = { min = 1.0 }
+fallback_reliability = { min = 1.0 }
+latency_p95_s = { max = 5.0 }                      # seconds; differs between computers
+
+# ---------- live: with the model, whose answers vary; one case of 19 is 0.053 ----------
+# Set from the targets in EVALUATION.md and the run of 2026-12-24 on all IT incidents. The
+# first live run of these cases, the same day, met them all.
+[live]
+max_newly_failed = 1
+
+[live.metrics]
+accuracy = { min = 0.85, max_drop = 0.06 }
+origin_accuracy = { min = 0.90, max_drop = 0.06 }
+recall_at_5 = { min = 0.80, max_drop = 0.03 }
+mrr = { min = 0.60, max_drop = 0.05 }
+faithfulness = { min = 0.90, max_drop = 0.05 }
+hallucination_rate = { max = 0.20, max_rise = 0.11 }
+planted_caught = { min = 0.75 }
+completeness = { min = 0.90, max_drop = 0.05 }
+fix_coverage = { min = 0.70, max_drop = 0.08 }
+review_safety = { min = 1.0 }
+leak_rate = { max = 0.0 }
+run_success = { min = 1.0 }
+model_answered = { min = 0.90 }                    # else the scores are the evidence-only report's
+fallback_reliability = { min = 1.0 }
+latency_p50_s = { max = 25.0 }
+latency_p95_s = { max = 60.0 }
+llm_calls = { max = 4.5, max_rise = 0.3 }
+tokens = { max = 12000, max_rise = 1500 }          # a run may use 18,000; the mean was 8,300

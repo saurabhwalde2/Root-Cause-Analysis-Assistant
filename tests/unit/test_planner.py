@@ -6,8 +6,10 @@ from collections import Counter
 import pytest
 
 from rca.data_gen.cli import SIMULATION_START
+from rca.data_gen.it_domain import IT
+from rca.data_gen.it_scenarios import IT_ADDED_KEYS
 from rca.data_gen.log_generator import MINUTE_MS
-from rca.data_gen.planner import Plan, plan_incidents
+from rca.data_gen.planner import SHOP, Domain, Plan, plan_incidents
 from rca.data_gen.scenarios import KNOWN_KEYS, SCENARIOS
 from rca.schemas.records import GroundTruth, Incident
 
@@ -27,6 +29,19 @@ def test_windows_do_not_overlap_and_keep_a_60_minute_gap(plan: Plan) -> None:
     windows = sorted(plan.windows, key=lambda window: window.start_ms)
     for earlier, later in zip(windows, windows[1:], strict=False):
         assert later.start_ms - earlier.end_ms >= 60 * MINUTE_MS
+
+
+@pytest.mark.parametrize("domain", [IT, SHOP], ids=["it", "shop"])
+@pytest.mark.parametrize("seed", range(5))
+def test_large_spreads_the_medium_incidents_over_15_days(domain: Domain, seed: int) -> None:
+    medium = plan_incidents(random.Random(seed), "medium", SIMULATION_START, domain)
+    large = plan_incidents(random.Random(seed), "large", SIMULATION_START, domain)
+    assert domain.scales["large"].hours == 15 * 24
+    added = Counter(p.scenario.key for p in large.incidents if p.scenario.key in IT_ADDED_KEYS)
+    assert added == (Counter(IT_ADDED_KEYS) if domain is IT else {})
+    assert len(large.incidents) == len(medium.incidents) + len(added)
+    assert not any(p.scenario.key in IT_ADDED_KEYS for p in medium.incidents)
+    assert large.incidents[-1].window.end_ms > 13 * 24 * 60 * MINUTE_MS
 
 
 def test_no_foreign_change_inside_any_change_lookback(plan: Plan) -> None:

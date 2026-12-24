@@ -56,9 +56,28 @@ def test_no_shared_8_grams_between_labels_and_kb(small_dataset: Path, kb_text: s
     assert not (_ngrams(label_text) & _ngrams(kb_text))
 
 
-@pytest.mark.parametrize("term", ["AUTH-4011", "not yet valid", "clock", "deadlock", "worker pool"])
-def test_kb_says_nothing_about_hidden_causes(kb_text: str, term: str) -> None:
-    assert term.lower() not in kb_text.lower()
+# Words that would give away a hidden cause (the right answer there is UNKNOWN).
+HIDDEN_TERMS = {
+    "shop": ("AUTH-4011", "not yet valid", "clock", "deadlock", "worker pool"),
+    "it": (
+        "RAD-4011",
+        "not valid yet",
+        "clock",
+        "MTU",
+        "VPN-5041",
+        "FS-5040",
+        "deadlock",
+        "WIFI-5041",
+        "interference",
+        "PROXY-5050",
+        "source port",
+    ),
+}
+
+
+def test_kb_says_nothing_about_hidden_causes(small_dataset: Path, kb_text: str) -> None:
+    domain = json.loads((small_dataset / "manifest.json").read_text(encoding="utf-8"))["domain"]
+    assert not [term for term in HIDDEN_TERMS[domain] if term.lower() in kb_text.lower()]
 
 
 def test_dataset_tag_is_opaque(small_dataset: Path) -> None:

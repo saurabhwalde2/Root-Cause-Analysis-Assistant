@@ -12,16 +12,31 @@ from typing import Any
 
 from langgraph.types import interrupt
 
-from rca.agents import cascade, change, correlation, knowledge_search, log_analysis, solution
+from rca.agents import (
+    cascade,
+    change,
+    correlation,
+    knowledge_search,
+    log_analysis,
+    solution,
+    web_solution,
+)
 from rca.agents import verifier as verifier_agent
 from rca.agents.context import AgentContext
 from rca.errors import RCAError
 from rca.orchestration.budget import allowance, spend
-from rca.orchestration.routing import final_report, review_reasons, specialist_reasons
+from rca.orchestration.routing import (
+    final_report,
+    needs_web_search,
+    review_reasons,
+    specialist_reasons,
+)
 from rca.schemas.state import Budget, HumanReview, RCAState, StepError
+from rca.schemas.web import WebSuggestion
 from rca.services.deps import Deps
 
 log = logging.getLogger(__name__)
+WEB_MIN_SECONDS = 45  # a search (10) and a model call (30) with a little to spare
 
 
 class NodeFailed(RuntimeError):
@@ -49,17 +64,21 @@ def _step(
     budget_key: str | None = None,
     critical: bool = True,
     reason: str | None = None,
+    own_tokens: int | None = None,
 ) -> dict[str, Any]:
     """Run one agent step: give it its LLM allowance, record the step, return the state update.
 
     `budget_key` names the allowance rule when it differs from the node name (a regeneration
-    runs the solution node). Non-critical failures become a StepError instead of failing the run.
+    runs the solution node). `own_tokens` replaces what is left of the run's tokens.
+    Non-critical failures become a StepError instead of failing the run.
     """
     out_of_time = time.time() >= state.deadline_at
     calls = 0 if out_of_time or not deps.gateway else allowance(budget_key or name, state.budget)
     step_id = deps.repo.start_step(state.run_id, name, reason)
-    tokens_left = max(0, state.budget.max_tokens - state.budget.tokens_used)
-    ctx = deps.context(state.run_id, step_id, calls, state.deadline_at, tokens_left)
+    tokens_left = own_tokens or max(0, state.budget.max_tokens - state.budget.tokens_used)
+    ctx = deps.context(
+        state.run_id, step_id, calls, state.deadline_at, tokens_left, state.paste_ids
+    )
     started = time.perf_counter()
 
     def finish(status: str, output: dict | None, error: str | None) -> None:
@@ -83,7 +102,7 @@ def _step(
             log.warning("%s failed: %s", name, message, extra={"run_id": state.run_id})
         else:
             log.exception("%s failed", name, extra={"run_id": state.run_id})
-        finish("error", None, message)
+        finish("error", _switches(ctx) or None, message)
         if critical:
             raise NodeFailed(f"{name} failed: {message}") from exc
         failed: dict[str, Any] = {"errors": [StepError(agent=name, error=message)]}
@@ -96,13 +115,23 @@ def _step(
         for key, value in update.items()
         if hasattr(value, "model_dump")
     }
+    output |= _switches(ctx)
     finish("fallback" if ctx.notes else "ok", output or None, "; ".join(ctx.notes) or None)
     if ctx.calls_used:
         update["budget"] = spend(
             update.get("budget", state.budget), ctx.calls_used, ctx.tokens_used
         )
+    if ctx.used_backup_provider:
+        update["used_backup_provider"] = True
     update.setdefault("activated_agents", [name if reason is None else f"{name}: {reason}"])
     return update
+
+
+def _switches(ctx: AgentContext) -> dict[str, Any]:
+    """The step's `model_switches` output: which AI models gave no answer, and why."""
+    if not ctx.switches:
+        return {}
+    return {"model_switches": [switch.model_dump() for switch in ctx.switches]}
 
 
 def _next_search_attempt(state: RCAState) -> Budget:
@@ -268,6 +297,40 @@ def verifier_node(state: RCAState, deps: Deps) -> dict[str, Any]:
     return _step(state, deps, "verifier", body)
 
 
+def web_search_node(state: RCAState, deps: Deps) -> dict[str, Any]:
+    """Suggest a solution from the web and store it (non-critical); the report does not change."""
+    settings = deps.settings
+
+    def body(ctx: AgentContext) -> dict[str, Any]:
+        """Search, unless today's searches are used up or too little time is left."""
+        if deps.repo.web_searches_today() >= settings.web_search_per_day:
+            found = _not_searched(ctx, "today's web searches are used up")
+        elif state.deadline_at - time.time() < WEB_MIN_SECONDS:
+            found = _not_searched(ctx, "too little time was left for a web search")
+        else:
+            found = web_solution.run(
+                state.incident, state.log_findings, state.correlation, state.knowledge, ctx
+            )
+        deps.repo.save_web_suggestion(state.run_id, found.model_dump(mode="json"))
+        return {"web_suggestion": found}
+
+    return _step(
+        state,
+        deps,
+        "web_search",
+        body,
+        critical=False,
+        reason=needs_web_search(state),
+        own_tokens=settings.llm_max_input_tokens + settings.llm_output_allowance_tokens,
+    )
+
+
+def _not_searched(ctx: AgentContext, problem: str) -> WebSuggestion:
+    """The outcome when nothing was sent, with the reason also in the step's notes."""
+    ctx.notes.append(problem)
+    return WebSuggestion(outcome="failed", problem=problem)
+
+
 def human_review_node(state: RCAState, deps: Deps) -> dict[str, Any]:
     """Pause for a human decision, then record it."""
     reasons = review_reasons(state, deps.settings.review_confidence)
@@ -282,24 +345,30 @@ def human_review_node(state: RCAState, deps: Deps) -> dict[str, Any]:
         }
     )
     review = HumanReview.model_validate(decision)
-    deps.repo.insert_review(
-        state.run_id,
-        review.decision,
-        review.corrected_category.value if review.corrected_category else None,
-        review.corrected_origin.value if review.corrected_origin else None,
-        review.comments,
-        review.reviewer,
-    )
-    step_id = deps.repo.start_step(state.run_id, "human_review", "; ".join(reasons))
-    deps.repo.finish_step(
-        step_id,
-        "ok",
-        review.model_dump(mode="json"),
-        llm_calls=0,
-        tokens_in=0,
-        tokens_out=0,
-        duration_ms=0,
-    )
+    # The review and its step commit together. If the process dies after the commit but
+    # before LangGraph checkpoints this node, the resume runs the node again; the stored step
+    # shows the review is already recorded, so it is not stored twice.
+    with deps.repo.transaction():
+        if not deps.repo.has_review_step(state.run_id):
+            deps.repo.insert_review(
+                state.run_id,
+                review.decision,
+                review.corrected_category.value if review.corrected_category else None,
+                review.corrected_origin.value if review.corrected_origin else None,
+                review.comments,
+                review.reviewer,
+                [verdict.model_dump() for verdict in review.step_verdicts],
+            )
+            step_id = deps.repo.start_step(state.run_id, "human_review", "; ".join(reasons))
+            deps.repo.finish_step(
+                step_id,
+                "ok",
+                review.model_dump(mode="json"),
+                llm_calls=0,
+                tokens_in=0,
+                tokens_out=0,
+                duration_ms=0,
+            )
     return {"review": review, "activated_agents": [f"human_review: {'; '.join(reasons)}"]}
 
 
@@ -307,14 +376,18 @@ def finalize_node(state: RCAState, deps: Deps) -> dict[str, Any]:
     """Save the final report and close the run."""
     report = final_report(state)
     needs_review = bool(review_reasons(state, deps.settings.review_confidence))
-    if report is not None:
-        deps.repo.save_report(state.run_id, report.model_dump(mode="json"), needs_review)
-    deps.repo.finish_run(
-        state.run_id,
-        "completed",
-        deps.settings.llm_model_fallback,
-        deterministic=bool(report and report.deterministic),
-    )
+    # One transaction, so a crash cannot leave a saved report on a run that still reads as
+    # running or awaiting review.
+    with deps.repo.transaction():
+        if report is not None:
+            deps.repo.save_report(state.run_id, report.model_dump(mode="json"), needs_review)
+        deps.repo.finish_run(
+            state.run_id,
+            "completed",
+            deps.settings.llm_model_fallback,
+            deterministic=bool(report and report.deterministic),
+            backup_model=deps.settings.llm_model_backup,
+        )
     return {"status": "completed"}
 
 
@@ -328,6 +401,7 @@ NODES: dict[str, Callable[[RCAState, Deps], dict[str, Any]]] = {
     "expand_search": expand_search_node,
     "solution": solution_node,
     "verifier": verifier_node,
+    "web_search": web_search_node,
     "human_review": human_review_node,
     "finalize": finalize_node,
 }

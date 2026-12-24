@@ -1,0 +1,25 @@
+#!/bin/sh
+# Runs Ruff and every test before a commit, and stops the commit if one fails.
+# Turn it on once per copy of the project:  git config core.hooksPath .githooks
+set -e
+
+# The checks read the files in the folder, not the staged copies, so say when the two differ.
+left_out=$(git status --porcelain -- src tests scripts db config docker docker-compose.yml \
+    pyproject.toml uv.lock | grep '^.[^ ]' || true)
+if [ -n "$left_out" ]; then
+    echo "WARNING: these files are checked as they are now, but not (fully) in this commit:"
+    echo "$left_out"
+fi
+
+if ! uv run --no-sync python -c "
+import psycopg
+from rca.config import get_settings
+psycopg.connect(get_settings().dsn('owner'), dbname='postgres', connect_timeout=3).close()
+" 2>/dev/null; then
+    echo "WARNING: the database is not reachable, so its tests are skipped."
+    echo "Start it with: docker compose up -d db"
+fi
+
+uv run --no-sync ruff check .
+uv run --no-sync ruff format --check .
+uv run --no-sync pytest -q

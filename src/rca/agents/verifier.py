@@ -7,8 +7,10 @@ Always checked, in code:
 * the category is grounded: some retrieved, relevant knowledge-base document carries it. The
   model's general knowledge is not evidence.
 
-Optionally (one LLM call, if the report isn't UNKNOWN and budget allows): which sentences of the
-summary and reasoning the evidence does not support.
+Optionally (one LLM call, if the model wrote the report and budget allows): which sentences of
+the summary and reasoning the evidence does not support, and which fix steps without a document
+source the evidence does not support. UNKNOWN reports are checked too: that is where the model
+writes fix steps of its own.
 
 The verdict is applied to the report by `apply_verification` when the run is finalised.
 """
@@ -78,13 +80,25 @@ def run(
             "knowledge-base document"
         )
 
-    unsupported, llm_checked = _unsupported_claims(
+    unsupported, unsupported_steps, llm_checked, unexplained = _unsupported_claims(
         report, findings, correlation, knowledge, ctx, change, previous, notes
     )
+    if unsupported_steps:
+        notes.append(
+            "fix steps not backed by the evidence: "
+            + ", ".join(str(number) for number in unsupported_steps)
+        )
 
-    if (invalid_refs or unsupported) and regenerations_left > 0:
+    if unexplained:
+        notes.append("the fact check did not support the report but named no claim")
+
+    # A step without evidence is flagged for the reviewer, not rewritten: the cause may still be
+    # right, and the regeneration feedback covers claims and citations only.
+    if unexplained:  # nothing to tell the model to rewrite, so a human decides
+        verdict = "needs_human"
+    elif (invalid_refs or unsupported) and regenerations_left > 0:
         verdict = "revise"
-    elif invalid_refs or unsupported or not has_evidence or not grounded:
+    elif invalid_refs or unsupported or unsupported_steps or not has_evidence or not grounded:
         verdict = "needs_human"
     else:
         verdict = "ok"
@@ -94,6 +108,7 @@ def run(
         category_grounded=grounded,
         has_evidence=has_evidence,
         unsupported_claims=unsupported[:5],
+        unsupported_steps=unsupported_steps,
         llm_checked=llm_checked,
         notes=notes,
     )
@@ -108,14 +123,21 @@ def _unsupported_claims(
     change: ChangeReport | None,
     previous: VerificationResult | None,
     notes: list[str],
-) -> tuple[list[str], bool]:
-    """Ask the model which claims lack support; return (claims, whether the model checked)."""
-    worth_checking = (
-        report.root_cause_category != RootCauseCategory.UNKNOWN and not report.deterministic
-    )
-    if worth_checking and ctx.can_call():
+) -> tuple[list[str], list[int], bool, bool]:
+    """Ask the model what lacks support.
+
+    Returns the claims, the step numbers, whether the model checked, and whether it withheld
+    support without naming a claim or step.
+
+    A report built without the model is not checked: its text and steps come from fixed rules
+    or from a document's own Resolution section.
+    """
+    if not report.deterministic and ctx.can_call():
         try:
-            return _ask_model(report, findings, correlation, knowledge, ctx, change), True
+            claims, steps, supported = _ask_model(
+                report, findings, correlation, knowledge, ctx, change
+            )
+            return claims, steps, True, not (supported or claims or steps)
         except FALLBACK_ERRORS as exc:
             notes.append(f"grounding check skipped: {type(exc).__name__}")
 
@@ -127,8 +149,8 @@ def _unsupported_claims(
         ]
         if still_there:
             notes.append("unsupported claims from the previous check are still present")
-        return still_there, False
-    return [], False
+        return still_there, [], False, False
+    return [], [], False, False
 
 
 def _ask_model(
@@ -138,8 +160,9 @@ def _ask_model(
     knowledge: KnowledgeResult,
     ctx: AgentContext,
     change: ChangeReport | None,
-) -> list[str]:
-    """One model call listing the report's claims the evidence does not support."""
+) -> tuple[list[str], list[int], bool]:
+    """One model call: the claims and unsourced fix steps without support, and if it supports
+    the report."""
     prompt = load_prompt(AGENT)
     origin = correlation.origin_service.value if correlation.origin_service else "unknown"
     timeline = "\n".join(
@@ -147,7 +170,7 @@ def _ask_model(
     )
     report_text = (
         f"Category: {report.root_cause_category.value}\nSummary: {report.summary}\n"
-        "Reasoning:\n" + "\n".join(report.reasoning_steps)
+        "Reasoning:\n" + "\n".join(report.reasoning_steps) + _steps_block(report)
     )
     parts = [
         untrusted("log_digest", digest(findings)),
@@ -159,8 +182,8 @@ def _ask_model(
             untrusted("evidence", f'id="{hit.ref_id}" {hit.content}')
             for hit in knowledge.shown_hits
         ],
-        f"<report>\n{report_text}\n</report>",
-        "Task: list the report's unsupported claims and give a verdict.",
+        untrusted("report", report_text),
+        "Task: list the report's unsupported claims and fix steps, and give a verdict.",
     ]
     result = ctx.llm(
         AGENT,
@@ -172,9 +195,25 @@ def _ask_model(
         prompt_version=prompt.version,
     )
     answer: GroundingLLM = result.data
-    if answer.verdict == "supported":
-        return []
-    return [claim.strip()[:300] for claim in answer.unsupported_claims if claim.strip()]
+    # A step taken from a shown document is grounded by that document (checked in code when
+    # the report was built), so only steps of the model's own can be flagged.
+    own_steps = {step.order for step in report.recommended_fix if not step.source_ref}
+    steps = sorted({number for number in answer.unsupported_steps if number in own_steps})
+    # A named claim counts even if the verdict says "supported": the two can disagree.
+    claims = [claim.strip()[:300] for claim in answer.unsupported_claims if claim.strip()]
+    return claims, steps, answer.verdict == "supported"
+
+
+def _steps_block(report: RootCauseReport) -> str:
+    """The fix steps for the grounding check, each with its document source or none."""
+    if not report.recommended_fix:
+        return ""
+    lines = [
+        f"{step.order}. {step.action} Where: {step.where or '-'}. How: {step.how or '-'}. "
+        f"Source: {step.source_ref or 'none'}"
+        for step in report.recommended_fix
+    ]
+    return "\nFix steps:\n" + "\n".join(lines)
 
 
 def _changes_block(change: ChangeReport | None) -> list[str]:
@@ -185,7 +224,7 @@ def _changes_block(change: ChangeReport | None) -> list[str]:
         f"[{candidate.ref_id}] {candidate.service.value}: {candidate.summary}"
         for candidate in change.candidates
     )
-    return [f"<changes>\n{lines}\n</changes>"]
+    return [untrusted("changes", lines)]
 
 
 def _still_present(claim: str, report_text: str) -> bool:
@@ -219,4 +258,10 @@ def apply_verification(report: RootCauseReport, result: VerificationResult) -> R
     if result.verdict == "needs_human" and (result.invalid_refs or result.unsupported_claims):
         current = changes.get("confidence", report.confidence)
         changes["confidence"] = min(current, UNSUPPORTED_CAP)
+    if result.unsupported_steps:
+        flagged = set(result.unsupported_steps)
+        changes["recommended_fix"] = [
+            step.model_copy(update={"unsupported": True}) if step.order in flagged else step
+            for step in report.recommended_fix
+        ]
     return report.model_copy(update=changes) if changes else report
